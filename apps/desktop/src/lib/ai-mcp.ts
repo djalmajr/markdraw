@@ -163,17 +163,18 @@ async function callMcpToolOnce(
   opts?: { signal?: AbortSignal },
 ): Promise<unknown> {
   const signal = opts?.signal;
-  if (!signal) return invoke<unknown>("ai_mcp_call_tool", { server, name, args });
-  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  // Every call carries its own number, with or without a signal: a re-sent
+  // call after a page reload repeats it, and Rust drops the repetition.
   const callId = crypto.randomUUID();
   const onAbort = () => {
     void invoke("ai_mcp_cancel_call", { callId }).catch(() => {});
   };
-  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
   try {
     return await invoke<unknown>("ai_mcp_call_tool", { server, name, args, callId });
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    if (signal) signal.removeEventListener("abort", onAbort);
   }
 }
 

@@ -29,6 +29,7 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::ai_mcp_oauth;
+use crate::invoke_once::Once;
 use crate::mcp_programs::{self, Place, Program, Programs};
 
 /// A live client handle. Both transports collapse to the same type after the
@@ -70,6 +71,8 @@ pub struct McpManager {
     /// tokens. Surfaced by [`ai_mcp_list_servers`] as `requiresAuth` so the UI can
     /// offer "Authorize"; cleared on a successful connect or on disconnect.
     needs_auth: Mutex<HashSet<String>>,
+    /// `call_id`s already run, so a re-sent call does not run the tool again.
+    seen: Once,
 }
 
 impl McpManager {
@@ -616,6 +619,13 @@ pub async fn ai_mcp_call_tool(
     call_id: Option<String>,
     timeout_ms: Option<u64>,
 ) -> Result<serde_json::Value, String> {
+    // A re-sent call (same `call_id`, after a page reload) does nothing: no
+    // tool call, and the entry of the first call stays for its cancel.
+    if let Some(id) = &call_id {
+        if !state.seen.claim(id) {
+            return Err(format!("duplicate call_id: {id}"));
+        }
+    }
     // Clone the cheap Peer handle out from under the lock so the network call
     // doesn't serialize against other manager operations. Capture whether the
     // tool declares an output schema while we hold the lock (cheap read).
@@ -692,6 +702,7 @@ pub async fn ai_mcp_cancel_call(
 mod tests {
     use super::*;
     use rmcp::model::CallToolResult;
+    use tauri::Manager;
     use serde_json::json;
 
     #[test]
@@ -960,6 +971,33 @@ mod tests {
         app.assert_person_environment(&server);
         let (app, server) = a_server_started_by(FakeApp::installed(), json!({}));
         app.assert_same_environment(&server);
+    }
+
+    #[test]
+    fn a_second_call_with_the_same_id_is_a_duplicate_before_any_server() {
+        let app = tauri::test::mock_builder()
+            .manage(McpManager::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<McpManager>();
+        let call = |id: Option<&str>| {
+            tauri::async_runtime::block_on(ai_mcp_call_tool(
+                state.clone(),
+                "server".into(),
+                "tool".into(),
+                serde_json::Value::Null,
+                id.map(str::to_owned),
+                None,
+            ))
+        };
+        // No server is connected, so the first call fails there; it still
+        // claims its id, and a second with the same id is a duplicate,
+        // not another attempt at the server.
+        assert!(call(Some("call-1")).unwrap_err().contains("not connected"));
+        assert_eq!(call(Some("call-1")).unwrap_err(), "duplicate call_id: call-1");
+        assert!(call(Some("call-2")).unwrap_err().contains("not connected"));
+        // No id runs always, as before.
+        assert!(call(None).unwrap_err().contains("not connected"));
     }
 
     #[cfg(target_os = "linux")]
