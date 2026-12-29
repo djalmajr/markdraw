@@ -1181,7 +1181,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         clearTimeout(timer);
         timer = setTimeout(page.tell, 80);
       },
-      /** Of the settings, it tells the background only, and only with the shapes. */
+      /** Of the settings, it tells the background only, and always with the shapes. */
       tell() {
         const { viewBackgroundColor } = page.appState;
         clearTimeout(timer);
@@ -1511,6 +1511,25 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     outside(text("plain"));
     await written();
     expect(page.settings()).toEqual({ ...settings, viewBackgroundColor: "#ffffff" });
+  });
+
+  it("a background that the person chose, with no stroke, is an edit and gets to the file; the one of the file is not", async () => {
+    const onEdit = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    disposers.push(render(() => createComponent(ExcalidrawFrame, { filePath: PATH, onEdit }), host));
+    await settle();
+    const page = pageOf(host.querySelector("z-frame") as unknown as Guest);
+    page.tell();
+    await written();
+    outside(JSON.stringify({ ...scene("theirs"), appState: { viewBackgroundColor: "#ffc9c9" } }));
+    await written();
+    page.tell();
+    await written();
+    expect([onEdit.mock.calls.length, page.appState.viewBackgroundColor, onDisk(PATH)]).toEqual([0, "#ffc9c9", ["theirs"]]);
+    page.appState.viewBackgroundColor = "#a5d8ff";
+    page.tell();
+    await written();
+    expect([onEdit.mock.calls.length, onDisk(PATH), (JSON.parse(disk.get(PATH)!) as Scene).appState]).toEqual([1, ["theirs"], { viewBackgroundColor: "#a5d8ff" }]);
   });
 
   describe("a setting that the person chose, and that is not in the file, stays", () => {
@@ -1937,6 +1956,18 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       await written();
       expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
       expect(drawingFiles.heldChanges().map(({ scene: held }) => JSON.parse(held).elements.at(-1))).toEqual([{ id: "late" }]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("with a new background and no stroke, and the drawing is closed at once: it waits for the choice", async () => {
+      const { page, t } = await saved(25);
+      await give(page, text("second"));
+      page.appState.viewBackgroundColor = "#a5d8ff";
+      page.tell();
+      await t.open(two);
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
+      expect(drawingFiles.heldChanges().map(({ scene: held }) => JSON.parse(held).appState.viewBackgroundColor)).toEqual(["#a5d8ff"]);
       drawingFiles.replaced(PATH);
     });
 

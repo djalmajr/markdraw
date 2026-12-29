@@ -234,9 +234,9 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // the canvas reports every change the same way, whoever made it.
   let shapes: readonly unknown[] = [];
   let assistantWrites = false;
-  // The settings that the canvas got or told last. The page tells the background only
-  // with the next stroke, and the grid never: another value on the canvas is a choice
-  // of the person that is not in the file.
+  // The settings that the canvas got or told last. The page tells the background a moment
+  // after it changes, and the grid never: another value on the canvas is a choice of the
+  // person that is not in the file.
   let saved = NEW_CANVAS;
   let onCanvas: Settings = {};
 
@@ -338,11 +338,13 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     }
     // What the last scene replaced, or the person gave up.
     if (of === "repeat") return { ok: true };
+    const { viewBackgroundColor: background = saved.viewBackgroundColor } = settingsOf(s);
+    const hasNewBackground = background !== saved.viewBackgroundColor;
     if (of === "last") saved = { ...saved, ...settingsOf(s) };
     // The queue adds what the file has and the page does not tell. A stroke over the
     // older board waits there: the page tells it again, on top of the new scene.
     file.change(sceneToFile(guard.giveBack(s)), board);
-    const edited = !assistantWrites && !hasSameShapes(shapes, s.elements ?? []);
+    const edited = !assistantWrites && (hasNewBackground || !hasSameShapes(shapes, s.elements ?? []));
     shapes = s.elements ?? [];
     if (edited) host.onEdit?.();
     return { ok: true };
