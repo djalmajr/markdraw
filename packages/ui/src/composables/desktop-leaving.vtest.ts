@@ -473,10 +473,18 @@ describe("the mounted app, its drawings and its exit", () => {
         const opened = { ...box("one"), index: "a0", version: 2, versionNonce: 7, updated: 1, strokeColor: "#1e1e1e", boundElements: [] };
         const save = guest().save as (scene: unknown) => Promise<unknown>;
         await save({ elements: [opened], appState: { viewBackgroundColor: "#ffffff" } });
-        await save({ elements: [{ ...opened, version: 3 }], appState: { viewBackgroundColor: "#121212", scrollX: 90, zoom: { value: 2 } } });
+        await save({ elements: [{ ...opened, version: 3 }], appState: { viewBackgroundColor: "#ffffff", theme: "dark", scrollX: 90, zoom: { value: 2 } } });
         await settleApp();
         expect([isTemporary(), recents()]).toEqual([true, []]);
         await save({ elements: [{ ...opened, strokeColor: "#e03131" }] });
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
+      }, APP_TIMEOUT);
+
+      it("a new background alone is a change of the person: the tab stays and the file is recorded", async () => {
+        await openTemporary();
+        const save = guest().save as (scene: unknown) => Promise<unknown>;
+        await save({ elements: [box("one")], appState: { viewBackgroundColor: "#121212" } });
         await settleApp();
         expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
       }, APP_TIMEOUT);
