@@ -1,10 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-js/master/packages/core/schema/stryker-schema.json",
-  "_comment": "Mutation testing for the core package. Stryker has no first-party Bun runner, so we use the command runner that delegates to `bun test`. Slow — designed to run nightly or under a label, not on every commit.",
+  "_comment": "Mutation testing for the core package. Stryker has no first-party Bun runner, so we use the command runner that delegates to `bun test`. Slow — designed to run nightly or under a label, not on every commit. Needs @stryker-mutator/core >= 10.2.0: 10.1.1 throws `ts.parseConfigFileTextToJson is not a function` when the resolved typescript is 7 (10.2.0: `support typescript 7 in tsconfig preprocessing`).",
   "packageManager": "npm",
   "testRunner": "command",
   "commandRunner": {
-    "command": "bun test src --bail"
+    "command": "bun test --conditions browser src --bail"
   },
   "tempDirName": "stryker-tmp",
   "cleanTempDir": true,

@@ -7,7 +7,7 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "test": "bun test",
+    "test": "bun test --conditions browser",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

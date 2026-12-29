@@ -17,7 +17,7 @@ step "1/7 typecheck"
 bun run typecheck
 
 step "2/7 bun test"
-bun test
+bun test --conditions browser
 
 step "3/7 cargo test --lib"
 (cd apps/desktop/src-tauri && cargo test --lib)

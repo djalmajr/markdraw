@@ -7,8 +7,8 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "test": "bun test",
-    "test:coverage": "bun test --coverage",
+    "test": "bun test --conditions browser",
+    "test:coverage": "bun test --conditions browser --coverage",
     "typecheck": "tsc --noEmit",
     "gen:trapio": "bun run src/__fixtures__/trapio.gen.ts"
   },
