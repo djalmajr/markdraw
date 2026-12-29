@@ -97,9 +97,15 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
-// Loads the page again when its process ends.
+// The rule of a page that ends, one for the three systems.
+mod page_rule;
+// Loads the page again when its process ends, on each system.
 #[cfg(target_os = "linux")]
 mod page_ends;
+#[cfg(windows)]
+mod win_page;
+#[cfg(target_os = "macos")]
+mod mac_page;
 // Takes Refresh out of the menu of the right button.
 #[cfg(any(windows, test))]
 mod page_menu;
@@ -2254,15 +2260,12 @@ fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
     files.opened(&path);
 }
 
-/// The unsaved text of the page before this one. Null where nothing brings a
-/// page back (`page_ends.rs` is Linux only): the page then sends no list.
+/// The unsaved text of the page before this one. Every system brings a page
+/// back (`page_rule.rs`), so the page sends its list on every one.
 #[tauri::command]
-fn unsaved_text_read(app: tauri::AppHandle) -> Option<Kept> {
-    #[cfg(target_os = "linux")]
-    let came_back = app.state::<page_ends::PageEnds>().take_came_back();
-    #[cfg(not(target_os = "linux"))]
-    let came_back = false;
-    cfg!(target_os = "linux").then(|| app.state::<UnsavedText>().read(came_back))
+fn unsaved_text_read(app: tauri::AppHandle) -> Kept {
+    let came_back = app.state::<page_rule::PageEnds>().page_back();
+    app.state::<UnsavedText>().read(came_back)
 }
 
 #[tauri::command]
@@ -2588,9 +2591,7 @@ pub fn run() {
 
     #[cfg(target_os = "linux")]
     {
-        builder = builder
-            .plugin(media_guard::plugin())
-            .manage(page_ends::PageEnds::default());
+        builder = builder.plugin(media_guard::plugin());
     }
 
     #[cfg(windows)]
@@ -2603,6 +2604,14 @@ pub fn run() {
     #[cfg(all(debug_assertions, target_os = "macos"))]
     {
         builder = builder.activate_ignoring_other_apps(!in_background());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.on_web_content_process_terminate(mac_page::on_terminate);
+    }
+    {
+        builder = builder.on_window_event(page_rule::on_window_event);
     }
 
     #[allow(unused_mut)]
@@ -2708,6 +2717,14 @@ pub fn run() {
                     ));
                 }
             }
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = win_page::watch(&window) {
+                    warning::warn(format!(
+                        "The page is not watched, and stays dead if it ends: {error}"
+                    ));
+                }
+            }
             // Tell the front-end when the desktop switches between light and
             // dark (the Linux tray icon follows it). tao watches the
             // freedesktop portal and sets this GTK setting to match, here on
@@ -2733,6 +2750,7 @@ pub fn run() {
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
+        .manage(page_rule::PageEnds::default())
         .manage(UnsavedText::default())
         .manage(SystemQuit::default())
         .manage(WatcherHolder(WatcherSlot::new()))
@@ -2841,8 +2859,11 @@ pub fn run() {
     linux_quit::watch(app.handle());
 
     app.run(|_app, _event| {
-        #[cfg(target_os = "linux")]
-        _app.state::<page_ends::PageEnds>().on_run_event(&_event);
+        // `ExitRequested` with `code: None` is not needed for a dead page: the
+        // `CloseRequested` handler of `page_rule::on_window_event` ends the
+        // app itself, since Tauri prevents the close while the dead page
+        // still has a listener.
+        _app.state::<page_rule::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();

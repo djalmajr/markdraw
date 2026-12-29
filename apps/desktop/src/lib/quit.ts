@@ -37,6 +37,9 @@ export interface QuitDeps {
   drawingOf?: (tab: TabState) => string | undefined;
   rootPathOf: (rootId: string) => string | undefined;
   rootNameOf: (rootId: string) => string;
+  /** The texts of a page that ended which are in no tab yet: they are only in memory,
+   *  and nothing here can write them (unsaved-back.ts). Reads signals. */
+  waiting?: () => readonly { id: string; file: UnsavedTab | null }[];
   /** Holds the tabs whose text would replace what somebody else wrote: when the
    *  person stays, the notice is there (folder.ts `documentDisk`). */
   disk: DocumentDisk;
@@ -255,6 +258,7 @@ export function createQuit(deps: QuitDeps) {
       ...drafts().map((copy) => ({ id: JSON.stringify([textId(copy), deps.drawingOf?.(copy.tab)]), file: null })),
       ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
       ...lostDrawings(),
+      ...(deps.waiting?.() ?? []),
     ].filter(({ id }) => !accepted.has(id));
   }
 
@@ -426,7 +430,7 @@ export function createQuit(deps: QuitDeps) {
   /** Whether the app would lose something if it ended now. Reads signals. */
   const isUnsaved = (): boolean =>
     drafts().length > 0 || openCopies().some((copy) => copy.tab.rootId !== SCRATCH_ROOT_ID && isDirty(copy))
-      || drawingFiles.waiting().length > 0;
+      || drawingFiles.waiting().length > 0 || (deps.waiting?.() ?? []).length > 0;
 
   /** Starts an update, which ends in a restart: the question comes before the
    *  download. `install` gets what to run between the download and the install;

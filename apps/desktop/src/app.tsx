@@ -2079,8 +2079,14 @@ export function App() {
     drawingOf: (tab) => drawingOf(tab),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
+    waiting: () => unsavedBack.waiting(),
     disk: folder.documentDisk,
-    ask: (losses) => confirm({ ...quitQuestion(losses), variant: "destructive" }),
+    ask: async (losses) => {
+      const accepted = await confirm({ ...quitQuestion(losses), variant: "destructive" });
+      // The question named a text that only the notice opens.
+      if (!accepted) showSafeNotice?.();
+      return accepted;
+    },
     isDialogOpen: isConfirmOpen,
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
@@ -2910,6 +2916,9 @@ export function App() {
     };
   });
   let closedFilesTold: Promise<void> = Promise.resolve();
+  /** On the safe page: shows its notice again, if the person closed it and it still
+   *  has a text to open. */
+  let showSafeNotice: (() => void) | undefined;
   /** The safe page does not open what an earlier page was asked to open: the
    *  notice names it with the tabs. What no page tried was sent while the page
    *  was dead, and does open. */
@@ -2930,23 +2939,34 @@ export function App() {
       closedFilesTold = tellClosedFiles()
         .catch((error: unknown) => console.error("Failed to read the files sent to the app:", error))
         .then(() => unsavedBack.kept)
-        .then(() => showToast({
-          title: m.safe_opening_title(),
-          description: closedFiles.size > 0
-            ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
-            : m.safe_opening_no_files(),
-          variant: "warning",
-          duration: Infinity,
-          // The text may be what ends the page: only the person opens it.
-          action: unsavedBack.count() > 0
-            ? {
-                label: m.safe_opening_unsaved(),
-                onAction: () => {
-                  unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
-                },
-              }
-            : undefined,
-        }));
+        .then(() => {
+          let isShown = false;
+          const show = () => {
+            isShown = true;
+            showToast({
+              title: m.safe_opening_title(),
+              description: closedFiles.size > 0
+                ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
+                : m.safe_opening_no_files(),
+              variant: "warning",
+              duration: Infinity,
+              // The text may be what ends the page: only the person opens it.
+              action: unsavedBack.count() > 0
+                ? {
+                    label: m.safe_opening_unsaved(),
+                    onAction: () => {
+                      unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
+                    },
+                  }
+                : undefined,
+              onDismiss: () => { isShown = false; },
+            });
+          };
+          show();
+          showSafeNotice = () => {
+            if (!isShown && unsavedBack.count() > 0) show();
+          };
+        });
     });
   }
   // The roots those sessions use are parked before the folders write a list.
