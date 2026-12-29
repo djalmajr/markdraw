@@ -3402,6 +3402,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
         keepText: async () => null,
         useDiskText: async () => null,
         isInTrash: () => false,
+        editOrder: () => 0,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({

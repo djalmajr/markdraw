@@ -31,6 +31,7 @@ describe("the look at the disk of a held tab (MRK-243)", () => {
         keepText: async () => null,
         useDiskText: async () => null,
         isInTrash: () => false,
+        editOrder: () => 0,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       return { failures, dispose };

@@ -1,4 +1,4 @@
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import { effectivePaneEditorMode, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { OwnWrites } from "./external-reload.ts";
@@ -48,7 +48,9 @@ export function createFileAutosave(
   onMoved: (from: AutosaveTarget, to: AutosaveTarget) => void = () => {},
 ) {
   const waiting = new Set<Waiting>();
-  let edits = 0;
+  /** How many edits there were. A signal, so that who shows something by their order follows it. */
+  const [edits, setEdits] = createSignal(0);
+  let lastEdit = 0;
 
   /** The tabs with a text that is not saved. `save` leaves a draft alone. */
   const unsaved = () => openCopiesWhere(state.paneManager.panes(), () => true)
@@ -64,14 +66,15 @@ export function createFileAutosave(
   }
 
   /** The place of the last keystroke of a tab with unsaved text, among all of them. */
-  const editOrder = ({ pane, tabId }: AutosaveTarget) =>
+  const orderAt = ({ pane, tabId }: AutosaveTarget) =>
     [...waiting].find((entry) => entry.pane === pane && entry.tabId === tabId)?.order ?? 0;
+  const editOrder = (target: AutosaveTarget) => (edits(), orderAt(target));
 
   /** Does another tab have other text of the file, edited later, that will be
    *  saved? One that is held, or that came back from a page that ended, waits for
    *  the person, who may never answer. */
   function isBehind(copy: OpenCopy, copies: readonly OpenCopy[]): boolean {
-    const orderOf = ({ pane, tab }: OpenCopy) => editOrder({ pane, tabId: tab.id });
+    const orderOf = ({ pane, tab }: OpenCopy) => orderAt({ pane, tabId: tab.id });
     return copies.some((other) => !other.held && !other.asItCame && placeOf(other) === placeOf(copy) && other.text !== copy.text && orderOf(other) > orderOf(copy));
   }
 
@@ -144,7 +147,7 @@ export function createFileAutosave(
         const again = !entry.timer && (entry.saved !== saved || returned);
         Object.assign(entry, { text, saved, edited });
         // One that came back was not typed in this page.
-        if (typed && !copy.asItCame) entry.order = edits += 1;
+        if (typed && !copy.asItCame) entry.order = lastEdit += 1;
         if (typed || again) start(entry);
       }
       for (const { copy, kept } of copies) {
@@ -153,6 +156,7 @@ export function createFileAutosave(
         if (entry.waits && !waits) start(entry);
         entry.waits = waits;
       }
+      setEdits(lastEdit);
     },
   );
 

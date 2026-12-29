@@ -195,6 +195,8 @@ export interface SaveFailuresDeps {
   useDiskText: (tab: TabRef) => Promise<unknown>;
   /** The person moved the file of the tab to the Trash (folder.ts). */
   isInTrash: (tab: TabRef) => boolean;
+  /** The place of the last keystroke of a tab among all of them, 0 when it is not known (file-autosave.ts). */
+  editOrder: (tab: Pick<TabRef, "pane" | "tabId">) => number;
   saveAs: SaveAsDeps;
 }
 
@@ -432,7 +434,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
   );
 
   /** Another copy of the same file whose write failed, with a different text
-   *  from `copy`: the newer text of the two. Its failure is the older text's
+   *  from `copy` and edited after it: the newer text of the two. Its failure is the older text's
    *  too — writing the older text would erase the newer one. */
   function newerFailureOf(state: CopyState | undefined, copy: OpenCopy): CopyState | undefined {
     return [...states].find((other) => {
@@ -442,7 +444,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         || saveFailureReason(other.failure.error, deps.saveAs.platform) === "changed"
         || placeOf(other.ref) !== placeOf(refOf(copy))) return false;
       const sourceCopy = copyOf(deps.panes(), other.ref);
-      return !!sourceCopy && sourceCopy.unsaved && sourceCopy.text !== copy.text;
+      return !!sourceCopy && sourceCopy.unsaved && sourceCopy.text !== copy.text && deps.editOrder(other.ref) > deps.editOrder(refOf(copy));
     });
   }
 

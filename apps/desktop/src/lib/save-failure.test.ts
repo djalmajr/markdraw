@@ -196,7 +196,10 @@ describe("saveDraft", () => {
 describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
   const DENIED = "Permission denied (os error 13)";
 
+  let typed: { pane: PaneStore; tabId: string }[] = [];
+
   function harness() {
+    typed = [];
     const manager = createPaneManager();
     const app = createRoot((dispose) => {
       const failures: SaveFailures = createSaveFailures({
@@ -206,6 +209,8 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
         keepText: async () => null,
         useDiskText: async () => null,
         isInTrash: () => false,
+        // `openCopy` types in the order of the calls.
+        editOrder: ({ tabId, pane }) => typed.findIndex((each) => each.pane === pane && each.tabId === tabId) + 1,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       return { failures, dispose };
@@ -221,6 +226,7 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
     pane.setSelectedRootId("root1");
     pane.setSavedContent("disk");
     pane.setEditorContent(text);
+    typed.push({ pane, tabId: id });
     flush();
     return id;
   }
