@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::State;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
@@ -31,8 +31,8 @@ const MARGIN: Duration = Duration::from_millis(500);
 /// is asked: its leftovers may still be writing.
 const ALONE: Duration = Duration::from_millis(500);
 /// How long the output is still read once the program itself ended, when what
-/// it started goes on writing there.
-const LAST_LINES: Duration = Duration::from_secs(2);
+/// it started goes on writing there without a pause.
+const LAST_LINES: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct ManagerState {
@@ -717,6 +717,9 @@ async fn end_natural(
             None => None,
         };
         if alone == Some(true) {
+            // All ended. Once the leader is collected, its number can be of
+            // another program.
+            tree.leader_collected();
             return tokio::time::timeout(MARGIN, child.wait())
                 .await
                 .map_err(|_| std::io::Error::other("the program did not end"))?;
@@ -744,6 +747,29 @@ async fn end_natural(
         let _ = (tree, child);
         child.wait().await
     }
+}
+
+fn send_line(line: &[u8], on_event: &Channel<CliStreamEvent>) -> Result<(), String> {
+    let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line))
+        .map_err(|_| "stream did not contain valid UTF-8".to_string())?;
+    let _ = on_event.send(CliStreamEvent::Line { line: line.to_string() });
+    Ok(())
+}
+
+/// Sends each line that ends in `bytes`; what is left waits in `line`.
+fn send_lines(
+    line: &mut Vec<u8>,
+    mut bytes: &[u8],
+    on_event: &Channel<CliStreamEvent>,
+) -> Result<(), String> {
+    while let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+        line.extend_from_slice(&bytes[..end]);
+        send_line(line, on_event)?;
+        line.clear();
+        bytes = &bytes[end + 1..];
+    }
+    line.extend_from_slice(bytes);
+    Ok(())
 }
 
 /// Runs one chat program to its end, and answers on the channel. The program
@@ -804,7 +830,7 @@ async fn stream_program(
             }
         })
     });
-    let stdout = match child.stdout.take() {
+    let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
             let _ = child.kill().await;
@@ -814,7 +840,9 @@ async fn stream_program(
             return;
         }
     };
-    let mut reader = BufReader::new(stdout).lines();
+    let mut chunk = vec![0u8; 16 * 1024];
+    // The line that did not end yet.
+    let mut line: Vec<u8> = Vec::new();
     enum Outcome {
         Natural,
         Cancelled,
@@ -832,12 +860,15 @@ async fn stream_program(
         tokio::pin!(last);
         loop {
             tokio::select! {
-                line = reader.next_line() => match line {
-                    Ok(Some(line)) => {
-                        let _ = on_event.send(CliStreamEvent::Line { line });
+                read = stdout.read(&mut chunk) => match read {
+                    Ok(0) => break Outcome::Natural,
+                    Ok(count) => {
+                        // Any byte counts: a long line can take a while to end.
                         quiet.as_mut().reset(tokio::time::Instant::now() + ALONE);
+                        if let Err(e) = send_lines(&mut line, &chunk[..count], on_event) {
+                            break Outcome::Failed(e);
+                        }
                     }
-                    Ok(None) => break Outcome::Natural,
                     Err(e) => break Outcome::Failed(e.to_string()),
                 },
                 _ = &mut leader, if !is_over => {
@@ -854,6 +885,14 @@ async fn stream_program(
                 }
             }
         }
+    };
+    // The last line can come without its end.
+    let outcome = match outcome {
+        Outcome::Natural if !line.is_empty() => match send_line(&line, on_event) {
+            Ok(()) => Outcome::Natural,
+            Err(e) => Outcome::Failed(e),
+        },
+        outcome => outcome,
     };
     match outcome {
         Outcome::Cancelled => {
@@ -1926,6 +1965,89 @@ mod tests {
             wait_stream(&thread);
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
             assert!(has_done(&events), "events: {:?}", events.lock().unwrap());
+        }
+
+        fn assistant_of(folder: &Path, body: &str) -> PathBuf {
+            let script = folder.join("assistant.sh");
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        }
+
+        fn lines_of(events: &Arc<Mutex<Vec<CliStreamEvent>>>) -> Vec<String> {
+            let events = events.lock().unwrap();
+            let line = |event: &CliStreamEvent| match event {
+                CliStreamEvent::Line { line } => Some(line.clone()),
+                _ => None,
+            };
+            events.iter().filter_map(line).collect()
+        }
+
+        /// [E4] A line of 1 MB that comes in pieces, more than half a second
+        /// from its start to its end, after the program itself ended.
+        #[test]
+        fn a_long_line_that_comes_slowly_is_not_cut() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "( i=0; while [ $i -lt 16 ]; do head -c 65536 /dev/zero | tr '\\0' 'x'; \
+                 sleep 0.08; i=$((i+1)); done; echo ) &\necho first",
+            );
+            let (thread, events) = start_chat(&app, &script, "long-line");
+            wait_stream(&thread);
+            let lengths: Vec<usize> = lines_of(&events).iter().map(String::len).collect();
+            assert!(lengths.iter().sum::<usize>() >= 16 * 65536, "lines of {lengths:?}");
+            assert!(has_done(&events));
+        }
+
+        /// [E4] What the program started writes for ever: the answer still ends.
+        #[test]
+        fn a_program_that_ends_is_answered_although_its_output_goes_on() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "( while :; do echo more; sleep 0.05; done ) &\necho first",
+            );
+            let (thread, events) = start_chat(&app, &script, "goes-on");
+            wait_stream(&thread);
+            assert!(has_done(&events));
+        }
+
+        /// [E4] Lines as the reader of before gave them: with a letter of two
+        /// bytes cut in the middle, the end of Windows, and a last one without end.
+        #[test]
+        fn the_lines_come_whole() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "printf 'a\\303'; sleep 0.1; printf '\\251\\n\\nb\\r\\nlast'",
+            );
+            let (thread, events) = start_chat(&app, &script, "whole");
+            wait_stream(&thread);
+            assert_eq!(lines_of(&events), ["aé", "", "b", "last"]);
+            assert!(has_done(&events));
+        }
+
+        /// [E7] Once the program was collected its number can be of another one.
+        #[test]
+        fn nothing_is_signalled_after_a_program_that_ended_was_collected() {
+            static KILLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            fn count(_group: libc::pid_t) {
+                KILLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            block_on(async {
+                let mut command = Command::new("true");
+                ProcessTree::configure(&mut command);
+                let mut tree = ProcessTree::with_killpg(count);
+                let mut child = command.spawn().unwrap();
+                tree.attach(&child).unwrap();
+                assert!(end_natural(&mut tree, &mut child).await.unwrap().success());
+            });
+            assert_eq!(KILLS.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
 
         /// [E4] The same, with an error code.
