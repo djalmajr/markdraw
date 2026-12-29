@@ -219,6 +219,8 @@ export function FileTree(props: FileTreeProps) {
   // button, with its own entries as payload. Light rows mount no menu state.
   const rowMenu = createMenuController<TreeMenuRequest>();
   const [menuOpenFor, setMenuOpenFor] = createSignal<string | null>(null);
+  // The controller forgets it when the menu leaves the page with the last row.
+  let lastMenuRequest: TreeMenuRequest | undefined;
 
   /** The host gave a folder a new path, and read the tree again. Without that,
    *  as after a refusal, what is open stays as it is. */
@@ -1378,10 +1380,11 @@ export function FileTree(props: FileTreeProps) {
               onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
               // Another row takes the open menu, which does not close for it.
               onPayloadChange={(payload: unknown) => {
-                if (rowMenu.isOpen()) setMenuOpenFor((payload as TreeMenuRequest | undefined)?.key ?? null);
+                lastMenuRequest = payload as TreeMenuRequest | undefined;
+                if (rowMenu.isOpen()) setMenuOpenFor(lastMenuRequest?.key ?? null);
               }}
             >
-              <ContextMenuContent class="tree-context-menu min-w-48">
+              <ContextMenuContent class="tree-context-menu min-w-48" finalFocus={() => lastMenuRequest?.finalFocus() ?? "none"}>
                 {(state: { payload: TreeMenuRequest | undefined }) => {
                   const payload = state.payload;
                   if (!payload) return null;

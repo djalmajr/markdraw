@@ -68,7 +68,7 @@ function renderRow(
         controller={rowMenu}
         onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
       >
-        <ContextMenuContent class="tree-context-menu min-w-48">
+        <ContextMenuContent class="tree-context-menu min-w-48" finalFocus={() => rowMenu.getPayload()?.finalFocus() ?? "none"}>
           {(state: { payload: TreeMenuRequest | undefined }) => {
             const payload = state.payload;
             if (!payload) return null;

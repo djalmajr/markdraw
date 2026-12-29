@@ -576,10 +576,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** After a menu of the row the tree has the focus, on that row, so its keys
    *  go on from there. A command that opened a name field keeps it there. The
    *  row can be gone by then: the tree itself still takes the focus. */
-  function focusAfterMenu(nav: HTMLElement | null | undefined) {
-    if (opensField || !nav?.isConnected) return;
+  function focusAfterMenu(nav: HTMLElement | null | undefined): HTMLElement | "none" {
+    if (opensField || !nav?.isConnected) return "none";
     if (!left) props.onFocusEntry?.(props.entry);
-    nav.focus();
+    return nav;
   }
 
   /** Open the tree's one shared menu for this row, from a right click or the ⋮ button. */
@@ -589,9 +589,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
     // Read now: the row can be gone when the menu closes.
     const nav = rowEl?.closest<HTMLElement>("nav.file-tree");
     void props.rowMenu.open({
-      payload: { key: menuKey(), build: () => menuEntries() },
+      payload: { key: menuKey(), build: () => menuEntries(), finalFocus: () => focusAfterMenu(nav) },
       anchor,
-    }).then(() => focusAfterMenu(nav));
+    });
   }
 
   /**

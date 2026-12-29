@@ -19,4 +19,7 @@ export interface TreeMenuRequest {
   /** `${rootId}:${path}` of the row that asked, for its ⋮ button's aria-expanded. */
   key: string;
   build: () => TreeMenuEntry[];
+  /** Where the focus goes when the menu closes. The menu asks for it, and only when the
+   *  focus is not somewhere else already: a key can close it to go to the other pane. */
+  finalFocus: () => HTMLElement | "none";
 }

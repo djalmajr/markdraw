@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 
@@ -3128,6 +3128,8 @@ describe("FileTree light rows (MRK-272)", () => {
   });
 
   it("after the menu of a row that is gone, the focus is in the tree of that row, not in another one", async () => {
+    onTestFinished(mockVisibleOffsetParent());
+    onTestFinished(keepPopupsInPlace());
     const [files, setFiles] = createSignal(manyFiles(3));
     const first = mountMany(3);
     const second = render(() => (
@@ -3139,6 +3141,8 @@ describe("FileTree light rows (MRK-272)", () => {
     fireEvent.contextMenu(second.container.querySelector<HTMLElement>('.tree-item[data-path="README.md"]')!);
     flush();
     await screen.findByRole("menu");
+    // As in the app, where the open menu has the keyboard.
+    screen.getAllByRole("menuitem")[0]!.focus();
     setFiles([makeRoot("r1", "vault", [dir("big", [], "big")])]);
     flush();
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
