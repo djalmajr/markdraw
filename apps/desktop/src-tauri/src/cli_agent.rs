@@ -49,12 +49,19 @@ struct ManagerState {
 #[derive(Clone, Default)]
 pub struct CliStreamManager {
     calls: Arc<watch::Sender<ManagerState>>,
+    /// A reload ends the program of a chat and takes it off `calls`, and the
+    /// same chat can arrive again after that: it must not start another one.
+    seen: Arc<crate::invoke_once::Once>,
 }
 
 impl CliStreamManager {
     /// Registers a chat, and returns what says it must end. None when the
-    /// app has begun to leave: no other program starts.
+    /// app has begun to leave, or this chat already had its program: no other
+    /// program starts.
     fn begin(&self, call_id: &str) -> Option<watch::Receiver<bool>> {
+        if !self.seen.claim(call_id) {
+            return None;
+        }
         let (sender, receiver) = watch::channel(false);
         let mut inserted = false;
         self.calls.send_modify(|state| {
@@ -1766,7 +1773,12 @@ mod tests {
                 tokio::time::timeout(Duration::from_secs(20), chat).await.expect("no answer").unwrap();
                 let events = events.lock().unwrap().clone();
                 assert!(matches!(&events[0], CliStreamEvent::Line { line } if line == "first"), "events: {events:?}");
-                assert_eq!(matches!(events.last(), Some(CliStreamEvent::Done)), is_done, "events: {events:?}");
+                let is_right = match events.last() {
+                    Some(CliStreamEvent::Done) => is_done,
+                    Some(CliStreamEvent::Error { message }) => !is_done && message == "CLI exited with exit code: 3",
+                    _ => false,
+                };
+                assert!(is_right, "events: {events:?}");
                 assert_ended(&beat).await;
             }
         }
@@ -2032,6 +2044,13 @@ mod tests {
             assert!(has_error(&events, "cancelled"));
             until_gone(leader, "the leader");
             until_gone(child, "what it started");
+            // The same chat arrives again once its program is gone (MRK-177).
+            let again_place = folder.path().join("again");
+            let again = fake_assistant("leaves", &again_place);
+            let (thread, events) = start_chat(&app, &again, "reload-first");
+            wait_stream(&thread);
+            assert!(has_error(&events, "the app is leaving"));
+            assert!(!again_place.join("leader.pid").exists(), "the chat started another program");
             let second_place = folder.path().join("second");
             let second = fake_assistant("stubborn", &second_place);
             let (thread, _) = start_chat(&app, &second, "reload-second");
