@@ -1051,5 +1051,6 @@
   "folder_link_hidden": "A pasta “{name}” está oculta na lista.",
   "document_link_file": "Este link leva a este arquivo:\n{path}\nDepois de aberto, ele pode ir ao seu provedor de IA com a próxima mensagem.",
   "document_link_file_and_folder": "Este link leva a este arquivo:\n{path}\nA pasta dele entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
-  "document_link_folder": "Este link leva a esta pasta:\n{path}\nEla entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela."
+  "document_link_folder": "Este link leva a esta pasta:\n{path}\nEla entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
+  "tree_watch_refused": "Mudanças que outros programas fazem em “{name}” podem não aparecer sozinhas. Use Atualizar workspace."
 }

@@ -153,6 +153,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
+import { markTold, refusalName, untoldRefusals } from "./lib/watch-refused.ts";
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
@@ -1994,6 +1995,7 @@ export function App() {
   );
 
   // Watch workspace directories for file tree changes (rename/delete/create)
+  const toldWatchRefusals = new Set<string>();
   createEffect(
     () => Array.from(rootPaths().values()),
     (paths) => {
@@ -2001,7 +2003,15 @@ export function App() {
         void invoke("stop_watching_dirs");
         return;
       }
-      void invoke("watch_dirs", { paths });
+      void invoke<string[]>("watch_dirs", { paths })
+        .then((refused) => {
+          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals);
+          markTold(fresh, toldWatchRefusals);
+          for (const path of fresh) {
+            showToast({ title: m.tree_watch_refused({ name: refusalName(path) }), duration: 8000 });
+          }
+        })
+        .catch(() => {});
     },
   );
 
