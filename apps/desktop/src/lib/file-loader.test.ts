@@ -13,7 +13,7 @@
 // "pane 0 has the content, pane 1 doesn't" is the regression locker.
 
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -114,6 +114,7 @@ describe("createFileLoader / loadFileContent — pane race regression", () => {
     const paneManager = createPaneManager();
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     const pane0 = paneManager.panes()[0]!;
     const pane1 = paneManager.panes()[1]!;
 
@@ -298,6 +299,7 @@ describe("createFileLoader / loadFileContent — pane race regression", () => {
     const paneManager = createPaneManager();
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     const pane0 = paneManager.panes()[0]!;
     const pane1 = paneManager.panes()[1]!;
 
@@ -883,6 +885,7 @@ describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () 
       await setup("a", "a");
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     holdConvert();
     const first = refresh(); // pane 0, README.md
     await new Promise((r) => setTimeout(r, 0));
@@ -890,6 +893,7 @@ describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () 
     await new Promise((r) => setTimeout(r, 0));
 
     paneManager.setActivePane(1);
+    flush();
     const pane1 = paneManager.activePane();
     const other = { kind: "file" as const, name: "other.md", path: "other.md" };
     pane1.setSelectedRootId("root-0");
@@ -1464,6 +1468,7 @@ describe.each([
     pane.tabs.openTab(entry as never, "root-0");
     pane.setSelectedRootId("root-0");
     pane.setSelectedFile(entry);
+    flush();
     const tabId = pane.tabs.activeTabId()!;
     pane.tabs.updateTabContent(tabId, { needsLoad: false, savedContent: saved, editorContent: current, includePaths: ["part.adoc"] });
     pane.setSavedContent(saved);
@@ -1556,6 +1561,7 @@ describe("createFileLoader / an included file that appears", () => {
     const pane = paneManager.activePane();
     const entry = { kind: "file" as const, name: `m.${extension}`, path: `m.${extension}` };
     pane.tabs.openTab(entry as never, "root-0");
+    flush();
     pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { needsLoad: true });
     const state = {
       paneManager, pushNavHistory: () => {}, autoRefresh: () => true, registerReader: () => {},

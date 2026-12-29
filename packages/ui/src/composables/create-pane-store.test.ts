@@ -32,9 +32,12 @@ describe("createPaneStore", () => {
     const right = createPaneStore("p1");
 
     left.setEditorContent("hello");
+    flush();
     left.setEditorMode("edit");
+    flush();
     left.setLoading(true);
 
+    flush();
     expect(right.editorContent()).toBe("");
     expect(right.editorMode()).toBe("preview");
     expect(right.loading()).toBe(false);
@@ -47,8 +50,10 @@ describe("createPaneStore", () => {
     const pane = createPaneStore("p0");
     const entry: FSEntry = { kind: "file", name: "a.md", path: "a.md" };
     pane.setSelectedFile(entry);
+    flush();
     expect(pane.selectedFile()).toBe(entry);
     pane.setSelectedFile(null);
+    flush();
     expect(pane.selectedFile()).toBeNull();
   });
 
@@ -64,6 +69,7 @@ describe("createPaneStore", () => {
     expect(right.tableWrap()).toBe(true);
 
     left.setTableWrap(false);
+    flush();
     expect(left.tableWrap()).toBe(false);
     expect(right.tableWrap()).toBe(true); // unaffected
   });
@@ -108,6 +114,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     await say(".gone.md", true);
     expect(tabs()).toEqual(["a.md", "z.md"]);
     expect(pane.tabs.reopenClosedTab()).toBeUndefined();
+    flush();
     expect(selected).toEqual([]);
     await Bun.sleep(520); // longer than the wait before the session is saved
     expect(JSON.parse(localStorage.getItem("markdraw-tab-session-p")!).tabs).toHaveLength(2);
@@ -118,6 +125,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     pane.tabs.activateTab(toActivate!);
     flush();
     await say(".gone.md", true);
+    flush();
     expect([tabs(), pane.tabs.activeTabId(), selected]).toEqual([["z.md"], "/ws::z.md", ["z.md"]]);
   });
 
@@ -126,6 +134,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     read.pane.tabs.updateTabContent("/ws::.read.md", { needsLoad: false });
     flush();
     await read.say(".read.md", true);
+    flush();
     expect(read.tabs()).toEqual([".read.md", "a.md"]);
 
     const shown = start([".shown.md", "a.md"]);
@@ -138,10 +147,12 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     const { pane, say, tabs } = start([".gone.md", "a.md"], ".gone.md", undefined, () => [other]);
     const other = createPaneStore("q");
     other.tabs.openTab({ kind: "file", name: ".gone.md", path: ".gone.md" }, "/ws");
+    flush();
     other.tabs.openTab({ kind: "file", name: ".gone.md", path: ".gone.md" }, "/another", { background: true });
     for (const tab of other.tabs.tabs()) other.tabs.markTabNeedsLoad(tab.id);
     flush();
     await say(".gone.md", true);
+    flush();
     expect(other.tabs.tabs().map((tab) => tab.rootId)).toEqual(["/another"]);
     expect([pane.tabs.tabs().length, tabs().length]).toEqual([2, 2]);
   });

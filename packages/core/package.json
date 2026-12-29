@@ -7,8 +7,8 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "test": "bun test",
-    "test:coverage": "bun test --coverage",
+    "test": "bun test --conditions browser",
+    "test:coverage": "bun test --conditions browser --coverage",
     "test:bench": "bun run src/__bench__/conversion.bench.ts",
     "test:mutation": "stryker run",
     "type-coverage": "bunx type-coverage --strict --at-least 95 --ignore-files \"**/*.test.ts\" --ignore-files \"**/__bench__/**\" --ignore-files \"**/fuzz/**\" --ignore-files \"**/__properties__/**\" --ignore-files \"**/__diff__/**\" --ignore-files \"**/__golden__/**\" --ignore-files \"**/__metamorphic__/**\" --ignore-files \"**/__conformance__/**\"",
@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "@jazzer.js/core": "^4.0.0",
-    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/core": "^10.3.0",
     "fast-check": "^4.10.3",
     "marked": "^18.2.1",
     "type-coverage": "^2.31.2",

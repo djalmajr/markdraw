@@ -1,0 +1,39 @@
+name: Rust audit
+
+# `cargo audit` on the desktop crate. Runs when the lockfile changes (a
+# pull request) and once a week, so a newly published advisory for a
+# locked crate shows up without waiting for a lockfile change.
+# Read-only: no write permission, no third-party action beyond the ones
+# this repository already uses. `cargo audit` lists what it found and
+# exits non-zero on a vulnerability, which fails the job.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "apps/desktop/src-tauri/Cargo.lock"
+      - ".github/workflows/rust-audit.yml"
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit (desktop crate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      # No install-action for cargo-audit is used by this repository yet,
+      # so the runner installs it itself.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit the desktop crate
+        working-directory: apps/desktop/src-tauri
+        run: cargo audit
