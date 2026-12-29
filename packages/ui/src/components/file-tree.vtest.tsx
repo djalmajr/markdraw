@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 
@@ -729,7 +729,16 @@ describe("FileTree", () => {
         const moved = this instanceof HTMLElement && this.style.getPropertyValue("--dnd-translate");
         return moved ? new DOMRect(0, parseFloat(moved.split(" ")[1] ?? "0"), 200, ROW) : new DOMRect(0, 0, 200, 600);
       });
+      // Every row is on the screen. The one of happy-dom never tells anything.
+      const Silent = globalThis.IntersectionObserver;
+      vi.stubGlobal("IntersectionObserver", class extends Silent {
+        constructor(private readonly tell: IntersectionObserverCallback, options?: IntersectionObserverInit) { super(tell, options); }
+        override observe(row: Element) {
+          if (row.matches(".tree-item-wrapper")) this.tell([{ isIntersecting: true, target: row } as IntersectionObserverEntry], this);
+        }
+      });
       restore = [
+        () => vi.unstubAllGlobals(),
         mockVisibleOffsetParent(),
         () => box.mockRestore(),
         () => {
@@ -2950,6 +2959,206 @@ describe("FileTree drag-disabled aria", () => {
       expect(nameField!.closest('[aria-disabled="true"]')).toBeNull();
     } finally {
       disposeState();
+    }
+  });
+});
+
+describe("FileTree light rows (MRK-272)", () => {
+  // Here no row is ever near the screen: the `IntersectionObserver` of happy-dom tells
+  // nothing. That is the row that "Expand All" makes.
+  function manyFiles(n: number): WorkspaceRoot[] {
+    const files: FSEntry[] = [];
+    for (let i = 0; i < n; i++) files.push(file(`f${i}.md`, `big/f${i}.md`));
+    return [makeRoot("r1", "vault", [dir("big", files, "big"), file("README.md")])];
+  }
+
+  function mountMany(n: number, extra: Record<string, unknown> = {}) {
+    const expansion = createFileTreeExpansion();
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={manyFiles(n)}
+          expansion={expansion}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onMove={vi.fn()}
+          onCopy={vi.fn()}
+          onDelete={vi.fn(async () => {})}
+          onRename={async () => {}}
+          onCreate={() => {}}
+          {...extra}
+        />
+      </AppProvider>
+    ));
+    const row = (path: string) => view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`);
+    return { ...view, expansion, row };
+  }
+
+  it("expands a folder of many files with every row present, named and with an icon", () => {
+    const tree = mountMany(200);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    expect(tree.container.querySelectorAll(".tree-item")).toHaveLength(202);
+    for (const el of Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item"))) {
+      expect(el.querySelector(".tree-icon svg")).not.toBeNull();
+      expect(el.querySelector(".tree-name")?.textContent).toBeTruthy();
+      expect(el.title).toBe(el.dataset.path);
+    }
+    expect(tree.row("big/f199.md")).not.toBeNull();
+  });
+
+  it("opens the menu of a light row by the right button and by its ⋮ button", async () => {
+    const tree = mountMany(20);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    fireEvent.contextMenu(tree.row("big/f3.md")!);
+    flush();
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(tree.row("big/f4.md")!.querySelector<HTMLElement>(".tree-item-more")!);
+    flush();
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
+  });
+
+  it("answers to the keyboard on a light row: F2 renames, Ctrl+C and Ctrl+X mark the clipboard, Delete trashes", () => {
+    const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
+    const [creatingAt, setCreatingAt] = createSignal<null>(null);
+    const [moveClipboard, setMoveClipboard] = createSignal<null>(null);
+    const app = {
+      editingPath, setEditingPath, creatingAt, setCreatingAt, moveClipboard, setMoveClipboard,
+      selectedFile: () => null, setSelectedFile: vi.fn(), isDirty: () => false, isPathDirty: () => false,
+    } as unknown as AppState;
+    const onRename = vi.fn(async () => {});
+    const onDelete = vi.fn(async () => {});
+    const view = render(() => (
+      <AppProvider state={app}>
+        <FileTree
+          roots={manyFiles(10)}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onRename={onRename}
+          onDelete={onDelete}
+          onMove={() => {}}
+          onCopy={() => {}}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const nav = view.container.querySelector<HTMLElement>("nav.file-tree")!;
+    // Open the folder, then move from it to its first file.
+    const row = view.container.querySelector<HTMLElement>('.tree-item[data-path="big"]')!;
+    fireEvent.click(row.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    nav.focus();
+    fireEvent.keyDown(nav, { key: "ArrowDown" });
+    flush();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    flush();
+    expect(view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path).toBe("big/f0.md");
+    fireEvent.keyDown(document.activeElement!, { key: "F2" });
+    flush();
+    expect(app.editingPath()).toMatchObject({ path: "big/f0.md" });
+    app.setEditingPath(null);
+    flush();
+    fireEvent.keyDown(document.activeElement!, { key: "c", ctrlKey: true });
+    flush();
+    expect(app.moveClipboard()).toMatchObject({ mode: "copy", entry: { path: "big/f0.md" } });
+    app.setMoveClipboard(null);
+    fireEvent.keyDown(document.activeElement!, { key: "x", ctrlKey: true });
+    flush();
+    expect(app.moveClipboard()).toMatchObject({ mode: "cut", entry: { path: "big/f0.md" } });
+    app.setMoveClipboard(null);
+    fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+    flush();
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ path: "big/f0.md" }), "r1");
+  });
+
+  it("starts a drag from a light row on the first press", async () => {
+    // happy-dom has no getAnimations; the drag feedback asks for it.
+    (document as unknown as Record<string, unknown>).getAnimations = () => [];
+    const tree = mountMany(10);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(tree.row("big/f0.md")!, { ...pointer, buttons: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: 28 });
+    await waitFor(() => expect(tree.container.querySelector(".workspace-root-overlay")?.textContent).toBe("f0.md"));
+    fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: 28 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+
+  // The time to open a folder is mostly the one of the drag of its rows. The time itself
+  // is measured in the app: `expand-all.e2e.ts`.
+  it("only the row that the person presses gets its drag, and stays the same element", async () => {
+    const tree = mountMany(200);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const withDrag = () => Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item[aria-roledescription]"), (row) => row.dataset.path);
+    expect(withDrag()).toEqual([]);
+    const row = tree.row("big/f7.md")!;
+    fireEvent.pointerDown(row, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1 });
+    fireEvent.pointerUp(row, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 });
+    await waitFor(() => expect(withDrag()).toEqual(["big/f7.md"]));
+    expect(tree.row("big/f7.md")).toBe(row);
+  });
+
+  it("a row that takes the open menu of another one has it as its own", async () => {
+    const tree = mountMany(20);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const isOpenOn = (path: string) => tree.row(path)!.querySelector(".tree-item-more")!.getAttribute("aria-expanded");
+    fireEvent.contextMenu(tree.row("big/f3.md")!);
+    flush();
+    await screen.findByRole("menu");
+    expect([isOpenOn("big/f3.md"), isOpenOn("big/f4.md")]).toEqual(["true", "false"]);
+    // With no press before it: the menu does not close in between.
+    fireEvent.contextMenu(tree.row("big/f4.md")!);
+    flush();
+    await waitFor(() => expect([isOpenOn("big/f3.md"), isOpenOn("big/f4.md")]).toEqual(["false", "true"]));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(isOpenOn("big/f4.md")).toBe("false"));
+  });
+
+  it("after the menu of a row that is gone, the focus is in the tree of that row, not in another one", async () => {
+    onTestFinished(mockVisibleOffsetParent());
+    onTestFinished(keepPopupsInPlace());
+    const [files, setFiles] = createSignal(manyFiles(3));
+    const first = mountMany(3);
+    const second = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={files()} selectedPath={null} selectedRootId={null} onSelect={() => {}} onDelete={async () => {}} onMove={vi.fn()} />
+      </AppProvider>
+    ));
+    flush();
+    fireEvent.contextMenu(second.container.querySelector<HTMLElement>('.tree-item[data-path="README.md"]')!);
+    flush();
+    await screen.findByRole("menu");
+    // As in the app, where the open menu has the keyboard.
+    screen.getAllByRole("menuitem")[0]!.focus();
+    setFiles([makeRoot("r1", "vault", [dir("big", [], "big")])]);
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(second.container.contains(document.activeElement)).toBe(true));
+    expect(first.container.contains(document.activeElement)).toBe(false);
+  });
+
+  it("with no IntersectionObserver, each row has its drag from the start", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const tree = mountMany(5);
+      tree.expansion.expandPaths("r1", ["big"]);
+      flush();
+      await waitFor(() => expect(tree.container.querySelectorAll(".tree-item[aria-roledescription]")).toHaveLength(7));
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
