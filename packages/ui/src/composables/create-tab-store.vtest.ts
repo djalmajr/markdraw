@@ -203,6 +203,16 @@ describe("the text of each tab stays its own", () => {
     event(openPinned("a.md"), () => pane.tabs.reopenClosedTab());
     expect(kept).toEqual(["typed in a"]);
   });
+
+  it("a tab closed by Discard goes to the history with no text, so reopening it asks nothing", () => {
+    typed("a.md", "typed in a");
+    event(openPinned("b.md"), () => pane.tabs.closeTabs(["r::a.md"], { discard: true }));
+    const kept: string[] = [];
+    pane.tabs.setReopenResolver((closed) => { kept.push(closed.editorContent); return null; });
+    event(openPinned("a.md"), () => pane.tabs.reopenClosedTab());
+    expect(kept).toEqual([]);
+    expect(bar()).toEqual(["r::b.md", "*r::a.md"]);
+  });
 });
 
 it("of two tabs that took the name of one file, the one on the screen is found", () => {

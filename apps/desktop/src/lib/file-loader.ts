@@ -589,8 +589,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
           // that isn't an image/PDF (handled above) can be neither rendered
           // nor edited as text → mark it unsupported so PaneView shows the
           // notice. A *document* that fails to read is a real error — rethrow
-          // to the outer catch.
-          if (isSupportedFile(entry.path)) throw readErr;
+          // to the outer catch. The same when this tab was read once: the
+          // text it holds is kept, and the failure is told as a document's,
+          // not as a file that never was text (MRK-195).
+          if (isSupportedFile(entry.path) || (documentTab && !documentTab.needsLoad)) throw readErr;
           targetPane.setHtml(UNSUPPORTED_CONTENT);
           state.notePreviewFailed(targetPane, targetRootId ?? null, entry.path);
           targetPane.setFrontmatter(null);

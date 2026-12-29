@@ -6,7 +6,6 @@ import { EditorView } from "@codemirror/view";
 import type { AIProvider } from "@markdraw/ai/types.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
-import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { createFileAutosave } from "../../../../apps/desktop/src/lib/file-autosave.ts";
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
@@ -5137,6 +5136,21 @@ describe("desktop document transitions in Solid 2", () => {
     expect(source.selectedFile()).toBeNull();
   });
 
+  it("moving a tab puts nothing in the source pane's reopen history (MRK-165)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Saved Alpha");
+    source.setEditorContent("Unsaved Alpha");
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
   it("moves between existing panes without overwriting either sibling's cache", async () => {
     const { actions, folder, paneManager } = fixture();
     expect(await folder.openFolderPath(workspace)).toBe(true);
@@ -5936,14 +5950,17 @@ describe("reopening a converted tab", () => {
       await finishWatcher(event);
     }
 
+    // MRK-195: a file read once keeps its text when a later read fails, and
+    // is told as a document, not as a file that never was text.
     const expected = edit === "none"
-      ? { editorContent: "", savedContent: "", html: UNSUPPORTED_CONTENT }
+      ? { editorContent: saved, savedContent: saved, html: "" }
       : { editorContent: edited, savedContent: saved, html: "" };
     expect(pane.editorContent()).toBe(expected.editorContent);
     expect(pane.savedContent()).toBe(expected.savedContent);
-    expect(pane.html()).toBe(expected.html);
+    if (edit === "none") expect(pane.html()).toContain(error);
+    else expect(pane.html()).toBe(expected.html);
     expect(pane.tabs.getTab(id)?.diskChange).toBeDefined();
-    expect(pane.tabs.getTab(id)).toMatchObject(expected);
+    expect(pane.tabs.getTab(id)).toMatchObject({ editorContent: expected.editorContent, savedContent: expected.savedContent });
     expect(calls("read_file").filter((args) => args.path === path)).toHaveLength(edit === "before the event" ? 1 : 2);
     expect(paneManager.activePane().html()).toBe("<p>Beta</p>");
   });

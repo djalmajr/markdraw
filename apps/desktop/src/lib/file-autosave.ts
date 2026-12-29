@@ -1,4 +1,4 @@
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import { effectivePaneEditorMode, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { OwnWrites } from "./external-reload.ts";
@@ -49,6 +49,8 @@ export function createFileAutosave(
 ) {
   const waiting = new Set<Waiting>();
   let edits = 0;
+  /** Changes with the order of a tab, or with the tab of an order: who shows something by it follows. */
+  const [orders, setOrders] = createSignal(0);
 
   /** The tabs with a text that is not saved. `save` leaves a draft alone. */
   const unsaved = () => openCopiesWhere(state.paneManager.panes(), () => true)
@@ -64,14 +66,15 @@ export function createFileAutosave(
   }
 
   /** The place of the last keystroke of a tab with unsaved text, among all of them. */
-  const editOrder = ({ pane, tabId }: AutosaveTarget) =>
+  const orderAt = ({ pane, tabId }: AutosaveTarget) =>
     [...waiting].find((entry) => entry.pane === pane && entry.tabId === tabId)?.order ?? 0;
+  const editOrder = (target: AutosaveTarget) => (orders(), orderAt(target));
 
   /** Does another tab have other text of the file, edited later, that will be
    *  saved? One that is held, or that came back from a page that ended, waits for
    *  the person, who may never answer. */
   function isBehind(copy: OpenCopy, copies: readonly OpenCopy[]): boolean {
-    const orderOf = ({ pane, tab }: OpenCopy) => editOrder({ pane, tabId: tab.id });
+    const orderOf = ({ pane, tab }: OpenCopy) => orderAt({ pane, tabId: tab.id });
     return copies.some((other) => !other.held && !other.asItCame && placeOf(other) === placeOf(copy) && other.text !== copy.text && orderOf(other) > orderOf(copy));
   }
 
@@ -108,6 +111,8 @@ export function createFileAutosave(
       return { copies, between: inTransition() };
     },
     ({ copies, between }) => {
+      const before = edits;
+      let movedOne = false;
       const isNew = copies.filter(({ copy }) => ![...waiting].some((entry) => isOf(entry)(copy)));
       for (const entry of waiting) {
         if (copies.some(({ copy }) => isOf(entry)(copy))) continue;
@@ -117,6 +122,7 @@ export function createFileAutosave(
           const [{ copy }] = isNew.splice(moved, 1) as [(typeof isNew)[number]];
           const from = { pane: entry.pane, tabId: entry.tabId };
           Object.assign(entry, { pane: copy.pane, tabId: copy.tab.id });
+          movedOne = true;
           if (from.pane !== copy.pane) onMoved(from, { pane: copy.pane, tabId: copy.tab.id });
           // A save asked under the old name was refused.
           if (!entry.timer) start(entry);
@@ -153,6 +159,7 @@ export function createFileAutosave(
         if (entry.waits && !waits) start(entry);
         entry.waits = waits;
       }
+      if (edits !== before || movedOne) setOrders((value) => value + 1);
     },
   );
 

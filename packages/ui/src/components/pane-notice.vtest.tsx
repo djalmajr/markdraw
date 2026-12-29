@@ -166,6 +166,7 @@ async function mountApp(platform = "Linux x86_64") {
       keepText: (tab) => folder.keepText(tab),
       useDiskText: (tab) => folder.useDiskText(tab),
       isInTrash: (tab) => folder.isInTrash(tab),
+      editOrder: (tab) => editOrder(tab),
       saveAs: {
         pick: (defaultName) => invoke("save_file_dialog", { defaultName }) as Promise<string | null>,
         write: writeFile,
@@ -781,6 +782,50 @@ describe("the other ways to save say it once", () => {
 });
 
 describe("one document in two panes: each pane tells about its own text", () => {
+  it("the failure of the older text says nothing about the newer one, which was not tried yet (MRK-269)", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    await type("?", 1);
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+    await autosave();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), deniedText("notes.md")]);
+    expect(buttons(1)).toEqual(["Try again", "Save a copy…"]);
+  });
+
+  it("the older text that was never tried tells the failure of the newer one, until it is the newer (MRK-269)", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    refuse = () => DENIED;
+    await type("!", 0);
+    await focusPane(app, 1);
+    await type("?", 1);
+    await autosave();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), deniedText("notes.md")]);
+    expect([buttons(0), buttons(1)]).toEqual([["Save a copy…"], ["Try again", "Save a copy…"]]);
+
+    await focusPane(app, 0);
+    await type("!");
+    expect([noticeText(0), noticeText(1)]).toEqual([null, deniedText("notes.md")]);
+    await autosave();
+    expect(buttons(0)).toEqual(["Try again", "Save a copy…"]);
+  });
+
+  it("the file renamed: the older text goes on telling the failure, with the new name (MRK-269)", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    refuse = () => DENIED;
+    await type("!", 0);
+    await focusPane(app, 1);
+    await type("?", 1);
+    await autosave();
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("renamed.md"), deniedText("renamed.md")]);
+    expect([buttons(0), buttons(1)]).toEqual([["Save a copy…"], ["Try again", "Save a copy…"]]);
+  });
+
   it("the other pane, whose text is on the disk, shows nothing", async () => {
     const app = await failed();
     await bothPanes(app);

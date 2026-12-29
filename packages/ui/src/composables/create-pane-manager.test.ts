@@ -231,4 +231,53 @@ describe("createPaneManager — collapseRightPane merges the closing pane's tabs
     m.collapseRightPane();
     expect(localStorage.getItem("markdraw-tab-session-pane-1")).toBeNull();
   });
+
+  it("carries the disk-change mark of a dirty closing tab into a survivor that already read the new version (MRK-195)", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    left!.tabs.openTab(fileEntry("notes.md"), "root");
+    left!.tabs.updateTabContent("root::notes.md", { editorContent: "new version", savedContent: "new version", needsLoad: false });
+    right!.tabs.openTab(fileEntry("notes.md"), "root", { background: true });
+    const mark = Symbol();
+    right!.tabs.updateTabContent("root::notes.md", { editorContent: "edit", savedContent: "old version", diskChange: mark, needsLoad: false });
+
+    m.collapseRightPane();
+
+    const tab = m.panes()[0]!.tabs.getTab("root::notes.md")!;
+    expect(tab.editorContent).toBe("edit");
+    expect(tab.savedContent).toBe("old version");
+    expect(tab.diskChange).toBe(mark);
+  });
+
+  it("the text that moves into an unread survivor does not take the mark of that tab", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    left!.tabs.openTab(fileEntry("notes.md"), "root");
+    left!.tabs.updateTabContent("root::notes.md", { diskChange: Symbol(), needsLoad: true });
+    right!.tabs.openTab(fileEntry("notes.md"), "root", { background: true });
+    right!.tabs.updateTabContent("root::notes.md", { editorContent: "edit", savedContent: "new version", needsLoad: false });
+
+    m.collapseRightPane();
+
+    expect(m.panes()[0]!.tabs.getTab("root::notes.md")).toMatchObject({ editorContent: "edit", savedContent: "new version", needsLoad: false, diskChange: undefined });
+  });
+
+  it("control: a clean closing tab gives the survivor that read the new version no mark (MRK-195)", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    left!.tabs.openTab(fileEntry("notes.md"), "root");
+    left!.tabs.updateTabContent("root::notes.md", { editorContent: "new version", savedContent: "new version", needsLoad: false });
+    right!.tabs.openTab(fileEntry("notes.md"), "root", { background: true });
+    right!.tabs.updateTabContent("root::notes.md", { editorContent: "old version", savedContent: "old version", diskChange: Symbol(), needsLoad: false });
+
+    m.collapseRightPane();
+
+    const tab = m.panes()[0]!.tabs.getTab("root::notes.md")!;
+    expect(tab.editorContent).toBe("new version");
+    expect(tab.savedContent).toBe("new version");
+    expect(tab.diskChange).toBeUndefined();
+  });
 });

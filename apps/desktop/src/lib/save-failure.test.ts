@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { setLocale } from "@markdraw/i18n/runtime";
 import { flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
+import { createRoot } from "solid-js";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
-import { NO_ANSWER, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs } from "./save-failure.ts";
+import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { createSaveFailures, NO_ANSWER, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveFailures } from "./save-failure.ts";
 import { makeScratchEntry, SCRATCH_ROOT_ID } from "./scratch.ts";
 
 installLocalStorageMock();
@@ -188,5 +190,120 @@ describe("saveDraft", () => {
     flush();
     await finish(true);
     expect(pane.tabs.tabs()).toHaveLength(0);
+  });
+});
+
+describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
+  const DENIED = "Permission denied (os error 13)";
+
+  let typed: { pane: PaneStore; tabId: string }[] = [];
+
+  function harness() {
+    typed = [];
+    const manager = createPaneManager();
+    const app = createRoot((dispose) => {
+      const failures: SaveFailures = createSaveFailures({
+        panes: () => manager.panes(),
+        rootPathOf: () => "/work/root1",
+        saveTab: async () => null,
+        keepText: async () => null,
+        useDiskText: async () => null,
+        isInTrash: () => false,
+        // `openCopy` types in the order of the calls.
+        editOrder: ({ tabId, pane }) => typed.findIndex((each) => each.pane === pane && each.tabId === tabId) + 1,
+        saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
+      });
+      return { failures, dispose };
+    });
+    return { manager, failures: app.failures, dispose: app.dispose };
+  }
+
+  function openCopy(pane: PaneStore, text: string) {
+    const entry = { name: "a.md", path: "a.md", kind: "file" as const };
+    const id = pane.tabs.openTab(entry, "root1");
+    pane.tabs.updateTabContent(id, { needsLoad: false });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("root1");
+    pane.setSavedContent("disk");
+    pane.setEditorContent(text);
+    typed.push({ pane, tabId: id });
+    flush();
+    return id;
+  }
+
+  it("both texts get the notice when the newer write fails, and the older one has no Try again", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [olderPane, newerPane] = manager.panes();
+    const olderId = openCopy(olderPane!, "older text");
+    const newerId = openCopy(newerPane!, "newer text");
+    failures.begin({ pane: newerPane!, tabId: newerId, rootId: "root1", path: "a.md" }, "newer text").failed(new Error(DENIED));
+    flush();
+
+    const newer = failures.noticeOf(newerPane!);
+    const older = failures.noticeOf(olderPane!);
+    expect(newer?.text()).toContain("read-only");
+    expect(newer?.actions.map((action) => action.label())).toContain("Try again");
+    expect(older?.text()).toBe(newer?.text());
+    expect(older?.actions.map((action) => action.label())).toEqual(["Save a copy…"]);
+    expect(olderId).toBeDefined();
+    dispose();
+  });
+
+  it("the older notice goes when the newer text is saved", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [olderPane, newerPane] = manager.panes();
+    openCopy(olderPane!, "older text");
+    const newerId = openCopy(newerPane!, "newer text");
+    failures.begin({ pane: newerPane!, tabId: newerId, rootId: "root1", path: "a.md" }, "newer text").failed(new Error(DENIED));
+    flush();
+    expect(failures.noticeOf(olderPane!)).not.toBeNull();
+    failures.begin({ pane: newerPane!, tabId: newerId, rootId: "root1", path: "a.md" }, "newer text").saved();
+    flush();
+    expect(failures.noticeOf(olderPane!)).toBeNull();
+    expect(failures.noticeOf(newerPane!)).toBeNull();
+    dispose();
+  });
+
+  it("the older notice goes when the newer tab closes", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [olderPane, newerPane] = manager.panes();
+    openCopy(olderPane!, "older text");
+    const newerId = openCopy(newerPane!, "newer text");
+    failures.begin({ pane: newerPane!, tabId: newerId, rootId: "root1", path: "a.md" }, "newer text").failed(new Error(DENIED));
+    flush();
+    expect(failures.noticeOf(olderPane!)).not.toBeNull();
+    newerPane!.tabs.closeTab(newerId);
+    flush();
+    expect(failures.noticeOf(olderPane!)).toBeNull();
+    dispose();
+  });
+
+  it("a failure of Save and close stays with the tab that it was about", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [olderPane, newerPane] = manager.panes();
+    openCopy(olderPane!, "older text");
+    openCopy(newerPane!, "newer text");
+    failures.reportClose(new Error(DENIED), { rootId: "root1", filePath: "a.md", content: "newer text" });
+    flush();
+    expect(failures.noticeOf(newerPane!)?.text()).toContain("read-only");
+    expect(failures.noticeOf(olderPane!)).toBeNull();
+    dispose();
+  });
+
+  it("a copy with the same text is no older text: it gets no notice of its own", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [first, second] = manager.panes();
+    openCopy(first!, "one text");
+    const id = openCopy(second!, "one text");
+    failures.begin({ pane: second!, tabId: id, rootId: "root1", path: "a.md" }, "one text").failed(new Error(DENIED));
+    flush();
+    expect(failures.noticeOf(second!)?.actions.map((action) => action.label())).toContain("Try again");
+    expect(failures.noticeOf(first!)).toBeNull();
+    dispose();
   });
 });

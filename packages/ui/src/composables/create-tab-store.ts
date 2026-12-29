@@ -68,7 +68,11 @@ export interface TabStore {
   /** Returns the replacement active tab, null when the pane becomes empty,
    * or undefined when the active tab is unchanged. */
   closeTab(tabId: TabId): TabState | null | undefined;
-  closeTabs(tabIds: readonly TabId[]): TabState | null | undefined;
+  /** `discard`: the person chose Discard, so a file tab goes into the reopen
+   *  history with no unsaved text — reopening it reads the file from the disk.
+   *  A tab with no file keeps its text, as it does today. The caller says it;
+   *  the store does not guess from the state of the tab. */
+  closeTabs(tabIds: readonly TabId[], opts?: { discard?: boolean }): TabState | null | undefined;
   /** MRK-131 F3: like `closeTabs`, but the closed tabs do NOT enter the
    *  reopen history — the Close All bulk gesture keeps the baseline
    *  `closeAllTabs` semantics (its tabs never come back through the reopen
@@ -468,17 +472,18 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     return closeTabs([tabId]);
   }
 
-  function closeTabs(tabIds: readonly TabId[]): TabState | null | undefined {
-    return closeTabsInternal(tabIds, true);
+  function closeTabs(tabIds: readonly TabId[], opts?: { discard?: boolean }): TabState | null | undefined {
+    return closeTabsInternal(tabIds, true, opts?.discard ?? false);
   }
 
   function closeTabsWithoutReopen(tabIds: readonly TabId[]): TabState | null | undefined {
-    return closeTabsInternal(tabIds, false);
+    return closeTabsInternal(tabIds, false, false);
   }
 
   function closeTabsInternal(
     tabIds: readonly TabId[],
     keepHistory: boolean,
+    discardText: boolean,
   ): TabState | null | undefined {
     const shownId = activeId();
     const currentId = latestActiveId();
@@ -503,7 +508,18 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       const [closed] = remaining.splice(index, 1);
       if (keepHistory) {
         // Opened again it reads the file: it is a new tab, with nothing to hold.
-        closedTabsStack.push({ ...closed!, needsLoad: true, held: undefined, cameBack: undefined });
+        // Discard drops the unsaved text of a file tab, so reopening it shows
+        // the disk and never brings the discarded text back as a draft. A tab
+        // with no file has no disk to read, and keeps its text as today.
+        // The page made from that text goes too: with its folder closed the tab
+        // reads nothing, and would show it.
+        const hasFile = !!closed!.filePath && !closed!.filePath.startsWith("scratch://");
+        const isDiscarded = discardText && hasFile && closed!.editorContent !== closed!.savedContent;
+        closedTabsStack.push({
+          ...closed!,
+          needsLoad: true, held: undefined, cameBack: undefined,
+          ...(isDiscarded ? { editorContent: closed!.savedContent, html: "", frontmatter: null, includePaths: [] } : {}),
+        });
         if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
       }
       if (nextId === id) nextId = (remaining[index] ?? remaining.at(-1))?.id ?? null;

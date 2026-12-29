@@ -1853,6 +1853,7 @@ export function App() {
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
     isInTrash: (tab) => folder.isInTrash(tab),
+    editOrder: (tab) => editOrder(tab),
     saveAs: saveAsDeps,
   });
 

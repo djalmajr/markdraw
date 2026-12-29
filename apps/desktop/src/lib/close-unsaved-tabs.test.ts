@@ -266,10 +266,16 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const dirty = dirtyActiveTab(pane, alpha);
     const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
     const write = Promise.withResolvers<void>();
-    writeHook = () => write.promise;
+    const started = Promise.withResolvers<void>();
+    writeHook = () => {
+      started.resolve();
+      return write.promise;
+    };
 
     const running = runUnsavedCloseGesture(h.gesture);
-    // The disk is read before the write (MRK-198).
+    // The disk is read before the write (MRK-198), and that takes as long as it takes.
+    await Promise.race([started.promise, running]);
+    // A close that does not wait for the write has the time to happen.
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
 
     // The write is pending: nothing closed yet (order, not final state).
@@ -1118,6 +1124,21 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     // The baseline closeAllTabs never fed the reopen stack; neither does the
     // gesture — a discarded draft or a clean tab cannot come back.
     expect(pane.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it.each([["deny", "on disk"], ["confirm", "edited"]] as const)("after %s, the closed tab opens again with the text %s of its file (MRK-165)", async (answer, text) => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const edited = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [edited]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve(answer);
+    await running;
+
+    expect(pane.tabs.getTab(edited)).toBeUndefined();
+    expect(pane.tabs.reopenClosedTab()?.editorContent).toBe(`${text} ${alpha.name}`);
   });
 
   it("Close Others matches the baseline: the closed tab reopens", async () => {

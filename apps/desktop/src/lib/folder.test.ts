@@ -1921,6 +1921,17 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(roots().size).toBe(0);
   });
 
+  it.each(["one folder", "all of them"])("after Discard on closing %s, a tab opened again has the text of the disk (MRK-165)", async (which) => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "deny";
+
+    await (which === "one folder" ? folder.requestCloseRoot("/notes") : folder.requestCloseAllRoots());
+
+    expect(paneManager.activePane().tabs.reopenClosedTab()?.editorContent).toBe("on disk alpha.md");
+  });
+
   it("Cancel closes nothing", async () => {
     const { folder, roots, paneManager } = setup();
     await openRoot(folder, "/notes");
@@ -3391,6 +3402,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
         keepText: async () => null,
         useDiskText: async () => null,
         isInTrash: () => false,
+        editOrder: () => 0,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({
