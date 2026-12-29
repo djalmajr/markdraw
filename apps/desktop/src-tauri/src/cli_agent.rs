@@ -1646,6 +1646,132 @@ mod tests {
     // which starts a second program that ignores SIGTERM. The tests drive
     // the commands the page uses, and look at the two by their numbers.
 
+    /// On Windows the job object ends the program and what it started. What it
+    /// started adds a line to a file every second, for at most 60: a file that
+    /// stops growing is one that ended.
+    #[cfg(windows)]
+    mod job {
+        use super::*;
+        use std::sync::{Arc, Mutex};
+
+        type Events = Arc<Mutex<Vec<CliStreamEvent>>>;
+
+        fn batch(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let path = dir.join(format!("{name}.cmd"));
+            std::fs::write(&path, format!("@echo off\n{body}\n").replace('\n', "\r\n")).unwrap();
+            path
+        }
+
+        /// An assistant that starts another program, answers one line, and does `tail`.
+        fn assistant(dir: &Path, tail: &str) -> (PathBuf, PathBuf) {
+            let beat = dir.join("beat");
+            let shown = beat.display();
+            let started = batch(
+                dir,
+                "started",
+                &format!("for /L %%i in (1,1,60) do (\necho x>>\"{shown}\"\nping -n 2 127.0.0.1 >nul\n)"),
+            );
+            let program = batch(
+                dir,
+                "assistant",
+                &format!(
+                    "start \"\" /b cmd /c \"{}\"\n:wait\nif not exist \"{shown}\" goto wait\necho first\n{tail}",
+                    started.display()
+                ),
+            );
+            (program, beat)
+        }
+
+        fn size(beat: &Path) -> u64 {
+            std::fs::metadata(beat).map_or(0, |file| file.len())
+        }
+
+        /// Starts a chat, and waits until what it started writes for the second time.
+        async fn start(manager: &CliStreamManager, program: PathBuf, beat: &Path) -> (tokio::task::JoinHandle<()>, Events) {
+            let events = Events::default();
+            let seen = events.clone();
+            let channel = Channel::new(move |message| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = message {
+                    seen.lock().unwrap().extend(serde_json::from_str::<CliStreamEvent>(&text));
+                }
+                Ok(())
+            });
+            let stop = manager.begin("chat").unwrap();
+            let manager = manager.clone();
+            let chat = tokio::spawn(async move {
+                let mut command = Command::new(program);
+                command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                stream_program(&manager, "chat", &mut command, stop, &channel).await;
+            });
+            for _ in 0..400 {
+                if size(beat) > 3 {
+                    return (chat, events);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("what the assistant started never ran: {:?}", events.lock().unwrap());
+        }
+
+        async fn assert_ended(beat: &Path) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let before = size(beat);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(size(beat), before, "what the assistant started is still going");
+        }
+
+        const STAYS: &str = "ping -n 60 127.0.0.1 >nul";
+
+        #[tokio::test]
+        async fn stop_and_a_reload_end_the_program_and_what_it_started() {
+            for end in [CliStreamManager::page_reloading, |manager: &CliStreamManager| manager.cancel("chat")] {
+                let dir = tempfile::tempdir().unwrap();
+                let manager = CliStreamManager::default();
+                let (program, beat) = assistant(dir.path(), STAYS);
+                let (chat, events) = start(&manager, program, &beat).await;
+                end(&manager);
+                tokio::time::timeout(Duration::from_secs(10), chat).await.expect("no answer").unwrap();
+                assert!(
+                    matches!(events.lock().unwrap().last(), Some(CliStreamEvent::Error { message }) if message == "cancelled"),
+                    "events: {:?}",
+                    events.lock().unwrap()
+                );
+                assert_ended(&beat).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn the_exit_ends_the_program_and_what_it_started() {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = CliStreamManager::default();
+            let (program, beat) = assistant(dir.path(), STAYS);
+            let (chat, _) = start(&manager, program, &beat).await;
+            let leaving = manager.clone();
+            let took = std::time::Instant::now();
+            std::thread::spawn(move || leaving.on_run_event(&tauri::RunEvent::Exit));
+            tokio::time::timeout(Duration::from_secs(10), chat).await.expect("no answer").unwrap();
+            assert!(took.elapsed() < Duration::from_secs(5), "{:?}", took.elapsed());
+            assert_ended(&beat).await;
+            assert!(manager.begin("later").is_none(), "a program can still start");
+        }
+
+        /// What it started keeps the output open.
+        #[tokio::test]
+        async fn a_program_that_ends_is_answered_and_leaves_nobody_behind() {
+            for (code, is_done) in [(0, true), (3, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let manager = CliStreamManager::default();
+                // It stays until the test saw what it started.
+                let (program, beat) = assistant(dir.path(), &format!("ping -n 4 127.0.0.1 >nul\nexit {code}"));
+                let (chat, events) = start(&manager, program, &beat).await;
+                tokio::time::timeout(Duration::from_secs(20), chat).await.expect("no answer").unwrap();
+                let events = events.lock().unwrap().clone();
+                assert!(matches!(&events[0], CliStreamEvent::Line { line } if line == "first"), "events: {events:?}");
+                assert_eq!(matches!(events.last(), Some(CliStreamEvent::Done)), is_done, "events: {events:?}");
+                assert_ended(&beat).await;
+            }
+        }
+    }
+
     #[cfg(unix)]
     mod hang {
         use super::*;
