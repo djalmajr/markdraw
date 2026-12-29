@@ -62,8 +62,9 @@ const PLACE_LIMIT: Duration = USUAL
     .saturating_add(MARGIN)
     .saturating_add(MARGIN);
 
-/// Between two looks at what a server started.
-#[cfg(unix)]
+/// Between two looks at what a server started. Only the tests look now:
+/// `process_tree::all_ended` does the waiting.
+#[cfg(all(unix, test))]
 const LOOK: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
@@ -315,17 +316,19 @@ impl Server {
             #[cfg(unix)]
             if is_known.is_none() {
                 self.tree.ask_to_end();
-                let all_ended = async {
-                    let is_known = (&mut exited).await;
-                    while is_known && !self.tree.is_over() {
-                        tokio::time::sleep(LOOK).await;
+                let all_ended = match self.child.id() {
+                    Some(id) => {
+                        let all_ended =
+                            crate::process_tree::all_ended(&self.tree, id as libc::pid_t);
+                        tokio::select! {
+                            is_known = all_ended => Some(is_known),
+                            _ = time_is_over(state, |time| time.asked) => None,
+                        }
                     }
-                    is_known
+                    // No leader to watch: nothing is signalled any more.
+                    None => Some(false),
                 };
-                is_known = tokio::select! {
-                    is_known = all_ended => Some(is_known),
-                    _ = time_is_over(state, |time| time.asked) => None,
-                };
+                is_known = all_ended;
             }
             // Nobody collected it, so its number is its own.
             is_known.unwrap_or(true)

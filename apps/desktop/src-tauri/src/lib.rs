@@ -2248,6 +2248,9 @@ pub fn run() {
                 webview
                     .state::<std::sync::Arc<mcp_server::Registry>>()
                     .page_reloading();
+                // The programs of the old page end with what they started;
+                // the new page's are not registered yet.
+                webview.state::<CliStreamManager>().page_reloading();
             }
         })
         .setup(|app| {
@@ -2481,7 +2484,18 @@ pub fn run() {
                 endpoint.stop();
             }
         }
-        _app.state::<McpManager>().on_run_event(&_event);
+        if matches!(_event, tauri::RunEvent::Exit) {
+            // The two endings run at the same time: the exit takes no longer
+            // than the longer one.
+            let handle = _app.clone();
+            let cli = std::thread::spawn(move || {
+                handle.state::<CliStreamManager>().on_run_event(&tauri::RunEvent::Exit);
+            });
+            _app.state::<McpManager>().on_run_event(&_event);
+            let _ = cli.join();
+        } else {
+            _app.state::<McpManager>().on_run_event(&_event);
+        }
         // macOS: when the OS asks the app to open a file (double-click on
         // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
         // We forward the path to the frontend via an event.
