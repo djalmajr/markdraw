@@ -415,7 +415,7 @@ await check("win32", "session-end", {
     await windows.tell("close-window");
     await pageBack(app);
     expect("the app runs after the close", app.isRunning, true);
-    await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    await app.draftIsBack();
     // The close button now hides the window, as on any page. The end of the session asks.
     expect("the session may end", await windows.mayEnd(), false);
     await windows.end(false);

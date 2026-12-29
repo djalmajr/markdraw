@@ -90,8 +90,9 @@ export class App {
   }
 
   /** Ends the WebContent processes that are there since this app started: its page, and
-   *  the one that WebKit may keep ready for the next page. Only on the GitHub runner: elsewhere this refuses, so no process of
-   *  another program is ever ended by mistake. */
+   *  the one that WebKit may keep ready for the next page. The system starts them, not the
+   *  app, so nothing tells whose they are: one of another program that started since would
+   *  end too. That is why this is only for the GitHub runner, and refuses elsewhere. */
   endWebContent(): void {
     if (process.platform !== "darwin" || process.env.CI !== "true" || !this.webContentBefore) {
       throw new Error("Ending the page process is only on the GitHub runner (CI=true).");
@@ -150,6 +151,12 @@ export class App {
     await until("the command of a new draft", 5_000, () => this.read(`const option = [...document.querySelectorAll('[role="option"]')].find((el) => /new scratch.*markdown/i.test(el.textContent)); option?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })); return option !== undefined;`));
     await until("an empty draft", 5_000, () => this.read(`return ${EDITOR}?.textContent === "";`));
     await this.type(DRAFT);
+  }
+
+  /** The draft has its text again, in its tab. The tab in front can be the one of the file:
+   *  a page that ends while it still opens its tabs leaves that one as the last in use. */
+  async draftIsBack(): Promise<void> {
+    await until("the draft to come back", 15_000, () => this.read(`if (${EDITOR}?.textContent === ${JSON.stringify(DRAFT)}) return true; document.querySelector('[data-tab-id^="__scratch__::"] .tab-bar-item')?.click(); return false;`));
   }
 
   questions = async () => JSON.parse(String(await this.read(

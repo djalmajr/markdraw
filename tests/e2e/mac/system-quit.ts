@@ -157,7 +157,7 @@ await check("darwin", "mac-quit", {
     await app.textIsKept();
     app.endWebContent();
     await pageBack(app);
-    await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    await app.draftIsBack();
     return "the page came back with the draft";
   },
   // After several ends the rule waits before loading again: close during
@@ -184,7 +184,7 @@ await check("darwin", "mac-quit", {
     await ask(app, async () => app.endWebContent());
     await pageBack(app);
     if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
-    await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    await app.draftIsBack();
     await ask(app);
     await app.staysWithOneQuestion("draft");
     return "the page came back with the draft, and the next one asked";
