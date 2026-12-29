@@ -5410,6 +5410,37 @@ mod tests {
     }
 
     #[test]
+    fn watcher_slot_rewatches_a_folder_moved_away_and_back() {
+        // The same folder comes back, so who it is on the disk tells nothing:
+        // what counts is that its watch failed while it was away.
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        let away = dir.path().join("away");
+        let other = dir.path().join("other");
+        let extra = dir.path().join("extra");
+        for folder in [&docs, &other, &extra] {
+            fs::create_dir(folder).unwrap();
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let (docs_s, other_s, extra_s) = (text(&docs), text(&other), text(&extra));
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        let wait = Duration::from_millis(100);
+        watch_slot_update(&slot, &cb, wait, true, std::slice::from_ref(&docs_s));
+        fs::rename(&docs, &away).unwrap();
+        watch_slot_update(&slot, &cb, wait, true, &[docs_s.clone(), other_s.clone()]);
+        fs::rename(&away, &docs).unwrap();
+        watch_slot_update(&slot, &cb, wait, true, &[docs_s, other_s, extra_s]);
+        fs::write(docs.join("back.md"), b"# back\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "back.md", Duration::from_secs(10)),
+            "a folder that came back must be watched again: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
     fn watcher_slot_rewatches_a_file_deleted_and_remade() {
         // The folder goes too: deleting only the file leaves the
         // helper folder watch alive, and it would cover the file.
