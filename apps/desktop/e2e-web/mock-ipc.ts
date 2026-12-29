@@ -130,6 +130,8 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return false;
       }
+      // No save was cut by a crash here, so no document waits for its name.
+      case "find_crash_recoveries":
       case "files_sent_to_open":
       case "get_startup_args": {
         servedOnce(cmd);
