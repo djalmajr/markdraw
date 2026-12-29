@@ -207,6 +207,11 @@ pub fn build_gitignore_matcher(base: &Path) -> ignore::gitignore::Gitignore {
         .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty())
 }
 
+/// Whether the system refuses to list `dir` for lack of permission.
+fn is_closed_to_us(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 pub fn read_dir_recursive(
     dir: &Path,
     base: &Path,
@@ -257,7 +262,14 @@ pub fn read_dir_recursive(
                 }
             }
             let children =
-                read_dir_recursive(&entry_path, base, include_hidden_entries, ignore_matcher)?;
+                match read_dir_recursive(&entry_path, base, include_hidden_entries, ignore_matcher)
+                {
+                    Ok(children) => children,
+                    // One folder that the system does not let the person read
+                    // comes with nothing in it; it does not take the others along.
+                    Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
+                    Err(error) => return Err(error),
+                };
             entries.push(DirEntry {
                 name,
                 kind: "directory".into(),
@@ -3752,6 +3764,32 @@ mod tests {
         let bogus = dir.path().join("does-not-exist");
         let result = read_dir_recursive(&bogus, &bogus, false, None);
         assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_dir_shows_a_closed_subfolder_empty_and_the_rest_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let closed = root.join("open/closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::write(closed.join("inside.md"), b"# inside\n").unwrap();
+        fs::write(root.join("open/beside.md"), b"# beside\n").unwrap();
+        fs::write(root.join("first.md"), b"# first\n").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = read_dir_recursive(root, root, false, None);
+        let itself = read_dir_recursive(&closed, &closed, false, None);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let entries = listed.unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["open", "first.md"]);
+        let open = entries[0].children.as_ref().unwrap();
+        let names: Vec<&str> = open.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["closed", "beside.md"]);
+        assert_eq!(open[0].children.as_ref().unwrap().len(), 0);
+        assert!(itself.is_err(), "the folder that was asked for still says that it failed");
     }
 
     /// Performance gate: a flat directory of 5,000 files MUST complete in

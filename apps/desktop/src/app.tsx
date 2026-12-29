@@ -2005,7 +2005,7 @@ export function App() {
       }
       void invoke<string[]>("watch_dirs", { paths })
         .then((refused) => {
-          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals);
+          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals, rootPaths().values());
           markTold(fresh, toldWatchRefusals);
           for (const path of fresh) {
             showToast({ title: m.tree_watch_refused({ name: refusalName(path) }), duration: 8000 });
