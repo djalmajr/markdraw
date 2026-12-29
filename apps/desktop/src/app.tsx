@@ -242,7 +242,7 @@ import { WindowControls } from "./components/window-controls.tsx";
 // import { FigmaCaptureButton } from "./components/figma-capture-button.tsx";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-const { convertAdoc, convertMarkdown } = createConverter(new ConvertWorker());
+const { convertAdoc, convertMarkdown } = createConverter(() => new ConvertWorker());
 
 // Providers that talk to a localhost server and need no API key — they count
 // as "connected" without a keychain or config credential.

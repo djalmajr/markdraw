@@ -21,35 +21,69 @@ export interface ConvertResult {
 interface PendingRequest {
   resolve: (result: AdocResult) => void;
   reject: (err: Error) => void;
+  msg: Record<string, unknown>;
+  worker: Worker;
+  isRetry: boolean;
 }
 
-let nextId = 0;
-const pending = new Map<number, PendingRequest>();
+/** With a function that makes the worker, one that fails is replaced: each request that
+ *  it had goes once more, alone in a new worker, and a second failure is its error. A
+ *  worker given from outside is not replaced. */
+export function createConverter(w: Worker | (() => Worker)) {
+  const make = typeof w === "function" ? w : undefined;
+  let nextId = 0;
+  const pending = new Map<number, PendingRequest>();
+  // Made now: its script loads while the app starts, not with the first document.
+  let current: Worker | undefined = setUp(typeof w === "function" ? w() : w);
 
-function setupWorker(w: Worker) {
-  w.onmessage = (e: MessageEvent<Omit<AdocResult, "html"> & { id: number; html: string | null; error: string | null }>) => {
-    const { id, html, error, size, wanted } = e.data;
-    const p = pending.get(id);
-    if (!p) return;
-    pending.delete(id);
-    if (error) p.reject(new Error(error));
-    else p.resolve({ html: html!, size, wanted });
-  };
-}
+  const failure = () => new Error("Conversion worker failed");
 
-function postToWorker(w: Worker, msg: Record<string, unknown>): Promise<AdocResult> {
-  const id = nextId++;
-  msg.id = id;
-  return new Promise<AdocResult>((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    w.postMessage(msg);
-  });
-}
+  function setUp(worker: Worker): Worker {
+    worker.onmessage = (e: MessageEvent<Omit<AdocResult, "html"> & { id: number; html: string | null; error: string | null }>) => {
+      const { id, html, error, size, wanted } = e.data;
+      const p = pending.get(id);
+      if (p?.worker !== worker) return;
+      pending.delete(id);
+      if (error) p.reject(new Error(error));
+      else p.resolve({ html: html!, size, wanted });
+      // The one of a second try stays only when there is no other.
+      if (worker === current) return;
+      if (current) worker.terminate();
+      else current = worker;
+    };
+    worker.onerror = () => fail(worker);
+    worker.onmessageerror = () => fail(worker);
+    return worker;
+  }
 
-// ─── Public API ─────────────────────────────────────────────────────────────
+  function fail(worker: Worker) {
+    if (worker === current) current = undefined;
+    if (make) worker.terminate();
+    for (const [id, p] of [...pending]) {
+      if (p.worker !== worker) continue;
+      try {
+        if (!make || p.isRetry) throw failure();
+        p.isRetry = true;
+        p.worker = setUp(make());
+        p.worker.postMessage(p.msg);
+      } catch {
+        pending.delete(id);
+        p.reject(failure());
+      }
+    }
+  }
 
-export function createConverter(w: Worker) {
-  setupWorker(w);
+  async function postToWorker(msg: Record<string, unknown>): Promise<AdocResult> {
+    if (!current && make) current = setUp(make());
+    const worker = current;
+    if (!worker) throw failure();
+    const id = nextId++;
+    msg.id = id;
+    return new Promise<AdocResult>((resolve, reject) => {
+      pending.set(id, { resolve, reject, msg, worker, isRetry: false });
+      worker.postMessage(msg);
+    });
+  }
 
   async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> {
     const { filePath, fileContent, readFile, readFiles } = opts;
@@ -61,7 +95,7 @@ export function createConverter(w: Worker) {
     const includes = new IncludeFiles(scanIncludes, readFile, readFiles);
     await includes.readFrom(body, baseDirPath);
 
-    const { html } = await convertInRounds(includes, () => postToWorker(w, {
+    const { html } = await convertInRounds(includes, () => postToWorker({
       type: "convert-adoc",
       fileContent: body,
       filePath,
@@ -81,7 +115,7 @@ export function createConverter(w: Worker) {
     await includes.readFrom(body, baseDirPath);
     const { content, notices, stopped, word } = expandMarkdownIncludes(body, filePath, includes);
 
-    const { html } = await postToWorker(w, {
+    const { html } = await postToWorker({
       type: "convert-md",
       processedContent: content,
       notices: { list: notices, stopped, word },

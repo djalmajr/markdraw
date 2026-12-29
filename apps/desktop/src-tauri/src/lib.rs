@@ -47,6 +47,7 @@ use skill_discovery::skills_discover;
 // Channel (tauri-plugin-http buffers whole responses, so SSE never streamed).
 mod ai_http;
 use ai_http::{ai_http_stream, ai_http_stream_cancel, HttpStreamManager};
+mod invoke_once;
 
 // The environment of the programs the app starts, cleaned in the AppImage.
 mod child_env;

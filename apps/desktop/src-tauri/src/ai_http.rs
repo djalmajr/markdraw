@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::invoke_once::Once;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -22,6 +23,8 @@ use tokio::sync::{oneshot, Mutex};
 #[derive(Default)]
 pub struct HttpStreamManager {
     inflight: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// `call_id`s already run, so a re-sent call does not send the request again.
+    seen: Once,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +145,11 @@ pub async fn ai_http_stream(
     call_id: String,
     on_event: Channel<StreamEvent>,
 ) -> Result<(), String> {
+    // A re-sent call (same `call_id`, after a page reload) does nothing: no
+    // request, and the entry of the first call stays for its cancel.
+    if !state.seen.claim(&call_id) {
+        return Err(format!("duplicate call_id: {call_id}"));
+    }
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     state
         .inflight
@@ -178,6 +186,7 @@ pub async fn ai_http_stream_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tauri::Manager;
 
     #[test]
     fn drain_lines_splits_complete_lines_and_keeps_the_tail() {
@@ -206,5 +215,99 @@ mod tests {
     fn drain_lines_empty_lines_survive_as_event_separators() {
         let mut buf = b"data: x\n\ndata: y\n\n".to_vec();
         assert_eq!(drain_lines(&mut buf), vec!["data: x", "", "data: y", ""]);
+    }
+
+    fn app_with_manager() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(HttpStreamManager::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    fn request(url: String) -> StreamRequest {
+        StreamRequest {
+            url,
+            method: None,
+            headers: None,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn a_second_call_with_the_same_id_does_not_send_a_request() {
+        let app = app_with_manager();
+        let state = app.state::<HttpStreamManager>();
+        let channel = || Channel::new(|_| Ok(()));
+        // Nothing answers on this port: the first call ends in an error,
+        // through the channel, and the command itself still resolves.
+        let first = tauri::async_runtime::block_on(ai_http_stream(
+            state.clone(),
+            request("http://127.0.0.1:1/".into()),
+            "call-1".into(),
+            channel(),
+        ));
+        assert!(first.is_ok(), "{first:?}");
+        let second = tauri::async_runtime::block_on(ai_http_stream(
+            state.clone(),
+            request("http://127.0.0.1:1/".into()),
+            "call-1".into(),
+            channel(),
+        ));
+        assert_eq!(second.unwrap_err(), "duplicate call_id: call-1");
+        // A different id is a different call.
+        let other = tauri::async_runtime::block_on(ai_http_stream(
+            state,
+            request("http://127.0.0.1:1/".into()),
+            "call-2".into(),
+            channel(),
+        ));
+        assert!(other.is_ok(), "{other:?}");
+    }
+
+    #[test]
+    fn a_duplicate_during_the_first_leaves_its_cancel_entry_alone() {
+        // A server that accepts and never answers: the first stream stays
+        // in flight until its cancel.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let held = std::thread::spawn(move || {
+            let _socket = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        });
+        // Leaked for the test: `State` borrows the app, and the spawned
+        // first call must outlive the borrow check, not the test.
+        let app: &'static tauri::App<tauri::test::MockRuntime> =
+            Box::leak(Box::new(app_with_manager()));
+        let state = app.state::<HttpStreamManager>();
+        let first = tauri::async_runtime::spawn(ai_http_stream(
+            state.clone(),
+            request(url.clone()),
+            "call-1".into(),
+            Channel::new(|_| Ok(())),
+        ));
+        // Until the first call is in the inflight map, its entry exists.
+        tauri::async_runtime::block_on(async {
+            loop {
+                if state.inflight.lock().await.contains_key("call-1") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let duplicate = tauri::async_runtime::block_on(ai_http_stream(
+            state.clone(),
+            request(url),
+            "call-1".into(),
+            Channel::new(|_| Ok(())),
+        ));
+        assert_eq!(duplicate.unwrap_err(), "duplicate call_id: call-1");
+        // The entry is still the first call's: a cancel ends it, and the
+        // command resolves once the stream is cancelled.
+        let cancelled = tauri::async_runtime::block_on(ai_http_stream_cancel(
+            state, "call-1".into(),
+        ));
+        assert!(cancelled.is_ok());
+        assert!(tauri::async_runtime::block_on(first).unwrap().is_ok());
+        let _ = held.join();
     }
 }
