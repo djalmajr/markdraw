@@ -20,8 +20,8 @@ on:
 #   https://github.com/djalmajr/markdraw/releases/latest/download/<asset>
 #
 # IMPORTANT: GitHub's /releases/latest/ EXCLUDES prereleases, so the updater
-# feed only resolves for STABLE releases (e.g. v0.22.0, not v0.22.0-1). Tag
-# stable versions; a tag with a "-N" suffix is published as a prerelease and
+# feed only resolves for STABLE releases (e.g. v0.22.0, not v0.22.0-rc.1). Tag
+# stable versions; a tag with a "-rc.N" suffix is published as a prerelease and
 # will NOT be served by the updater.
 #
 # Flow: create-release (draft + notes) → build (matrix, uploads renamed assets
@@ -255,7 +255,14 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-        run: bunx tauri build ${{ matrix.args }}
+        run: |
+          set -euo pipefail
+          CONFIG=()
+          # The .msi takes only numbers in its version: 0.30.0-rc.1 is 0.30.0.1 there.
+          if [[ "${{ matrix.kind }}" == windows && "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-rc\.([0-9]+)$ ]]; then
+            CONFIG=(--config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"${BASH_REMATCH[1]}.${BASH_REMATCH[2]}\"}}}}")
+          fi
+          bunx tauri build ${{ matrix.args }} ${CONFIG[@]+"${CONFIG[@]}"}
 
       # The AppImage ships this runner's libwayland (1.20), which is too old for
       # the Mesa EGL on current distros: WebKit can't create an EGL display and
@@ -363,7 +370,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          # A "-N" pre-release identifier → GitHub prerelease (NOT served by
+          # A "-rc.N" pre-release identifier → GitHub prerelease (NOT served by
           # /releases/latest/). No suffix → stable, marked --latest.
           if [[ "$TAG" == *-* ]]; then
             echo "::warning::$TAG is a prerelease — the updater feed (/latest/) will NOT serve it."

@@ -287,8 +287,9 @@ const KINDS = {
     const program = join(process.env.ProgramFiles ?? "", "Markdraw", "markdraw.exe");
     return {
       program,
-      // Windows Installer takes only numbers: Tauri writes 0.26.1-11 as 0.26.1.11.
-      expected: (version) => version.replace("-", "."),
+      // Windows Installer takes only numbers: 0.30.0-rc.1 is 0.30.0.1 there
+      // (build-desktop.yml), and Tauri writes 0.26.1-11 as 0.26.1.11.
+      expected: (version) => version.replace(/-(rc\.)?/, "."),
       version: windowsVersion,
       install: () => run("msiexec.exe", ["/i", file, "/qn", "/norestart"]),
       remove: () => run("msiexec.exe", ["/x", file, "/qn", "/norestart"]),
