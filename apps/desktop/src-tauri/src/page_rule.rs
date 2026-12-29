@@ -1,0 +1,541 @@
+//! The rule of a page that ends, one for the three systems. What each system
+//! hears is its own (`page_ends.rs` on Linux, `win_page.rs`, `mac_page.rs`):
+//! they turn their event into an end here, and load the page again as told.
+//!
+//! The page is loaded again and restores its saved tabs. A document that
+//! always ends the page would make that a loop, so after `LIMIT` ends within
+//! `WINDOW` the page opens without the tabs: `SAFE_OPENING` runs before its
+//! scripts, for `apps/desktop/src/lib/safe-opening.ts`. If that page ends
+//! too, it opens in the same way, after a wait that doubles each time.
+//!
+//! On Windows and macOS the mark is a query of the address instead: there is
+//! no script that runs before the page's own on those engines, so the page
+//! reads the query (`SAFE_QUERY`) and drops it.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tauri::RunEvent;
+
+/// This many ends within `WINDOW` open the page without the tabs.
+pub const LIMIT: usize = 3;
+/// An end older than this no longer counts.
+pub const WINDOW: Duration = Duration::from_secs(60);
+pub const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// Tells one page that it must not open the saved tabs (Linux, before its scripts).
+pub const SAFE_OPENING: &str = "window.__MARKDRAW_SAFE_OPENING__ = true;";
+/// The same, as a query of the address (Windows and macOS).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const SAFE_QUERY: &str = "__markdraw_safe";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Load {
+    /// Without the saved tabs.
+    pub safe: bool,
+    pub wait: Duration,
+}
+
+/// What a load of the page does next, in words for the log.
+pub fn describe_load(load: Option<&Load>) -> String {
+    match load {
+        None => "nothing is loaded again".to_owned(),
+        Some(Load { safe: false, .. }) => "loading the page again".to_owned(),
+        Some(Load { safe: true, wait }) => {
+            format!("opening without the tabs in {} s", wait.as_secs())
+        }
+    }
+}
+
+/// The address of the next load: the same one, with the safe mark as a query
+/// when it must open without the tabs. A mark already there stays one mark.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn safe_url(address: &str, safe: bool) -> String {
+    if !safe || address.contains(&format!("{SAFE_QUERY}=")) {
+        return address.to_owned();
+    }
+    let joiner = if address.contains('?') { '&' } else { '?' };
+    format!("{address}{joiner}{SAFE_QUERY}=1")
+}
+
+/// WebView2's `COREWEBVIEW2_PROCESS_FAILED_KIND` values (webview2-com-sys
+/// `bindings.rs`). The kind of the process that ended, not of the page.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_BROWSER: i32 = 0;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_RENDER: i32 = 1;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_UNRESPONSIVE: i32 = 2;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_FRAME: i32 = 3;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_UTILITY: i32 = 4;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_SANDBOX: i32 = 5;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_GPU: i32 = 6;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_PPAPI_PLUGIN: i32 = 7;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_PPAPI_BROKER: i32 = 8;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub const KIND_UNKNOWN: i32 = 9;
+
+/// What an end of a process of WebView2 means for the page.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum PageAction {
+    /// The process that draws the page: load it again, as the rule says.
+    LoadAgain,
+    /// The browser process: the view cannot load any more.
+    RestartApp,
+    /// The page is alive but stuck: say so, and touch nothing.
+    LogOnly,
+    /// A process of a frame, of the GPU or a utility: WebView2 makes it again.
+    Ignore,
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn action_for_kind(kind: i32) -> PageAction {
+    match kind {
+        KIND_BROWSER => PageAction::RestartApp,
+        KIND_RENDER => PageAction::LoadAgain,
+        // The kind is not known: the page may be live. Say it, and touch nothing.
+        KIND_UNKNOWN => PageAction::LogOnly,
+        KIND_UNRESPONSIVE => PageAction::LogOnly,
+        _ => PageAction::Ignore,
+    }
+}
+
+/// What a close of the window does while no page is there.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CloseDecision {
+    /// Kept text waits: keep the app open and load the page again, so it
+    /// asks as usual.
+    BringBack,
+    /// Nothing kept, or already brought back once: end the app.
+    End,
+}
+
+/// `dead`: no page asked since the last end. `has_kept`: text waits in the
+/// memory of the app. `brought_back`: a close already brought the page back.
+pub fn close_decision(dead: bool, has_kept: bool, brought_back: bool) -> CloseDecision {
+    if dead && has_kept && !brought_back {
+        CloseDecision::BringBack
+    } else {
+        CloseDecision::End
+    }
+}
+
+/// What a dead browser process does: start the app again, or end it.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum BrowserRestart {
+    Restart,
+    End,
+}
+
+/// `mark`: the seconds of the last start that came back from a dead browser
+/// process, as kept in the environment; `now`: the seconds now. A start that
+/// came back less than `window` ago ends instead: the browser process may die
+/// on every start, and that must not loop. A mark that is not a number is no
+/// mark.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn browser_restart(mark: Option<&str>, now: u64, window: Duration) -> BrowserRestart {
+    let Some(last) = mark.and_then(|mark| mark.parse::<u64>().ok()) else {
+        return BrowserRestart::Restart;
+    };
+    if now.saturating_sub(last) < window.as_secs() {
+        BrowserRestart::End
+    } else {
+        BrowserRestart::Restart
+    }
+}
+
+struct Safe {
+    opens: Instant,
+    ended: u32,
+}
+
+#[derive(Default)]
+struct Rule {
+    ends: Vec<Instant>,
+    safe: Option<Safe>,
+    leaving: bool,
+    /// It ended, and the page that comes next did not ask yet.
+    came_back: bool,
+}
+
+impl Rule {
+    /// What to load now that the page ended; nothing when the app wanted it.
+    fn ended(&mut self, wanted: bool, now: Instant) -> Option<Load> {
+        if self.leaving || wanted {
+            return None;
+        }
+        self.came_back = true;
+        let recent = |then: Instant| now.saturating_duration_since(then) < WINDOW;
+        if let Some(Safe { opens, ended }) = self.safe.take() {
+            if recent(opens) {
+                let wait = Duration::from_secs(1 << ended.min(5)).min(LONGEST_WAIT);
+                self.safe = Some(Safe {
+                    opens: now + wait,
+                    ended: ended + 1,
+                });
+                return Some(Load { safe: true, wait });
+            }
+        }
+        self.ends.retain(|end| recent(*end));
+        self.ends.push(now);
+        let safe = self.ends.len() >= LIMIT;
+        if safe {
+            self.ends.clear();
+            self.safe = Some(Safe {
+                opens: now,
+                ended: 0,
+            });
+        }
+        Some(Load {
+            safe,
+            wait: Duration::ZERO,
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    rule: Rule,
+    /// The page ended, and no page has asked since.
+    dead: bool,
+    /// A close brought the page back once: the next one ends the app.
+    recovering: bool,
+}
+
+/// The ends of the page of this app, shared with its run loop.
+#[derive(Clone, Default)]
+pub struct PageEnds(Arc<Mutex<State>>);
+
+impl PageEnds {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What to load now that the page ended; nothing when the app wanted it.
+    pub fn ended(&self, wanted: bool, now: Instant) -> Option<Load> {
+        let mut state = self.state();
+        let load = state.rule.ended(wanted, now);
+        if load.is_some() {
+            state.dead = true;
+            state.recovering = false;
+        }
+        load
+    }
+
+    /// A page asked: the window has a page again.
+    pub fn page_back(&self) -> bool {
+        let mut state = self.state();
+        state.dead = false;
+        state.recovering = false;
+        std::mem::take(&mut state.rule.came_back)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.state().dead
+    }
+
+    /// After the wait of a `Load`: whether it is still for a window with no page. A close
+    /// can bring the page back in that time, and a second load would take away what the
+    /// person does in it. The same when the app leaves.
+    pub fn wants_load(&self) -> bool {
+        let state = self.state();
+        state.dead && !state.rule.leaving
+    }
+
+    /// From the moment the app leaves, the end of the page is wanted.
+    pub fn on_run_event(&self, event: &RunEvent) {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            self.state().rule.leaving = true;
+        }
+    }
+
+    /// A close while no page is there: bring the page back once, when kept
+    /// text waits in the memory of the app; otherwise end the app.
+    pub fn close_decision(&self, has_kept: bool) -> CloseDecision {
+        let mut state = self.state();
+        let decision = close_decision(state.dead, has_kept, state.recovering);
+        if decision == CloseDecision::BringBack {
+            state.recovering = true;
+        }
+        decision
+    }
+}
+
+/// A close of the main window, on every system. Tauri prevents the close
+/// itself while the dead page still has a `tauri://close-requested` listener
+/// (`tauri-2.13.1/src/manager/window.rs`), and this handler runs after that,
+/// before the runtime decides (`tauri-runtime-wry` waits for all handlers
+/// before closing). So while no page is there, only this handler can end the
+/// app: it loads the page back once when kept text waits, and ends the app
+/// in each other case.
+pub fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    use tauri::WindowEvent;
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    if window.label() != "main" {
+        return;
+    }
+    use tauri::Manager;
+    let ends = window.state::<PageEnds>();
+    if !ends.is_dead() {
+        return;
+    }
+    let decision = ends.close_decision(window.state::<crate::unsaved_text::UnsavedText>().has_tabs());
+    match decision {
+        CloseDecision::BringBack => {
+            api.prevent_close();
+            // Out of the event: the load is sent from a thread.
+            let app = window.app_handle().clone();
+            std::thread::spawn(move || {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.reload();
+                }
+            });
+        }
+        CloseDecision::End => {
+            window.app_handle().exit(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use PageAction::{Ignore, LoadAgain, LogOnly, RestartApp};
+
+    const AGAIN: Option<Load> = Some(Load {
+        safe: false,
+        wait: Duration::ZERO,
+    });
+
+    const fn safe_after(seconds: u64) -> Option<Load> {
+        Some(Load {
+            safe: true,
+            wait: Duration::from_secs(seconds),
+        })
+    }
+
+    /// Ends the page at each of these seconds, none wanted.
+    fn ends_at<const N: usize>(rule: &mut Rule, start: Instant, at: [u64; N]) -> [Option<Load>; N] {
+        at.map(|second| rule.ended(false, start + Duration::from_secs(second)))
+    }
+
+    #[test]
+    fn the_third_end_in_a_minute_opens_without_the_tabs() {
+        let found = ends_at(&mut Rule::default(), Instant::now(), [0, 0, 59]);
+        assert_eq!(found, [AGAIN, AGAIN, safe_after(0)]);
+    }
+
+    #[test]
+    fn an_end_is_forgotten_after_a_minute() {
+        let found = ends_at(&mut Rule::default(), Instant::now(), [0, 30, 60, 90, 120]);
+        assert_eq!(found, [AGAIN, AGAIN, AGAIN, AGAIN, AGAIN]);
+    }
+
+    #[test]
+    fn a_safe_page_that_ends_opens_safe_again_and_waits_longer_each_time() {
+        // Each one ends at the moment it opens.
+        let at = [0, 0, 0, 0, 1, 3, 7, 15, 31, 61, 91];
+        let found = ends_at(&mut Rule::default(), Instant::now(), at);
+        assert_eq!(found[2..], [0, 1, 2, 4, 8, 16, 30, 30, 30].map(safe_after));
+    }
+
+    /// The minute of a safe page starts when it opens, not when the one before it
+    /// ended: the last one here opened at 61 s, and lived 59.
+    #[test]
+    fn the_wait_is_no_part_of_the_minute_a_safe_page_must_live() {
+        let at = [0, 0, 0, 0, 1, 3, 7, 15, 31, 120];
+        let found = ends_at(&mut Rule::default(), Instant::now(), at);
+        assert_eq!(found[8..], [safe_after(30), safe_after(30)]);
+    }
+
+    #[test]
+    fn a_safe_page_that_lived_a_minute_starts_the_count_again() {
+        let found = ends_at(&mut Rule::default(), Instant::now(), [0, 0, 0, 60, 61, 62]);
+        assert_eq!(found[2..], [safe_after(0), AGAIN, AGAIN, safe_after(0)]);
+    }
+
+    #[test]
+    fn only_the_page_after_an_end_is_told_that_it_came_back() {
+        let ends = PageEnds::default();
+        assert!(!ends.page_back());
+        assert_eq!(ends.ended(true, Instant::now()), None);
+        assert!(!ends.page_back());
+        assert!(ends.ended(false, Instant::now()).is_some());
+        assert!(ends.page_back());
+        assert!(!ends.page_back());
+    }
+
+    /// A close in the wait brought the page back: the load of the wait must not take away
+    /// what the person does in it.
+    #[test]
+    fn the_load_after_a_wait_is_not_for_a_page_that_is_back() {
+        let ends = PageEnds::default();
+        assert!(!ends.wants_load());
+        assert!(ends.ended(false, Instant::now()).is_some());
+        assert!(ends.wants_load());
+        assert_eq!(ends.close_decision(true), CloseDecision::BringBack);
+        assert!(ends.wants_load());
+        ends.page_back();
+        assert!(!ends.wants_load());
+        // The next end is one more to load.
+        assert!(ends.ended(false, Instant::now()).is_some());
+        assert!(ends.wants_load());
+    }
+
+    #[test]
+    fn an_end_by_the_app_does_not_load_the_page_again() {
+        let mut rule = Rule::default();
+        assert_eq!(rule.ended(false, Instant::now()), AGAIN);
+        assert_eq!(rule.ended(true, Instant::now()), None);
+    }
+
+    /// The events are the ones of a real run loop, on Tauri's runtime for tests:
+    /// closing the last window asks for the exit, as `exit` and an update do.
+    #[test]
+    fn nothing_is_loaded_once_the_app_leaves() {
+        let app = tauri::test::mock_app();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let ends = PageEnds::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        app.run_return(move |_, event| {
+            let name = match event {
+                RunEvent::Ready => "ready",
+                RunEvent::ExitRequested { .. } => "exit requested",
+                _ => return,
+            };
+            ends.on_run_event(&event);
+            let load = ends.ended(false, Instant::now());
+            log.lock().unwrap().push((name, load));
+            window.destroy().unwrap();
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("ready", AGAIN), ("exit requested", None)]
+        );
+    }
+
+    #[test]
+    fn the_log_tells_what_comes_next() {
+        assert_eq!(describe_load(AGAIN.as_ref()), "loading the page again");
+        assert_eq!(
+            describe_load(safe_after(4).as_ref()),
+            "opening without the tabs in 4 s"
+        );
+        assert_eq!(describe_load(None), "nothing is loaded again");
+    }
+
+    #[test]
+    fn the_safe_mark_goes_in_the_query_once() {
+        assert_eq!(
+            safe_url("tauri://localhost/", true),
+            "tauri://localhost/?__markdraw_safe=1"
+        );
+        assert_eq!(
+            safe_url("http://127.0.0.1:2444/", true),
+            "http://127.0.0.1:2444/?__markdraw_safe=1"
+        );
+        assert_eq!(
+            safe_url("tauri://localhost/?a=1", true),
+            "tauri://localhost/?a=1&__markdraw_safe=1"
+        );
+        assert_eq!(safe_url("tauri://localhost/", false), "tauri://localhost/");
+        assert_eq!(
+            safe_url("tauri://localhost/?__markdraw_safe=1", true),
+            "tauri://localhost/?__markdraw_safe=1"
+        );
+    }
+
+    #[test]
+    fn each_kind_of_process_that_ends_gets_its_own_answer() {
+        assert_eq!(action_for_kind(KIND_BROWSER), RestartApp);
+        assert_eq!(action_for_kind(KIND_RENDER), LoadAgain);
+        assert_eq!(action_for_kind(KIND_UNKNOWN), LogOnly);
+        assert_eq!(action_for_kind(KIND_UNRESPONSIVE), LogOnly);
+        for kind in [
+            KIND_FRAME,
+            KIND_UTILITY,
+            KIND_SANDBOX,
+            KIND_GPU,
+            KIND_PPAPI_PLUGIN,
+            KIND_PPAPI_BROKER,
+        ] {
+            assert_eq!(action_for_kind(kind), Ignore, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn a_close_while_dead_brings_the_page_back_once_only_with_kept_text() {
+        let ends = PageEnds::default();
+        assert!(!ends.is_dead());
+        assert_eq!(ends.close_decision(true), CloseDecision::End);
+        assert!(ends.ended(false, Instant::now()).is_some());
+        assert!(ends.is_dead());
+        assert_eq!(ends.close_decision(false), CloseDecision::End);
+        assert_eq!(ends.close_decision(true), CloseDecision::BringBack);
+        assert_eq!(ends.close_decision(true), CloseDecision::End);
+        // The page came back, and ended again: one more chance, not two.
+        assert!(ends.page_back());
+        assert!(!ends.is_dead());
+        assert!(ends.ended(false, Instant::now()).is_some());
+        assert_eq!(ends.close_decision(true), CloseDecision::BringBack);
+        assert_eq!(ends.close_decision(true), CloseDecision::End);
+    }
+
+    /// The table of the decision: dead, kept, brought back.
+    #[test]
+    fn the_close_decision_table() {
+        for (dead, kept, brought_back, wanted) in [
+            (false, false, false, CloseDecision::End),
+            (false, true, false, CloseDecision::End),
+            (false, true, true, CloseDecision::End),
+            (true, false, false, CloseDecision::End),
+            (true, false, true, CloseDecision::End),
+            (true, true, true, CloseDecision::End),
+            (true, true, false, CloseDecision::BringBack),
+        ] {
+            assert_eq!(
+                close_decision(dead, kept, brought_back),
+                wanted,
+                "dead={dead}, kept={kept}, brought_back={brought_back}"
+            );
+        }
+    }
+
+    /// The mark of the last start: only a start less than `WINDOW` ago ends.
+    #[test]
+    fn a_browser_end_restarts_unless_the_last_start_was_recent() {
+        assert_eq!(browser_restart(None, 1_000, WINDOW), BrowserRestart::Restart);
+        assert_eq!(
+            browser_restart(Some("940"), 1_000, WINDOW),
+            BrowserRestart::Restart
+        );
+        assert_eq!(
+            browser_restart(Some("941"), 1_000, WINDOW),
+            BrowserRestart::End
+        );
+        assert_eq!(
+            browser_restart(Some("999"), 1_000, WINDOW),
+            BrowserRestart::End
+        );
+        assert_eq!(
+            browser_restart(Some("not a number"), 1_000, WINDOW),
+            BrowserRestart::Restart
+        );
+        assert_eq!(
+            browser_restart(Some("2000"), 1_000, WINDOW),
+            BrowserRestart::End
+        );
+    }
+}

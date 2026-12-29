@@ -94,6 +94,11 @@ struct State {
     /// The request of the end of this session, which each window hears about, and when
     /// they all stop waiting for it.
     session_end: Option<(u32, Instant)>,
+    /// The request whose shut down the person canceled (`WM_ENDSESSION` with
+    /// `wParam` 0). An answer to it that asked nothing leaves the app open.
+    canceled: Option<u32>,
+    /// The request that asked the person, by saying `Keep`.
+    asked: Option<u32>,
 }
 
 impl State {
@@ -104,6 +109,9 @@ impl State {
             is_last,
             said: None,
         });
+        // A new request is not the one the person canceled.
+        self.canceled = None;
+        self.asked = None;
         self.last
     }
 
@@ -150,6 +158,20 @@ impl SystemQuit {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn session_asks(&self) {
         self.state().session_end = None;
+    }
+
+    /// The person canceled the shut down (`WM_ENDSESSION` with `wParam` 0).
+    /// The request of that shut down is kept: its answer is not for a system
+    /// that waits any more. The request can be open, or already answered by
+    /// the limit while the page was still writing.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn session_canceled(&self) {
+        let mut state = self.state();
+        if let Some(request) = &state.open {
+            state.canceled = Some(request.id);
+        } else if let Some((id, _)) = state.answered {
+            state.canceled = Some(id);
+        }
     }
 
     /// The session ends, told by one more window. The number of the request and the end
@@ -248,6 +270,32 @@ impl SystemQuit {
     fn update(&self, id: u32, time_is_over: bool, said: Option<Said>) -> (bool, Option<Answer>) {
         let mut state = self.state();
         let has_unsaved = state.unsaved.is_some();
+        let (canceled, asked) = (state.canceled, state.asked);
+        let is_open = state.open.as_ref().is_some_and(|request| request.id == id);
+        if !is_open {
+            // A canceled shut down: the page finished writing and answered a
+            // request nobody waits for any more. It asked nothing, so the app
+            // stays open; a question it already asked is answered by the
+            // person, and that answer ends the app as usual.
+            if canceled == Some(id) && said == Some(Said::Ready) && asked != Some(id) {
+                state.canceled = None;
+                return (true, None);
+            }
+            return (false, None);
+        }
+        if said == Some(Said::Keep) {
+            state.asked = Some(id);
+        }
+        // The same, while the request is still open: the page finished
+        // writing after the person canceled. Nobody waits, so it stays.
+        if canceled == Some(id) && said == Some(Said::Ready) && asked != Some(id) {
+            state.open = None;
+            state.answered = Some((id, Answer::Stay));
+            state.canceled = None;
+            drop(state);
+            self.closed.notify_all();
+            return (true, None);
+        }
         let Some(request) = state.open.as_mut().filter(|request| request.id == id) else {
             return (false, None);
         };
@@ -557,6 +605,58 @@ mod tests {
         assert!(quit.keeps_reason());
         quit.unsaved(None);
         assert!(!quit.keeps_reason());
+    }
+
+    #[test]
+    fn a_canceled_shut_down_keeps_the_app_when_the_page_finishes_writing() {
+        let quit = SystemQuit::default();
+        let id = quit.begin().unwrap();
+        assert_eq!(quit.page_said(id, Working), (true, None));
+        quit.session_canceled();
+        // The page wrote what it could and answers the old request: nobody
+        // waits, so it stays open, and the answer is spent.
+        assert_eq!(quit.page_said(id, Ready), (true, None));
+        assert_eq!(quit.page_said(id, Ready), (false, None));
+        // A second shut down works as the first.
+        let next = quit.begin().unwrap();
+        assert_eq!(quit.time_is_over(next), Some(End));
+    }
+
+    #[test]
+    fn a_canceled_shut_down_keeps_the_app_after_the_limit_while_it_wrote() {
+        let quit = SystemQuit::default();
+        quit.unsaved(Some("a draft".into()));
+        let id = quit.begin().unwrap();
+        quit.page_said(id, Working);
+        assert_eq!(quit.time_is_over(id), Some(Stay));
+        quit.session_canceled();
+        assert_eq!(quit.page_said(id, Ready), (true, None));
+    }
+
+    #[test]
+    fn without_a_cancel_the_page_that_wrote_ends_the_app_by_itself() {
+        let quit = SystemQuit::default();
+        quit.unsaved(Some("a draft".into()));
+        let id = quit.begin().unwrap();
+        quit.page_said(id, Working);
+        assert_eq!(quit.time_is_over(id), Some(Stay));
+        assert_eq!(quit.page_said(id, Ready), (false, None));
+    }
+
+    #[test]
+    fn a_quit_after_the_cancel_ends_the_app() {
+        let quit = SystemQuit::default();
+        let id = quit.begin().unwrap();
+        // The question was already on the screen.
+        assert_eq!(quit.page_said(id, Keep), (true, Some(Stay)));
+        quit.session_canceled();
+        assert_eq!(quit.page_said(id, Ready), (false, None));
+
+        let second = quit.begin().unwrap();
+        quit.session_canceled();
+        // Asked after the cancel: the person chooses, and Quit ends it.
+        assert_eq!(quit.page_said(second, Keep), (true, Some(Stay)));
+        assert_eq!(quit.page_said(second, Ready), (false, None));
     }
 
     /// The words of `SystemAnswer` in `quit.ts`.

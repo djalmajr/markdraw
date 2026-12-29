@@ -42,13 +42,28 @@ const portIsOpen = () => new Promise<boolean>((done) => {
   socket.once("error", () => done(false));
 });
 
+/** The WebContent processes of macOS: children of launchd, not of the app. */
+function webContentPids(): number[] {
+  const child = Bun.spawnSync(["ps", "-ax", "-o", "pid=,comm="]);
+  return new TextDecoder().decode(child.stdout)
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/, 2))
+    .filter(([pid, comm]) => pid && comm === "com.apple.WebKit.WebContent")
+    .map(([pid]) => Number(pid));
+}
+
 export class App {
   bridge!: Bridge;
+  /** The WebContent processes that were there before this app started. */
+  webContentBefore: number[] | null = null;
   private constructor(readonly process: Bun.Subprocess, readonly file: string) {}
 
   /** The app writes to `output` when there is one, and to a file of its own if not. */
   static async start(program: string, root: string, name: string, output?: number): Promise<App> {
     if (await portIsOpen()) throw new Error(`Port ${PORT} is taken by a program this check did not start.`);
+    // On a Mac, only on the GitHub runner: the page's process is a child of
+    // launchd, so the one this app starts is found by what is new.
+    const webContentBefore = process.platform === "darwin" && process.env.CI === "true" ? webContentPids() : null;
     const folder = join(root, name);
     mkdirSync(folder);
     const file = join(folder, "notes.md");
@@ -68,7 +83,24 @@ export class App {
       // it (linux.ts) must not reach this check.
       detached: process.platform === "linux",
     });
-    return new App(child, file);
+    const app = new App(child, file);
+    app.webContentBefore = webContentBefore;
+    return app;
+  }
+
+  /** Ends only the WebContent process this app started, and no other one.
+   *  Only on the GitHub runner: elsewhere this refuses, so no process of
+   *  another program is ever ended by mistake. */
+  endWebContent(): number {
+    if (process.platform !== "darwin" || process.env.CI !== "true" || !this.webContentBefore) {
+      throw new Error("Ending the page process is only on the GitHub runner (CI=true).");
+    }
+    const fresh = webContentPids().filter((pid) => !this.webContentBefore!.includes(pid));
+    if (fresh.length !== 1) {
+      throw new Error(`expected exactly one new WebContent process, found ${fresh.length}: ${fresh.join(", ")}`);
+    }
+    process.kill(fresh[0]!, "SIGKILL");
+    return fresh[0]!;
   }
 
   get pid(): number {

@@ -1,5 +1,5 @@
 //! The text of the page that is not on the disk, kept for the page that comes
-//! back when the process that draws it ends (`page_ends.rs`, Linux).
+//! back when the process that draws it ends (`page_rule.rs`, every system).
 //!
 //! It is only here, in the memory of the app, and ends with it: never on the
 //! disk, in a log or in the text of an error, for it can hold a password. So
@@ -47,6 +47,11 @@ pub struct UnsavedText(Mutex<List>);
 impl UnsavedText {
     fn list(&self) -> MutexGuard<'_, List> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a page that ended left text in the memory of the app.
+    pub fn has_tabs(&self) -> bool {
+        !self.list().tabs.is_empty()
     }
 
     /// A new page starts: from now on, only its lists count.
@@ -114,6 +119,17 @@ mod tests {
 
     fn pairs<const N: usize>(all: [(&str, &str); N]) -> Vec<(String, String)> {
         all.map(|(key, text)| (key.into(), text.into())).to_vec()
+    }
+
+    #[test]
+    fn has_tabs_tells_whether_text_waits_in_memory() {
+        let kept = UnsavedText::default();
+        assert!(!kept.has_tabs());
+        kept.read(false);
+        kept.replace(1, vec![tab("a", Some("one"))]);
+        assert!(kept.has_tabs());
+        kept.replace(1, vec![]);
+        assert!(!kept.has_tabs());
     }
 
     #[test]

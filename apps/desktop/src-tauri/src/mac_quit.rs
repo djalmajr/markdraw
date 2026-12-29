@@ -8,7 +8,9 @@
 //! The way out of the app itself (`exit`, the restart of an update) stops the
 //! event loop and never comes here.
 use crate::{
+    page_rule::PageEnds,
     system_quit::{Answer, SystemQuit, LIMIT},
+    unsaved_text::UnsavedText,
     warning::warn,
 };
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -84,6 +86,20 @@ unsafe extern "C-unwind" fn should_terminate(
     let Some(app) = APP.get() else {
         return NSApplicationTerminateReply::TerminateNow;
     };
+    // The page is dead, and kept text waits: bring it back, and let the next
+    // Quit ask as usual. Nothing kept ends the app.
+    let ends = app.state::<PageEnds>();
+    if ends.is_dead() {
+        if ends.close_decision(app.state::<UnsavedText>().has_tabs())
+            == crate::page_rule::CloseDecision::BringBack
+        {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.reload();
+            }
+            return NSApplicationTerminateReply::TerminateCancel;
+        }
+        return NSApplicationTerminateReply::TerminateNow;
+    }
     let Some(request) = app.state::<SystemQuit>().begin() else {
         // The one before it gets the answer, which can end the app all the same.
         return NSApplicationTerminateReply::TerminateCancel;

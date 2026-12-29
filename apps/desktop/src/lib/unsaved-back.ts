@@ -1,6 +1,6 @@
-// The unsaved text of a page that ended by itself (Linux, src-tauri/src/
-// page_ends.rs): which text that is, and how the page that comes back shows it
-// again. Nothing here writes a file. `unsaved-keeper.ts` sends the copy.
+// The unsaved text of a page that ended by itself (src-tauri/src/page_rule.rs,
+// every system): which text that is, and how the page that comes back shows
+// it again. Nothing here writes a file. `unsaved-keeper.ts` sends the copy.
 
 import { createEffect, flush } from "solid-js";
 import { fileKind } from "@markdraw/core/utils.ts";

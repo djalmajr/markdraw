@@ -155,6 +155,11 @@ unsafe extern "system" fn on_message(
                 return 0;
             }
         }
+        (WM_ENDSESSION, Some(app)) if wparam == 0 => {
+            // The person canceled the shut down. The request of it is kept:
+            // an answer to it that asked nothing leaves the app open.
+            app.state::<SystemQuit>().session_canceled();
+        }
         (WM_ENDSESSION, Some(app)) if wparam != 0 => {
             // In its own window, tao ends the process right after this. The page is
             // asked whatever it told: a stroke of just now is told a moment later.
@@ -167,6 +172,8 @@ unsafe extern "system" fn on_message(
             app.state::<McpManager>().session_ends();
             let _ = cli.join();
         }
+        // A close of the window is `page_rule::on_window_event`, one for the
+        // three systems: `WM_CLOSE` here would run before it and against it.
         (WM_NCDESTROY, _) => {
             // SAFETY: the same window and procedure as in `watch`.
             unsafe { RemoveWindowSubclass(window, Some(on_message), SUBCLASS) };

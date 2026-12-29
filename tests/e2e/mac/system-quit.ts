@@ -40,6 +40,24 @@ async function ask(app: App, justBefore?: () => Promise<void>): Promise<void> {
   if (said !== "true") throw new Error(`The system did not send the request: ${said}`);
 }
 
+/** Clicks the close button of the window, as the person does. */
+async function closeWindow(pid: number): Promise<void> {
+  const script = `const se = Application("System Events");
+    const proc = se.processes().filter((p) => p.pid() === ${pid})[0];
+    if (!proc) throw new Error("no process for the pid");
+    const win = proc.windows()[0];
+    if (!win) throw new Error("no window");
+    win.buttons()[0].click();`;
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "inherit" });
+  await child.exited;
+  if (child.exitCode !== 0) throw new Error(`closing the window failed with ${child.exitCode}`);
+}
+
+/** The page answers again, with its panes on the screen. */
+async function pageBack(app: App): Promise<void> {
+  await until("the page to come back", READY_MS, () => app.read("return document.querySelector('[data-pane-index]') !== null;"));
+}
+
 await check("darwin", "mac-quit", {
   async "clean-app"(app) {
     await app.open();
@@ -106,6 +124,28 @@ await check("darwin", "mac-quit", {
     await app.read("setTimeout(() => { for (;;); }, 100); return true;");
     await Bun.sleep(500);
     await ask(app);
+    return `ended after ${await app.ends()} ms`;
+  },
+  // The page process ends: the window comes back with the unsaved text.
+  async "page-dies-comes-back-with-text"(app) {
+    await app.open();
+    await app.type("typed just now");
+    if (readFileSync(app.file, "utf8") !== "old\n") throw new Error("the autosave came first: this proves nothing");
+    app.endWebContent();
+    await pageBack(app);
+    await until("the typed text to come back", 15_000, () => app.read(`return ${EDITOR}.textContent.includes("typed just now");`));
+    return "the page came back with the unsaved text";
+  },
+  // After several ends the rule waits before loading again: close during
+  // that wait, with nothing kept, and the app ends in time.
+  async "page-dies-waits-close-ends"(app) {
+    await app.open();
+    for (let end = 1; end <= 3; end += 1) {
+      app.endWebContent();
+      await pageBack(app);
+    }
+    app.endWebContent();
+    await closeWindow(app.pid);
     return `ended after ${await app.ends()} ms`;
   },
   // As early as the system knows the app: its page may not listen yet.

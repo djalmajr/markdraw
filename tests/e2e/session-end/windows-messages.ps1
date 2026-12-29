@@ -90,6 +90,27 @@ function Stop-Page {
   $page.Count
 }
 
+# Ends only the render process of the page of this app: the WebView2 that the
+# app started, and the renderer among its children, by its command line. The
+# browser process and the rest stay, as after a crash of the page alone.
+function Stop-Render {
+  $all = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Select-Object ProcessId, ParentProcessId, CommandLine)
+  $parents = @($AppId)
+  $children = @()
+  while ($parents.Count -gt 0) {
+    $parents = @($all | Where-Object { $parents -contains $_.ParentProcessId -and $children -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })
+    $children += $parents
+  }
+  $render = @($all | Where-Object { $children -contains $_.ProcessId -and $_.CommandLine -match '--type=renderer' } | Select-Object -ExpandProperty ProcessId)
+  foreach ($each in $render) { Stop-Process -Id $each -Force -ErrorAction SilentlyContinue }
+  $limit = [Diagnostics.Stopwatch]::StartNew()
+  while (@($render | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
+    if ($limit.Elapsed.TotalSeconds -gt 10) { throw "the render process did not end" }
+    Start-Sleep -Milliseconds 50
+  }
+  $render.Count
+}
+
 $window = [IntPtr]::Zero
 $clock = [Diagnostics.Stopwatch]::StartNew()
 while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
@@ -133,6 +154,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       "reason" { "=" + [Session]::Reason($window) }
       "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
       "end-page" { "$(Stop-Page)" }
+      "end-render" { "$(Stop-Render)" }
+      # WM_CLOSE of the main window, as Alt+F4.
+      "close-window" { [void][Session]::Send($window, 0x10, 0, 0); "sent" }
       # The app can read the file, and not replace it, until this program ends.
       "take" { $taken = [IO.File]::Open($rest, "Open", "Read", "Read"); "taken" }
       default { "error: unknown command" }
