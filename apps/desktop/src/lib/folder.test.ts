@@ -2471,7 +2471,9 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     // sweeps the pane active at publish) cannot rescue a stored-pane close:
     // the assertion below pins the gesture's own all-pane close.
     paneManager.collapseRightPane();
+    flush();
     paneManager.splitFromActive();
+    flush();
     expect(paneManager.panes()).toHaveLength(2);
     const survivor = paneManager.panes()[0];
     flush();
