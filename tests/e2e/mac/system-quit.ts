@@ -40,17 +40,40 @@ async function ask(app: App, justBefore?: () => Promise<void>): Promise<void> {
   if (said !== "true") throw new Error(`The system did not send the request: ${said}`);
 }
 
-/** Clicks the close button of the window, as the person does. */
-async function closeWindow(pid: number): Promise<void> {
-  const script = `const se = Application("System Events");
-    const proc = se.processes().filter((p) => p.pid() === ${pid})[0];
-    if (!proc) throw new Error("no process for the pid");
-    const win = proc.windows()[0];
-    if (!win) throw new Error("no window");
-    win.buttons()[0].click();`;
-  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "inherit" });
+/** Clicks the close button of the window, as the person does. `justBefore` runs when only
+ *  the click is left, for the same reason as in `askToEnd`. */
+async function closeWindow(pid: number, justBefore: () => void): Promise<void> {
+  const script = `ObjC.import("Foundation");
+    const button = Application("System Events").processes.whose({ unixId: ${pid} })[0].windows[0].buttons.whose({ subrole: "AXCloseButton" })[0];
+    if (!button.exists()) throw new Error("no close button");
+    console.log("ready");
+    $.NSFileHandle.fileHandleWithStandardInput.availableData;
+    button.click();`;
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
+  // `console.log` of a script writes to the error output.
+  let said = "";
+  const reading = (async () => {
+    for await (const chunk of child.stderr) said += new TextDecoder().decode(chunk);
+  })();
+  await until("the close button", 15_000, () => {
+    if (child.exitCode !== null) throw new Error(said);
+    return said.includes("ready");
+  });
+  justBefore();
+  child.stdin.write("now\n");
+  await child.stdin.end();
   await child.exited;
-  if (child.exitCode !== 0) throw new Error(`closing the window failed with ${child.exitCode}`);
+  await reading;
+  if (child.exitCode !== 0) throw new Error(`closing the window failed with ${child.exitCode}: ${said}`);
+}
+
+/** Ends the page until the next load waits for four seconds (`page_rule.rs`), and leaves
+ *  the last end to the caller: what it does in that wait finds no page. */
+async function untilLoadsWait(app: App): Promise<void> {
+  for (let end = 1; end <= 5; end += 1) {
+    app.endWebContent();
+    await pageBack(app);
+  }
 }
 
 /** The page answers again, with its panes on the screen. */
@@ -141,13 +164,30 @@ await check("darwin", "mac-quit", {
   // that wait, with nothing kept, and the app ends in time.
   async "page-dies-waits-close-ends"(app) {
     await app.open();
-    for (let end = 1; end <= 3; end += 1) {
-      app.endWebContent();
-      await pageBack(app);
-    }
-    app.endWebContent();
-    await closeWindow(app.pid);
+    await untilLoadsWait(app);
+    await closeWindow(app.pid, () => app.endWebContent());
     return `ended after ${await app.ends()} ms`;
+  },
+  // The same with "Quit" of the Dock, which has a way of its own (`mac_quit.rs`).
+  async "page-dies-waits-quit-ends"(app) {
+    await app.open();
+    await untilLoadsWait(app);
+    await ask(app, async () => app.endWebContent());
+    return `ended after ${await app.ends()} ms`;
+  },
+  // With kept text, that "Quit" brings the page back with it, and the next one asks.
+  async "page-dies-waits-quit-keeps"(app) {
+    await app.open();
+    await app.openDraft();
+    await app.textIsKept();
+    await untilLoadsWait(app);
+    await ask(app, async () => app.endWebContent());
+    await pageBack(app);
+    if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
+    await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    await ask(app);
+    await app.staysWithOneQuestion("draft");
+    return "the page came back with the draft, and the next one asked";
   },
   // As early as the system knows the app: its page may not listen yet.
   async "still-starting"(app) {
