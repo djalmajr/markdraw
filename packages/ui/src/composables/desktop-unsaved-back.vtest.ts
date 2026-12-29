@@ -963,6 +963,75 @@ describe("a safe opening", () => {
   }, TIMEOUT);
 });
 
+describe("leaving a safe opening with a text that nobody opened", () => {
+  const draft: Sent = {
+    key: "draft",
+    place: { kind: "draft", pane: 0, index: 0, active: true, mode: "edit", tabId: "__scratch__::scratch://Untitled-700.md", rootId: "__scratch__", rootPath: "", path: "scratch://Untitled-700.md", name: "Untitled-700.md", held: false },
+    content: { text: "a draft", base: "" },
+  };
+  const openSafe = async (...tabs: Sent[]) => {
+    endedWith(...tabs);
+    mark.__MARKDRAW_SAFE_OPENING__ = true;
+    await mount([]);
+  };
+  const close = async () => {
+    await emit("tauri://close-requested", null);
+    await wait(3_000);
+  };
+  const exits = () => invoke.mock.calls.filter(([command]) => command === "plugin:process|exit").length;
+  const told = () => invoke.mock.calls.filter(([command]) => command === "session_unsaved").map(([, { reason }]) => reason !== null);
+
+  it.each([["a file", keptText("alpha typed"), "alpha.md"], ["a draft", draft, "unsaved drafts"]])("asks about %s, and quits only when the person accepts to lose it", async (_what, sent, words) => {
+    await openSafe(sent);
+    await close();
+    expect(dialog()?.textContent).toContain(words);
+    expect(exits()).toBe(0);
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    expect([exits(), kept()]).toEqual([0, [sent.content!.text]]);
+    await close();
+    await click(button("Quit", dialog()!)!);
+    await wait(100);
+    expect([exits(), writes]).toEqual([1, []]);
+  }, TIMEOUT);
+
+  it("the notice comes back after Cancel when the person had closed it, once, and opens the text", async () => {
+    await openSafe(keptText("alpha typed"));
+    await close();
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    const actions = () => Array.from(document.querySelectorAll("button")).filter((el) => el.textContent?.trim() === "Open the unsaved text");
+    expect(actions()).toHaveLength(1);
+    toast.dismiss();
+    await wait(1_000);
+    expect(actions()).toHaveLength(0);
+    await close();
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    expect(actions()).toHaveLength(1);
+    await click(actions()[0]!);
+    await wait(400);
+    expect(textIn()).toBe("alpha typed");
+  }, TIMEOUT);
+
+  it("the system hears that there is unsaved text, before and after it is opened", async () => {
+    hold = (command) => (command === "session_unsaved" ? Promise.resolve(true) : undefined);
+    await openSafe(keptText("alpha typed"));
+    await wait(100);
+    expect(told().at(-1)).toBe(true);
+    const before = told().length;
+    await click(button("Open the unsaved text")!);
+    await wait(400);
+    expect(told().slice(before)).not.toContain(false);
+  }, TIMEOUT);
+
+  it("quits with no question when nothing was kept", async () => {
+    await openSafe();
+    await close();
+    expect([dialog(), exits()]).toEqual([null, 1]);
+  }, TIMEOUT);
+});
+
 describe("a drawing that came back waits for the person", () => {
   async function mountDrawing(...more: string[]) {
     disk.set(PLAN, EMPTY);

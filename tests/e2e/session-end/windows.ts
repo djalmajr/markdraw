@@ -400,7 +400,8 @@ await check("win32", "session-end", {
     await windows.tell("close-window");
     return await endsInTime(app, Date.now());
   }),
-  // With kept text, the first close brings the page back, and it asks.
+  // With kept text, the first close brings the page back with the text in its tab, also
+  // after several ends: only a text in a tab makes the next close ask.
   "page-dies-then-close-keeps": withWindows(async (app, windows) => {
     await app.openDraft();
     await app.textIsKept();
@@ -414,12 +415,10 @@ await check("win32", "session-end", {
     await windows.tell("close-window");
     await pageBack(app);
     expect("the app runs after the close", app.isRunning, true);
-    // The safe page opens without the tabs: the unsaved text is offered,
-    // and the person opens it.
-    await until("the unsaved text to be offered", 15_000, () => app.read(
-      `const button = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === "Open the unsaved text"); button?.click(); return button !== undefined;`));
     await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
-    return "the close brought the page back with the unsaved text";
+    await windows.tell("close-window");
+    await app.staysWithOneQuestion("draft");
+    return "the close brought the page back with the unsaved text, and the next one asked";
   }),
   // The page was stuck past the two seconds, the person canceled the shut
   // down, and the page comes back, writes, and answers the old request: the

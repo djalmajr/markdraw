@@ -2,7 +2,7 @@
 // every system): which text that is, and how the page that comes back shows
 // it again. Nothing here writes a file. `unsaved-keeper.ts` sends the copy.
 
-import { createEffect, flush } from "solid-js";
+import { createEffect, createSignal, flush } from "solid-js";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -51,6 +51,12 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
   const panes = () => state.paneManager.panes();
   const keeper = createUnsavedKeeper();
   let waiting: KeptTab[] = [];
+  // Read right after it changes, so it is no signal itself; this one tells that it did.
+  const [version, setVersion] = createSignal(0);
+  function setWaiting(tabs: KeptTab[]): void {
+    waiting = tabs;
+    setVersion((value) => value + 1);
+  }
 
   function placeOf(kind: Place["kind"], pane: PaneStore, tab: TabState): Place {
     const active = pane.tabs.activeTabId() === tab.id;
@@ -155,7 +161,7 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     if (!answer) return null;
     // The storage was cleared since: what the page before had is not for this one.
     const isOurs = answer.cameBack || hasKeptMark();
-    waiting = isOurs ? answer.tabs : [];
+    setWaiting(isOurs ? answer.tabs : []);
     // A draft the person makes before these are open gets another name.
     for (const { place } of waiting) if (place.kind === "draft") reserveScratchName(place.path);
     keeper.start(answer.page, waiting, !isOurs && answer.tabs.length > 0);
@@ -265,7 +271,7 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
       if (isNew || isAsked) opened.push({ pane, id, active: place.active });
       flush();
     }
-    waiting = later;
+    setWaiting(later);
     for (const pane of new Set(opened.map((each) => each.pane))) {
       const mine = opened.filter((each) => each.pane === pane);
       const shown = mine.find(({ active }) => active) ?? (isAsked ? mine[0] : undefined);
@@ -282,6 +288,21 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     kept,
     /** How many texts wait for the person to open them. */
     count: () => waiting.length,
+    /** Those texts, for the question of leaving the app (quit.ts). Reads signals. */
+    waiting() {
+      version();
+      return waiting.map(({ key, place, content }) => ({
+        id: JSON.stringify([key, content.text]),
+        file: place.kind === "draft" ? null : {
+          rootId: place.rootId,
+          rootName: place.rootPath.slice(place.rootPath.lastIndexOf("/") + 1),
+          filePath: place.path,
+          fileName: place.name,
+          path: `${place.rootPath}/${place.path}`,
+          content: content.text,
+        },
+      }));
+    },
     open,
     /** The tab has a text or a drawing that came back, still unsaved. */
     cameBack(pane: PaneStore, tab: TabState): boolean {
