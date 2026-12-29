@@ -15,7 +15,7 @@ import { join, relative, resolve } from "node:path";
 export const REACHES_ALL: [RegExp, string][] = [
   [/(?:^|\/)(?:package\.json|bun\.lock|bunfig\.toml|\.env[^/]*)$|^patches\//, "what is installed"],
   [/(?:^|\/)(?:tsconfig[^/]*\.json|vite(?:st)?\.config\.[^/]+)$|^(?:lefthook\.yml|\.github\/.+)$/, "the settings of the tools"],
-  [/^test-setup\.ts$|^packages\/ui\/src\/lib\/(?:happy-dom-nodes|test-memory)\.ts$|^tools\/coverage\/(?:product|vitest\.setup)\.mjs$/, "what the tests start with"],
+  [/^test-setup\.ts$|^packages\/ui\/src\/lib\/(?:happy-dom-nodes|test-memory|test-cleanup)\.ts$|^tools\/coverage\/(?:product|vitest\.setup)\.mjs$/, "what the tests start with"],
   [/^packages\/i18n\/(?!.*\.test\.ts$)/, "the texts"],
   [/^scripts\/affected\.ts$/, "the choice of the tests"],
 ];
@@ -29,7 +29,7 @@ const OF_THE_TOOLS = /^(?:scripts\/[^/]+|tools\/explore\/(?:run|start)|tests\/e2
 const TOOLS = /^(?:scripts|tools|tests)\/|^docs\/ux\/|^e2e\.[^/]*config\.ts$/;
 
 const SUITES = {
-  bun: { folder: ".", tests: /\.test\.tsx?$/, all: ["bun", "test"] },
+  bun: { folder: ".", tests: /\.test\.tsx?$/, all: ["bun", "test", "--conditions", "browser"] },
   ui: { folder: "packages/ui", tests: /^packages\/ui\/src\/.+\.vtest\.tsx?$/, all: ["bunx", "vitest", "run", "--config", "vitest.config.ts"] },
 } as const;
 
@@ -103,8 +103,8 @@ function main(): number {
     const files = [...new Set([...changed.filter((file) => !file.endsWith(".css")), ...readers])].map((file) => join(root, file)).filter((file) => existsSync(file));
     return files.length === 0 ? 0 : run(["bunx", "vitest", "related", "--run", "--passWithNoTests", "--config", "vitest.config.ts", ...later.flatMap((file) => ["--exclude", relative(suite.folder, file)]), ...files]);
   }
-  const followed = run(["bun", "test", "--pass-with-no-tests", since ? `--changed=${since}` : "--changed"]);
-  const read = readers.length === 0 ? 0 : run(["bun", "test", ...readers.map((file) => `./${file}`)]);
+  const followed = run(["bun", "test", "--conditions", "browser", "--pass-with-no-tests", since ? `--changed=${since}` : "--changed"]);
+  const read = readers.length === 0 ? 0 : run(["bun", "test", "--conditions", "browser", ...readers.map((file) => `./${file}`)]);
   return followed || read;
 }
 

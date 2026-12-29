@@ -53,7 +53,7 @@ Um valor ou campo desconhecido é erro, nunca o padrão. Nenhuma jornada abre um
 ```bash
 node tools/explore/explore.mjs --check reopen-recent-folder export-pdf # só diz quais são recusadas
 node tools/explore/explore.mjs reopen-recent-folder                    # explora, com contadores
-bun test tools/explore                                                 # os testes destes scripts
+bun test --conditions browser tools/explore                                               # os testes destes scripts
 ```
 
 Conta como terminada a exploração em que o modelo disse que terminou. A que chegou ao limite de passos também conta, se todos os passos têm prova e aconteceram; só os que começam com "Variação" e os de `skip` podem ficar sem prova. Tempo, interrupção ou erro a deixam `partial`. Se o modelo disse que terminou e um passo de `steps` não rodou, a execução termina com o código 3: o `record` a grava como `partial`, e a lista do que faltou fica na saída e em `losses`, no `run.json` dela. O código 4 diz que o aplicativo usou um comando de provedor real; isso é visto depois da execução, não a impede. A trava da janela, a variável do Hyprland e a chave do modelo são de quem chama o script.

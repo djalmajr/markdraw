@@ -135,6 +135,11 @@ PASS, and an item that was not proved is never PASS. A command that exits 0
 without exercising anything (no test matched, an empty selection, a skipped
 suite) is NOT RUN.
 
+`bun test` takes `--conditions browser` in every command of the repository: the app runs
+that build of Solid, where a write of a signal waits for the flush. Without it
+`solid-browser-build.test.ts` fails. `scripts/release-check.sh` leaves out the two tests
+that use the password service of the person, and says so; `--include-keychain` runs them.
+
 ## What this does not prove
 
 It does not replace green CI (Native Checks platform matrix, Release smoke,

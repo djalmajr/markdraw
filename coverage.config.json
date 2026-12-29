@@ -74,7 +74,7 @@
     },
     "desktop": {
       "title": "desktop unit",
-      "command": ["bun", "test", "src"],
+      "command": ["bun", "test", "--conditions", "browser", "src"],
       "cwd": "apps/desktop",
       "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
       "inputs": [{ "platform": "app", "files": "bun-*.json" }],

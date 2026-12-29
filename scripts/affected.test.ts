@@ -31,7 +31,7 @@ function affected(args: string[], { fails = "", cwd = root }: { fails?: string; 
 }
 
 const RELATED = "packages/ui$ bunx vitest related --run --passWithNoTests --config vitest.config.ts";
-const ALL = { bun: ".$ bun test", ui: "packages/ui$ bunx vitest run --config vitest.config.ts" };
+const ALL = { bun: ".$ bun test --conditions browser", ui: "packages/ui$ bunx vitest run --config vitest.config.ts" };
 
 beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "affected-")));
@@ -63,7 +63,7 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     git("add", "-A");
     put("packages/core/src/ação nova.ts", "not in Git yet");
     expect(affected(["ui"]).calls).toEqual([`${RELATED} packages/ui/src/a.ts packages/core/src/ação nova.ts packages/ui/src/styles.vtest.ts`]);
-    expect(affected(["bun"]).calls).toEqual([".$ bun test --pass-with-no-tests --changed", ".$ bun test ./packages/core/src/reads.test.ts"]);
+    expect(affected(["bun"]).calls).toEqual([".$ bun test --conditions browser --pass-with-no-tests --changed", ".$ bun test --conditions browser ./packages/core/src/reads.test.ts"]);
   });
 
   test("a file that is gone or has another name runs all of them, committed or not; a test that is gone does not", () => {
@@ -103,7 +103,7 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
   test("a change in the tools runs the tests that start them", () => {
     for (const file of ["scripts/x.sh", "tools/explore/run.mjs", "docs/ux/flows/a.md", "e2e.config.ts"]) {
       put(file, "x");
-      expect([file, affected(["bun"]).calls[1]]).toEqual([file, ".$ bun test ./packages/core/src/reads.test.ts ./scripts/runs.test.ts"]);
+      expect([file, affected(["bun"]).calls[1]]).toEqual([file, ".$ bun test --conditions browser ./packages/core/src/reads.test.ts ./scripts/runs.test.ts"]);
       rmSync(join(root, file));
     }
   });
@@ -123,7 +123,7 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     git("commit", "-q", "-am", "y");
     expect(affected(["ui"]).calls).toEqual([`${RELATED} packages/ui/src/styles.vtest.ts`]);
     expect(affected(["ui", "--since", "HEAD~1"]).calls).toEqual([`${RELATED} packages/ui/src/a.ts packages/ui/src/styles.vtest.ts`]);
-    expect(affected(["bun", "--since", "HEAD~1"]).calls[0]).toBe(".$ bun test --pass-with-no-tests --changed=HEAD~1");
+    expect(affected(["bun", "--since", "HEAD~1"]).calls[0]).toBe(".$ bun test --conditions browser --pass-with-no-tests --changed=HEAD~1");
   });
 
   test("a commit leaves the long tests to the pull request, but not one that changed or that reads files", () => {
