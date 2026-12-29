@@ -1052,5 +1052,10 @@
   "document_link_file": "Este link leva a este arquivo:\n{path}\nDepois de aberto, ele pode ir ao seu provedor de IA com a próxima mensagem.",
   "document_link_file_and_folder": "Este link leva a este arquivo:\n{path}\nA pasta dele entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
   "document_link_folder": "Este link leva a esta pasta:\n{path}\nEla entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
-  "tree_watch_refused": "Mudanças que outros programas fazem em “{name}” podem não aparecer sozinhas. Use Atualizar workspace."
+  "tree_watch_refused": "Mudanças que outros programas fazem em “{name}” podem não aparecer sozinhas. Use Atualizar workspace.",
+  "crash_recovery_title": "Um documento perdeu o nome num encerramento inesperado",
+  "crash_recovery_message": "\"{name}\" perdeu o nome num encerramento inesperado durante uma gravação. As duas versões ainda estão aqui.",
+  "crash_recovery_recover": "Recuperar",
+  "crash_recovery_not_now": "Agora não",
+  "crash_recovery_failed": "Não foi possível recuperar “{name}”: {error}"
 }
