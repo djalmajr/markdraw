@@ -831,6 +831,10 @@ describe("FileTree", () => {
         await screen.findByRole("menu");
       }
       const mouse = { button: 0, buttons: 1, isPrimary: true, pointerId: 1, pointerType: "mouse" };
+      // A real press enters the row first; that is what makes a light row full
+      // before the drag sensor binds.
+      fireEvent.pointerOver(find(), { ...mouse, clientX: 10, clientY: 10 });
+      flush();
       fireEvent.pointerDown(find(), { ...mouse, clientX: 10, clientY: 10 });
       for (const y of [30, 60]) {
         fireEvent.pointerMove(document, { ...mouse, clientX: 10, clientY: y });
@@ -1020,6 +1024,9 @@ describe("FileTree", () => {
       await waitFor(() => expect(tree.overlay()).toBe("README.md"));
       await waitFor(() => expect(tree.status()).toBe("README.md picked up."));
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
+      // The pointer crosses the target row on the way: that makes it full.
+      fireEvent.pointerOver(tree.row("notes"), { ...pointer, buttons: 1, clientY: to });
+      flush();
       await settle();
       fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
       await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
@@ -1051,6 +1058,8 @@ describe("FileTree", () => {
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: from + 8 });
       await waitFor(() => expect(tree.overlay()).toBe("notes"));
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
+      fireEvent.pointerOver(tree.row("archive"), { ...pointer, buttons: 1, clientY: to });
+      flush();
       await settle();
       fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
       await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
@@ -2951,5 +2960,152 @@ describe("FileTree drag-disabled aria", () => {
     } finally {
       disposeState();
     }
+  });
+});
+
+describe("FileTree light rows (MRK-272)", () => {
+  // happy-dom has no IntersectionObserver, so rows stay light until a
+  // pointer, the keyboard or a rename needs them: the mounted tests below
+  // exercise the light path, which is what Expand All pays for.
+  function manyFiles(n: number): WorkspaceRoot[] {
+    const files: FSEntry[] = [];
+    for (let i = 0; i < n; i++) files.push(file(`f${i}.md`, `big/f${i}.md`));
+    return [makeRoot("r1", "vault", [dir("big", files, "big"), file("README.md")])];
+  }
+
+  function mountMany(n: number, extra: Record<string, unknown> = {}) {
+    const expansion = createFileTreeExpansion();
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={manyFiles(n)}
+          expansion={expansion}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onMove={vi.fn()}
+          onCopy={vi.fn()}
+          onDelete={vi.fn(async () => {})}
+          onRename={async () => {}}
+          onCreate={() => {}}
+          {...extra}
+        />
+      </AppProvider>
+    ));
+    const row = (path: string) => view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`);
+    return { ...view, expansion, row };
+  }
+
+  it("expands a folder of many files with every row present, named and with an icon", () => {
+    const tree = mountMany(200);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    expect(tree.container.querySelectorAll(".tree-item")).toHaveLength(202);
+    for (const el of Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item"))) {
+      expect(el.querySelector(".tree-icon svg")).not.toBeNull();
+      expect(el.querySelector(".tree-name")?.textContent).toBeTruthy();
+      // A light row carries no tooltip; a full one does.
+      expect(el.getAttribute("title")).toBeNull();
+    }
+    expect(tree.row("big/f199.md")).not.toBeNull();
+  });
+
+  it("opens the menu of a light row by the right button and by its ⋮ button", async () => {
+    const tree = mountMany(20);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    fireEvent.contextMenu(tree.row("big/f3.md")!);
+    flush();
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(tree.row("big/f4.md")!.querySelector<HTMLElement>(".tree-item-more")!);
+    flush();
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
+  });
+
+  it("answers to the keyboard on a light row: F2 renames, Ctrl+C and Ctrl+X mark the clipboard, Delete trashes", () => {
+    const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
+    const [creatingAt, setCreatingAt] = createSignal<null>(null);
+    const [moveClipboard, setMoveClipboard] = createSignal<null>(null);
+    const app = {
+      editingPath, setEditingPath, creatingAt, setCreatingAt, moveClipboard, setMoveClipboard,
+      selectedFile: () => null, setSelectedFile: vi.fn(), isDirty: () => false, isPathDirty: () => false,
+    } as unknown as AppState;
+    const onRename = vi.fn(async () => {});
+    const onDelete = vi.fn(async () => {});
+    const view = render(() => (
+      <AppProvider state={app}>
+        <FileTree
+          roots={manyFiles(10)}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onRename={onRename}
+          onDelete={onDelete}
+          onMove={() => {}}
+          onCopy={() => {}}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const nav = view.container.querySelector<HTMLElement>("nav.file-tree")!;
+    // Open the folder, then move from it to its first file.
+    const row = view.container.querySelector<HTMLElement>('.tree-item[data-path="big"]')!;
+    fireEvent.click(row.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    nav.focus();
+    fireEvent.keyDown(nav, { key: "ArrowDown" });
+    flush();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    flush();
+    expect(view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path).toBe("big/f0.md");
+    fireEvent.keyDown(document.activeElement!, { key: "F2" });
+    flush();
+    expect(app.editingPath()).toMatchObject({ path: "big/f0.md" });
+    app.setEditingPath(null);
+    flush();
+    fireEvent.keyDown(document.activeElement!, { key: "c", ctrlKey: true });
+    flush();
+    expect(app.moveClipboard()).toMatchObject({ mode: "copy", entry: { path: "big/f0.md" } });
+    app.setMoveClipboard(null);
+    fireEvent.keyDown(document.activeElement!, { key: "x", ctrlKey: true });
+    flush();
+    expect(app.moveClipboard()).toMatchObject({ mode: "cut", entry: { path: "big/f0.md" } });
+    app.setMoveClipboard(null);
+    fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+    flush();
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ path: "big/f0.md" }), "r1");
+  });
+
+  it("starts a drag from a light row on the first press", async () => {
+    // happy-dom has no getAnimations; the drag feedback asks for it.
+    (document as unknown as Record<string, unknown>).getAnimations = () => [];
+    const tree = mountMany(10);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 20, clientY: 20 };
+    fireEvent.pointerDown(tree.row("big/f0.md")!, { ...pointer, buttons: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: 28 });
+    await waitFor(() => expect(tree.container.querySelector(".workspace-root-overlay")?.textContent).toBe("f0.md"));
+    fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: 28 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+
+  // The time to open a folder is the one of its full rows, which have a tooltip. The
+  // time itself is measured in the app: `expand-all.e2e.ts`.
+  it("only the row that the pointer is on becomes full", () => {
+    const tree = mountMany(200);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const full = () => Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item[title]"), (row) => row.dataset.path);
+    expect(full()).toEqual([]);
+    fireEvent.pointerOver(tree.row("big/f7.md")!);
+    flush();
+    expect(full()).toEqual(["big/f7.md"]);
   });
 });
