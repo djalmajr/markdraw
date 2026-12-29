@@ -3,6 +3,8 @@ import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../li
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { FileTreeItem } from "./file-tree-item.tsx";
+import type { TreeMenuRequest } from "./tree-row-menu.ts";
+import { createMenuController } from "@ui-sdk/solid/menu";
 import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
@@ -25,6 +27,8 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
 } from "./ui/context-menu.tsx";
 import { showToast } from "./ui/toast.tsx";
 import { confirm } from "./confirm-dialog.tsx";
@@ -211,6 +215,12 @@ export function FileTree(props: FileTreeProps) {
   // sidebar — which unmounts this component — no longer drops it. The
   // fallback keeps standalone mounts on the old per-instance behaviour.
   const expansion = props.expansion ?? createFileTreeExpansion();
+  // The one menu of every row: a row opens it by the right button or its ⋮
+  // button, with its own entries as payload. Light rows mount no menu state.
+  const rowMenu = createMenuController<TreeMenuRequest>();
+  const [menuOpenFor, setMenuOpenFor] = createSignal<string | null>(null);
+  // The controller forgets it when the menu leaves the page with the last row.
+  let lastMenuRequest: TreeMenuRequest | undefined;
 
   /** The host gave a folder a new path, and read the tree again. Without that,
    *  as after a refusal, what is open stays as it is. */
@@ -449,7 +459,9 @@ export function FileTree(props: FileTreeProps) {
   function handleListContextMenu(e: MouseEvent) {
     // The row's own ContextMenu (and the root header's absence of one)
     // wins inside rows and root blocks; only the free area opens this menu.
-    if ((e.target as Element | null)?.closest(".tree-item, .workspace-root-block")) return;
+    // A menu of a row is one shared popup, not inside its row: a right click
+    // in it is the menu's own, not the free area's.
+    if ((e.target as Element | null)?.closest(".tree-item, .workspace-root-block, [role='menu']")) return;
     e.preventDefault();
     openFreeAreaMenu({ x: e.clientX, y: e.clientY });
   }
@@ -889,6 +901,8 @@ export function FileTree(props: FileTreeProps) {
                 onMove={onMove()}
                 onCopy={props.onCopy}
                 showItemMenu={props.showItemMenu}
+                rowMenu={rowMenu}
+                menuOpenFor={() => menuOpenFor()}
               />
             )}
           </For>
@@ -1361,6 +1375,42 @@ export function FileTree(props: FileTreeProps) {
                 );
               }}
             </For>
+            <ContextMenu
+              controller={rowMenu}
+              onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
+              // Another row takes the open menu, which does not close for it.
+              onPayloadChange={(payload: unknown) => {
+                lastMenuRequest = payload as TreeMenuRequest | undefined;
+                if (rowMenu.isOpen()) setMenuOpenFor(lastMenuRequest?.key ?? null);
+              }}
+            >
+              <ContextMenuContent class="tree-context-menu min-w-48" finalFocus={() => lastMenuRequest?.finalFocus() ?? "none"}>
+                {(state: { payload: TreeMenuRequest | undefined }) => {
+                  const payload = state.payload;
+                  if (!payload) return null;
+                  return (
+                    <For each={payload.build()}>
+                      {(entry) => (
+                        <>
+                          <Show when={entry.separatorBefore}><ContextMenuSeparator /></Show>
+                          <ContextMenuItem class={entry.itemClass} onSelect={entry.onSelect}>
+                            <span class="flex items-center gap-2">{entry.icon} {(useLocale(), entry.label())}</span>
+                            <Show when={entry.shortcut !== undefined}>
+                              <Show
+                                when={typeof entry.shortcut === "string"}
+                                fallback={<ContextMenuShortcut class="ml-0">{entry.shortcut}</ContextMenuShortcut>}
+                              >
+                                <ContextMenuShortcut class="ml-0">{entry.shortcut as string}</ContextMenuShortcut>
+                              </Show>
+                            </Show>
+                          </ContextMenuItem>
+                        </>
+                      )}
+                    </For>
+                  );
+                }}
+              </ContextMenuContent>
+            </ContextMenu>
             <DragOverlay dropAnimation={null}>
               {(source: any) => (
                 <div class="workspace-root-overlay">

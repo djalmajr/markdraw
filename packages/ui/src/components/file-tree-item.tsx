@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, Show, For, onCleanup, onSettled, createEffect, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettled, createEffect, flush, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -22,21 +22,12 @@ import IconSparkles from "~icons/lucide/sparkles";
 import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
+import type { MenuController } from "@ui-sdk/solid/menu";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-} from "./ui/context-menu.tsx";
-import {
-  DropdownMenuTrigger,
-} from "./ui/dropdown-menu.tsx";
+import type { TreeMenuEntry, TreeMenuRequest } from "./tree-row-menu.ts";
 import { useApp } from "../context/app-context.tsx";
 import { documentRootId } from "../composables/create-pane-store.ts";
 
@@ -84,19 +75,6 @@ function MiddleClickGlyph() {
       <line x1="12" y1="7" x2="12" y2="11" />
     </svg>
   );
-}
-
-/** One row of the file-item menu, opened by a right click and by the ⋮ button.
- *  `label` is a Paraglide thunk so the menu tracks the locale signal. `shortcut` is a string (mono label)
- *  or an element (glyph); absent for actions without a shortcut. */
-interface TreeMenuEntry {
-  id: string;
-  icon: JSX.Element;
-  label: () => string;
-  onSelect: () => void;
-  shortcut?: JSX.Element | string;
-  separatorBefore?: boolean;
-  itemClass: string;
 }
 
 interface FileTreeItemProps {
@@ -159,6 +137,10 @@ interface FileTreeItemProps {
    * noise than value. Defaults to true so desktop keeps the menu.
    */
   showItemMenu?: boolean;
+  /** The tree's one shared row menu, opened by whichever row asks. */
+  rowMenu: MenuController<TreeMenuRequest>;
+  /** Key (`rootId:path`) of the row whose menu is open, for aria-expanded. */
+  menuOpenFor: () => string | null;
 }
 
 /** File-row icon, chosen by kind so images and PDFs read distinctly from
@@ -178,82 +160,18 @@ function FileIcon(props: { name: string }) {
 
 export function FileTreeItem(props: FileTreeItemProps) {
   const app = useApp();
-  let itemRef: HTMLDivElement | undefined;
+  let rowEl: HTMLDivElement | undefined;
+  let wrapperEl: HTMLDivElement | undefined;
   let nameRef: HTMLSpanElement | undefined;
-  /** Kept for a menu that ends after its row left the page. */
-  let treeNav: HTMLElement | null = null;
   const refusalId = createUniqueId();
   let left = false;
+  const [isNear, setIsNear] = createSignal(false);
 
   const expanded = createMemo(() => props.isExpanded(props.entry.path));
   const setExpanded = (value: boolean) => props.onSetExpanded(props.entry.path, value);
   const hasUnsavedTab = () =>
     app.isPathDirty?.(props.entry.path, props.rootId) ??
     (app.isDirty() && app.selectedFile()?.path === props.entry.path);
-
-  // Auto-expand handled centrally in FileTree when selectedPath changes.
-
-  // A row that leaves the page (its folder closes, a refresh, a delete) with the
-  // focus on it hands the focus to the tree: it would fall to `body`, where the
-  // tree gets no key. Focus anywhere else stays there. A name being edited is
-  // left out: its text waits in the request for the row that comes next.
-  onCleanup(() => {
-    left = true;
-    const request = untrack(editRequest);
-    const active = document.activeElement;
-    if (request) {
-      keepDraft(request);
-      // A window without the focus told the name so; the name still has it.
-      if (active === nameRef) nameFieldOf(request).focused = true;
-    }
-    if (active && active !== nameRef && itemRef?.contains(active)) focusNav();
-  });
-
-  // Listen for custom expand/collapse/rename/copy-path events from keyboard handler
-  onSettled(() => {
-    if (!itemRef) return;
-    treeNav = itemRef.closest<HTMLElement>("nav.file-tree");
-    const onExpand = () => setExpanded(true);
-    const onCollapse = () => setExpanded(false);
-    const onRenameEvt = () => {
-      if (props.onRename) startRename();
-    };
-    const onCopyEvt = () => copyPath();
-    const onCutEvt = () => {
-      if (props.onMove) app.setMoveClipboard({ entry: props.entry, rootId: props.rootId, mode: "cut" });
-    };
-    const onCopyEntryEvt = () => {
-      if (props.onCopy) app.setMoveClipboard({ entry: props.entry, rootId: props.rootId, mode: "copy" });
-    };
-    const onPasteEvt = () => doPaste();
-    const onTrashEvt = () => props.onDelete?.(props.entry, props.rootId);
-    const onAddToChatEvt = () => {
-      if (addToChatAvailable()) props.onAddToChat?.(props.entry);
-    };
-    const onRevealEvt = () => revealInFileManager();
-    itemRef.addEventListener("tree-expand", onExpand);
-    itemRef.addEventListener("tree-collapse", onCollapse);
-    itemRef.addEventListener("tree-rename", onRenameEvt);
-    itemRef.addEventListener("tree-copy-path", onCopyEvt);
-    itemRef.addEventListener("tree-cut", onCutEvt);
-    itemRef.addEventListener("tree-copy", onCopyEntryEvt);
-    itemRef.addEventListener("tree-paste", onPasteEvt);
-    itemRef.addEventListener("tree-trash", onTrashEvt);
-    itemRef.addEventListener("tree-add-to-chat", onAddToChatEvt);
-    itemRef.addEventListener("tree-reveal", onRevealEvt);
-    return () => {
-      itemRef!.removeEventListener("tree-expand", onExpand);
-      itemRef!.removeEventListener("tree-collapse", onCollapse);
-      itemRef!.removeEventListener("tree-rename", onRenameEvt);
-      itemRef!.removeEventListener("tree-copy-path", onCopyEvt);
-      itemRef!.removeEventListener("tree-cut", onCutEvt);
-      itemRef!.removeEventListener("tree-copy", onCopyEntryEvt);
-      itemRef!.removeEventListener("tree-paste", onPasteEvt);
-      itemRef!.removeEventListener("tree-trash", onTrashEvt);
-      itemRef!.removeEventListener("tree-add-to-chat", onAddToChatEvt);
-      itemRef!.removeEventListener("tree-reveal", onRevealEvt);
-    };
-  });
 
   const isFocused = () => props.focusedPath === props.entry.path;
   const isSelected = () => props.selectedPath === props.entry.path;
@@ -328,6 +246,107 @@ export function FileTreeItem(props: FileTreeItemProps) {
     return target && target.parentPath === props.entry.path && target.rootId === props.rootId ? target : null;
   };
 
+  /** A row far from the screen has no drag and no name field, which are most of its
+   *  cost. It gets them near the screen, or when something needs them, and keeps them.
+   *  Its element is always the same one: a press, a focus and a menu stay on it. */
+  const isFull = createMemo<boolean>((was) => was || isNear() || isEditing());
+
+  // A row that leaves the page (its folder closes, a refresh, a delete) with the
+  // focus on it hands the focus to the tree: it would fall to `body`, where the
+  // tree gets no key. Focus anywhere else stays there. A name being edited is
+  // left out: its text waits in the request for the row that comes next.
+  onCleanup(() => {
+    left = true;
+    const request = untrack(editRequest);
+    const active = document.activeElement;
+    if (request) {
+      keepDraft(request);
+      // A window without the focus told the name so; the name still has it.
+      if (active === nameRef) nameFieldOf(request).focused = true;
+    }
+    if (active && active !== nameRef && rowEl?.contains(active)) focusNav();
+    // The shared menu outlives its row: close it, and let its close take the
+    // focus back to the tree.
+    if (props.menuOpenFor() === menuKey()) props.rowMenu.close();
+  });
+
+  // Listen for custom expand/collapse/rename/copy-path events from the keyboard handler.
+  onSettled(() => {
+    const el = rowEl;
+    if (!el) return;
+    const onExpand = () => setExpanded(true);
+    const onCollapse = () => setExpanded(false);
+    const onRenameEvt = () => {
+      if (props.onRename) startRename();
+    };
+    const onCopyEvt = () => copyPath();
+    const onCutEvt = () => {
+      if (props.onMove) app.setMoveClipboard({ entry: props.entry, rootId: props.rootId, mode: "cut" });
+    };
+    const onCopyEntryEvt = () => {
+      if (props.onCopy) app.setMoveClipboard({ entry: props.entry, rootId: props.rootId, mode: "copy" });
+    };
+    const onPasteEvt = () => doPaste();
+    const onTrashEvt = () => props.onDelete?.(props.entry, props.rootId);
+    const onAddToChatEvt = () => {
+      if (addToChatAvailable()) props.onAddToChat?.(props.entry);
+    };
+    const onRevealEvt = () => revealInFileManager();
+    el.addEventListener("tree-expand", onExpand);
+    el.addEventListener("tree-collapse", onCollapse);
+    el.addEventListener("tree-rename", onRenameEvt);
+    el.addEventListener("tree-copy-path", onCopyEvt);
+    el.addEventListener("tree-cut", onCutEvt);
+    el.addEventListener("tree-copy", onCopyEntryEvt);
+    el.addEventListener("tree-paste", onPasteEvt);
+    el.addEventListener("tree-trash", onTrashEvt);
+    el.addEventListener("tree-add-to-chat", onAddToChatEvt);
+    el.addEventListener("tree-reveal", onRevealEvt);
+    return () => {
+      el.removeEventListener("tree-expand", onExpand);
+      el.removeEventListener("tree-collapse", onCollapse);
+      el.removeEventListener("tree-rename", onRenameEvt);
+      el.removeEventListener("tree-copy-path", onCopyEvt);
+      el.removeEventListener("tree-cut", onCutEvt);
+      el.removeEventListener("tree-copy", onCopyEntryEvt);
+      el.removeEventListener("tree-paste", onPasteEvt);
+      el.removeEventListener("tree-trash", onTrashEvt);
+      el.removeEventListener("tree-add-to-chat", onAddToChatEvt);
+      el.removeEventListener("tree-reveal", onRevealEvt);
+    };
+  });
+
+  onSettled(() => {
+    if (!wrapperEl || !rowEl) return;
+    const row = rowEl;
+    if (typeof IntersectionObserver === "undefined") {
+      setIsNear(true);
+      return;
+    }
+    // Before the press reaches the row: the drag is there to hear it.
+    const onPress = () => {
+      if (untrack(isFull)) return;
+      setIsNear(true);
+      flush();
+    };
+    row.addEventListener("pointerdown", onPress, true);
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setIsNear(true);
+        observer.disconnect();
+      }
+    }, {
+      root: wrapperEl.closest<HTMLElement>(".file-tree-list") ?? null,
+      rootMargin: "400px",
+      threshold: 0,
+    });
+    observer.observe(wrapperEl);
+    return () => {
+      observer.disconnect();
+      row.removeEventListener("pointerdown", onPress, true);
+    };
+  });
+
   /** Takes the text of the row into its request, which outlives the row. */
   function keepDraft(request: EditRequest) {
     const field = nameFieldOf(request);
@@ -335,86 +354,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
     if (!field.isOver() && text !== props.entry.name) field.draft = text;
   }
   const indent = () => props.depth * INDENT_PER_DEPTH + BASE_PADDING;
-
-  // When entering edit mode, focus the .tree-name span and select the basename.
-  // A request that already has a text comes from a row the tree mounted anew:
-  // the text goes on in this one. Leaving edit mode shows the entry's own name.
-  createEffect(() => editRequest(), (request, before) => {
-    if (!nameRef) return;
-    if (!request) {
-      if (before && nameRef.textContent !== props.entry.name) nameRef.textContent = props.entry.name;
-      return;
-    }
-    // Defer to next microtask so the contenteditable attribute is in the DOM
-    queueMicrotask(() => {
-      if (!nameRef || left || editRequest() !== request) return;
-      const field = nameFieldOf(request);
-      const text = field.draft ?? props.entry.name;
-      if (field.draft !== null) {
-        nameRef.textContent = text;
-        if (!field.focused) return;
-      }
-      nameRef.focus();
-      const dot = props.entry.kind === "file" ? text.lastIndexOf(".") : -1;
-      const end = dot > 0 ? dot : text.length;
-      const firstText = nameRef.firstChild;
-      if (firstText && firstText.nodeType === Node.TEXT_NODE) {
-        const range = document.createRange();
-        range.setStart(firstText, field.draft === null ? 0 : text.length);
-        range.setEnd(firstText, field.draft === null ? end : text.length);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-    });
-  });
-
-  /** The document on screen, in its own folder: the one selected in the tree
-   *  can be another. */
-  const openDocument = () => {
-    const pane = app.paneManager.activePane();
-    const file = pane.selectedFile();
-    if (!file) return null;
-    const tabId = pane.tabs.activeTabId();
-    return {
-      path: file.path,
-      rootId: documentRootId(pane),
-      tabId,
-      tabs: pane.tabs,
-      // An earlier document had this id, and its tab is still there under a new name.
-      renamedBefore: tabId === null ? null : pane.tabs.resolveTabId(tabId),
-      openTabs: pane.tabs.tabs().map((tab) => tab.id),
-    };
-  };
-  type OpenDocument = ReturnType<typeof openDocument>;
-
-  /** The same file, or the same tab under the new name a rename gave it. */
-  function isSameDocument(before: OpenDocument, now: NonNullable<OpenDocument>): boolean {
-    if (!before) return false;
-    if (before.path === now.path && before.rootId === now.rootId) return true;
-    const oldId = before.tabId;
-    // That tab was beside this one already: it is the earlier document.
-    if (before.renamedBefore === now.tabId && oldId !== now.tabId && before.openTabs.includes(now.tabId!)) return false;
-    return oldId !== null
-      && untrack(() => !now.tabs.getTab(oldId))
-      && now.tabs.resolveTabId(oldId) === now.tabId;
-  }
-
-  // If the user moves to another document while editing, cancel the rename. A
-  // document that was already open, or the edited file itself, does not.
-  createEffect(
-    () => (isEditing() ? { document: openDocument() } : null),
-    (now, before) => {
-      if (!now?.document || !before || isSameDocument(before.document, now.document)) return;
-      if (now.document.path === props.entry.path && now.document.rootId === props.rootId) return;
-      const request = editRequest();
-      // While the disk works on the name, its answer ends the edit.
-      if (!request || nameFieldOf(request).busy()) return;
-      keepDraft(request);
-      nameFieldOf(request).leave();
-      closeRename(request);
-    },
-  );
 
   function handleClick() {
     if (isEditing()) return;
@@ -451,61 +390,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
       props.onOpenInNewTab?.(props.entry);
     }
   }
-
-  // ── Drag & drop (move) ────────────────────────────────────────────
-  // Reuse the same @dnd-kit provider that powers workspace-root reordering —
-  // native HTML5 drag never initiates reliably for these rows under WKWebView
-  // (the Kobalte trigger swallows the gesture). Every row is draggable; only
-  // folders are drop targets. The actual move is dispatched from FileTree's
-  // onDragEnd, which carries the source/target `data` we set here.
-  const dndId = toItemDndId(props.rootId, props.entry.path);
-  const dndData = (): ItemDndData => ({
-    rootId: props.rootId,
-    path: props.entry.path,
-    name: props.entry.name,
-    kind: props.entry.kind,
-  });
-  function dragDisabled(): boolean {
-    return !props.onMove || isEditing();
-  }
-  const draggable = useDraggable({
-    id: dndId,
-    get data() {
-      return dndData();
-    },
-    get disabled() {
-      return dragDisabled();
-    },
-    // No keyboard sensor: a click leaves the focus on this row, and the sensor
-    // would take Enter and Space there to pick the row up. They belong to the
-    // tree (`handleKeyDown` in file-tree.tsx), which acts on the marked row.
-    sensors: [PointerSensor],
-  });
-  // Both folders and files are drop targets: dropping onto a folder moves the
-  // entry inside it; dropping onto a file moves it next to that file (into the
-  // file's parent). FileTree.onDragEnd resolves the destination directory.
-  const droppable = useDroppable({
-    id: dndId,
-    get data() {
-      return dndData();
-    },
-    get disabled() {
-      return !props.onMove;
-    },
-  });
-  // This folder is the resolved drop destination (hovered directly, or the
-  // parent of a hovered sibling). The dashed affordance goes on the whole
-  // subtree (the wrapper), matching the workspace-root drop zone.
-  const isDropFolder = () => {
-    if (!isDirectory()) return false;
-    const s = siblingDropParent();
-    return !!s && s.path === props.entry.path && s.rootId === props.rootId;
-  };
-  const setItemRef = (el: HTMLDivElement) => {
-    itemRef = el;
-    draggable.ref(el);
-    droppable.ref(el);
-  };
 
   function copyPath() {
     if (props.onCopyPath) {
@@ -684,6 +568,32 @@ export function FileTreeItem(props: FileTreeItemProps) {
     return list;
   };
 
+  /** The command chosen in the menu opens a name field, which takes the focus.
+   *  The menu can close before the request of the field is there to read. */
+  let opensField = false;
+  const menuKey = () => `${props.rootId}:${props.entry.path}`;
+
+  /** After a menu of the row the tree has the focus, on that row, so its keys
+   *  go on from there. A command that opened a name field keeps it there. The
+   *  row can be gone by then: the tree itself still takes the focus. */
+  function focusAfterMenu(nav: HTMLElement | null | undefined): HTMLElement | "none" {
+    if (opensField || !nav?.isConnected) return "none";
+    if (!left) props.onFocusEntry?.(props.entry);
+    return nav;
+  }
+
+  /** Open the tree's one shared menu for this row, from a right click or the ⋮ button. */
+  function openRowMenu(anchor: HTMLElement | { x: number; y: number }) {
+    if (!menuEnabled()) return;
+    opensField = false;
+    // Read now: the row can be gone when the menu closes.
+    const nav = rowEl?.closest<HTMLElement>("nav.file-tree");
+    void props.rowMenu.open({
+      payload: { key: menuKey(), build: () => menuEntries(), finalFocus: () => focusAfterMenu(nav) },
+      anchor,
+    });
+  }
+
   /**
    * Return focus to the file-tree `<nav>` so the user can keep navigating
    * with arrow keys after exiting edit mode. Without this the focus stays
@@ -691,7 +601,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
    * receiving events.
    */
   function focusNav() {
-    const nav = nameRef?.closest<HTMLElement>("nav.file-tree");
+    const nav = rowEl?.closest<HTMLElement>("nav.file-tree") ?? nameRef?.closest<HTMLElement>("nav.file-tree");
     nav?.focus();
   }
 
@@ -757,160 +667,267 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   const isVisible = () => props.visiblePaths().has(props.entry.path);
   const menuEnabled = () => props.showItemMenu !== false;
-  /** The command chosen in the menu opens a name field, which takes the focus.
-   *  The menu can close before the request of the field is there to read. */
-  let opensField = false;
-  function onMenuOpenChange(open: boolean): void {
-    if (open) opensField = false;
+  const rowClass = () =>
+    `tree-item ${isSelected() ? "selected" : ""} ${isDirectory() ? "directory" : "file"} ${isFocused() ? "focused" : ""} ${isCut() ? "cut-pending" : ""} ${isCopy() ? "copy-pending" : ""}`;
+
+  function MoreButton() {
+    return (
+      <button
+        type="button"
+        class="tree-item-more focus-visible:!opacity-100 aria-expanded:!opacity-100"
+        aria-label={(useLocale(), m.ai_more_options())}
+        aria-expanded={props.menuOpenFor() === menuKey() ? "true" : "false"}
+        onClick={(e: MouseEvent) => {
+          e.stopPropagation();
+          openRowMenu(e.currentTarget as HTMLElement);
+        }}
+      >
+        <IconEllipsisVertical width={14} height={14} />
+      </button>
+    );
   }
 
-  /** After a menu of the row the tree has the focus, on that row, so its keys
-   *  go on from there. A command that opened a name field keeps it there. */
-  function focusAfterMenu(): HTMLElement | "none" {
-    if (opensField || !treeNav?.isConnected) return "none";
-    if (!left) props.onFocusEntry?.(props.entry);
-    return treeNav;
+  function rowIcon() {
+    return (
+      <>
+        <span
+          class={`tree-icon ${isDirectory() ? "tree-chevron" : ""}`}
+          onClick={(e) => { if (isDirectory()) handleChevronClick(e); }}
+        >
+          <Show when={isDirectory()}>
+            <IconChevronRight
+              width={14}
+              height={14}
+              class={expanded() ? "chevron-expanded" : "chevron-collapsed"}
+            />
+          </Show>
+        </span>
+        <span class={`tree-icon ${isDirectory() ? "folder-icon" : ""}`}>
+          <Show
+            when={isDirectory()}
+            fallback={<FileIcon name={props.entry.name} />}
+          >
+            <IconFolder width={14} height={14} />
+          </Show>
+        </span>
+      </>
+    );
+  }
+
+  const dndId = toItemDndId(props.rootId, props.entry.path);
+  const dndData = (): ItemDndData => ({
+    rootId: props.rootId,
+    path: props.entry.path,
+    name: props.entry.name,
+    kind: props.entry.kind,
+  });
+  function dragDisabled(): boolean {
+    return !props.onMove || isEditing();
+  }
+
+  /** The drag of the row, on its element. */
+  function RowDrag() {
+    // ── Drag & drop (move) ────────────────────────────────────────────
+    // Reuse the same @dnd-kit provider that powers workspace-root reordering —
+    // native HTML5 drag never initiates reliably for these rows under WKWebView
+    // (the Kobalte trigger swallows the gesture). The actual move is dispatched
+    // from FileTree's onDragEnd, which carries the source/target `data` here.
+    const draggable = useDraggable({
+      id: dndId,
+      get data() {
+        return dndData();
+      },
+      get disabled() {
+        return dragDisabled();
+      },
+      // No keyboard sensor: a click leaves the focus on this row, and the sensor
+      // would take Enter and Space there to pick the row up. They belong to the
+      // tree (`handleKeyDown` in file-tree.tsx), which acts on the marked row.
+      sensors: [PointerSensor],
+    });
+    // Both folders and files are drop targets: dropping onto a folder moves the
+    // entry inside it; dropping onto a file moves it next to that file (into the
+    // file's parent). FileTree.onDragEnd resolves the destination directory.
+    const droppable = useDroppable({
+      id: dndId,
+      get data() {
+        return dndData();
+      },
+      get disabled() {
+        return !props.onMove;
+      },
+    });
+    draggable.ref(rowEl);
+    droppable.ref(rowEl);
+    return null;
+  }
+
+  /** The focus and the end of the name field, on the name of the row. */
+  function RowNameField() {
+    // When entering edit mode, focus the .tree-name span and select the basename.
+    // A request that already has a text comes from a row the tree mounted anew:
+    // the text goes on in this one. Leaving edit mode shows the entry's own name.
+    createEffect(() => editRequest(), (request, before) => {
+      if (!nameRef) return;
+      if (!request) {
+        if (before && nameRef.textContent !== props.entry.name) nameRef.textContent = props.entry.name;
+        return;
+      }
+      // Defer to next microtask so the contenteditable attribute is in the DOM
+      queueMicrotask(() => {
+        if (!nameRef || left || editRequest() !== request) return;
+        const field = nameFieldOf(request);
+        const text = field.draft ?? props.entry.name;
+        if (field.draft !== null) {
+          nameRef.textContent = text;
+          if (!field.focused) return;
+        }
+        nameRef.focus();
+        const dot = props.entry.kind === "file" ? text.lastIndexOf(".") : -1;
+        const end = dot > 0 ? dot : text.length;
+        const firstText = nameRef.firstChild;
+        if (firstText && firstText.nodeType === Node.TEXT_NODE) {
+          const range = document.createRange();
+          range.setStart(firstText, field.draft === null ? 0 : text.length);
+          range.setEnd(firstText, field.draft === null ? end : text.length);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+      });
+    });
+
+    /** The document on screen, in its own folder: the one selected in the tree
+     *  can be another. */
+    const openDocument = () => {
+      if (!app.paneManager) return null;
+      const pane = app.paneManager.activePane();
+      const file = pane.selectedFile();
+      if (!file) return null;
+      const tabId = pane.tabs.activeTabId();
+      return {
+        path: file.path,
+        rootId: documentRootId(pane),
+        tabId,
+        tabs: pane.tabs,
+        // An earlier document had this id, and its tab is still there under a new name.
+        renamedBefore: tabId === null ? null : pane.tabs.resolveTabId(tabId),
+        openTabs: pane.tabs.tabs().map((tab) => tab.id),
+      };
+    };
+    type OpenDocument = ReturnType<typeof openDocument>;
+
+    /** The same file, or the same tab under the new name a rename gave it. */
+    function isSameDocument(before: OpenDocument, now: NonNullable<OpenDocument>): boolean {
+      if (!before) return false;
+      if (before.path === now.path && before.rootId === now.rootId) return true;
+      const oldId = before.tabId;
+      // That tab was beside this one already: it is the earlier document.
+      if (before.renamedBefore === now.tabId && oldId !== now.tabId && before.openTabs.includes(now.tabId!)) return false;
+      return oldId !== null
+        && untrack(() => !now.tabs.getTab(oldId))
+        && now.tabs.resolveTabId(oldId) === now.tabId;
+    }
+
+    // If the user moves to another document while editing, cancel the rename. A
+    // document that was already open, or the edited file itself, does not.
+    createEffect(
+      () => (isEditing() ? { document: openDocument() } : null),
+      (now, before) => {
+        if (!now?.document || !before || isSameDocument(before.document, now.document)) return;
+        if (now.document.path === props.entry.path && now.document.rootId === props.rootId) return;
+        const request = editRequest();
+        // While the disk works on the name, its answer ends the edit.
+        if (!request || nameFieldOf(request).busy()) return;
+        keepDraft(request);
+        nameFieldOf(request).leave();
+        closeRename(request);
+      },
+    );
+
+    return null;
   }
 
   return (
     <div
-      class={["tree-item-wrapper", { "drop-into": isDropFolder() }]}
-      
+      class={["tree-item-wrapper", { "drop-into": siblingDropParent() !== null && isDirectory() && siblingDropParent()!.path === props.entry.path && siblingDropParent()!.rootId === props.rootId }]}
+      ref={(el) => (wrapperEl = el)}
       style={isVisible() ? undefined : { display: "none" }}
     >
-      <ContextMenu onOpenChange={onMenuOpenChange}>
-        <ContextMenuTrigger
-          as="div"
-          class={`tree-item ${isSelected() ? "selected" : ""} ${isDirectory() ? "directory" : "file"} ${isFocused() ? "focused" : ""} ${isCut() ? "cut-pending" : ""} ${isCopy() ? "copy-pending" : ""}`}
-          data-expanded={isDirectory() ? String(expanded()) : undefined}
-          data-kind={props.entry.kind}
-          data-path={props.entry.path}
-          data-root-id={props.rootId}
-          ref={setItemRef}
-          style={{ "padding-left": `${indent()}px` }}
-          title={props.entry.path}
-          onClick={handleClick}
-          onDblClick={handleDoubleClick}
-          onMouseDown={handleMouseDown}
+      <div
+        class={rowClass()}
+        data-expanded={isDirectory() ? String(expanded()) : undefined}
+        data-kind={props.entry.kind}
+        data-path={props.entry.path}
+        data-root-id={props.rootId}
+        ref={(el) => (rowEl = el)}
+        style={{ "padding-left": `${indent()}px` }}
+        title={props.entry.path}
+        onMouseDown={handleMouseDown}
+        onClick={handleClick}
+        onDblClick={handleDoubleClick}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openRowMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        {rowIcon()}
+        <span
+          ref={(el) => (nameRef = el)}
+          class={["tree-name", { "tree-name-editing": isEditing() }]}
+          contenteditable={isEditing()}
+          role={isEditing() ? "textbox" : undefined}
+          aria-readonly={editBusy() ? "true" : undefined}
+          aria-invalid={editRefusal() ? "true" : undefined}
+          aria-describedby={editRefusal() ? refusalId : undefined}
+          spellcheck={false}
+          onBeforeInput={(e) => {
+            if (editBusy()) e.preventDefault();
+          }}
+          onInput={(e) => {
+            const request = editRequest();
+            if (!request) return;
+            const field = nameFieldOf(request);
+            // Text composed by an input method cannot be prevented above.
+            if (!field.typed(e.currentTarget.textContent ?? "")) e.currentTarget.textContent = field.draft;
+          }}
+          onFocus={() => {
+            const request = editRequest();
+            if (request) nameFieldOf(request).focused = true;
+          }}
+          onKeyDown={handleNameKeyDown}
+          onPaste={handleNamePaste}
+          onBlur={() => {
+            const request = editRequest();
+            // Some engines send a blur when the focused row leaves the page.
+            if (!request || left) return;
+            const field = nameFieldOf(request);
+            // The end of the field takes the focus away itself.
+            if (field.isOver()) return;
+            field.focused = false;
+            // A name already refused is not asked for again by leaving it.
+            if (!field.isRefused()) commitRename();
+          }}
+          onClick={(e) => {
+            if (isEditing()) e.stopPropagation();
+          }}
+          onMouseDown={(e) => {
+            if (isEditing()) e.stopPropagation();
+          }}
         >
-          <span
-            class={`tree-icon ${isDirectory() ? "tree-chevron" : ""}`}
-            onClick={(e) => { if (isDirectory()) handleChevronClick(e); }}
-          >
-            <Show when={isDirectory()}>
-              <IconChevronRight
-                width={14}
-                height={14}
-                class={expanded() ? "chevron-expanded" : "chevron-collapsed"}
-              />
-            </Show>
-          </span>
-          <span class={`tree-icon ${isDirectory() ? "folder-icon" : ""}`}>
-            <Show
-              when={isDirectory()}
-              fallback={<FileIcon name={props.entry.name} />}
-            >
-              <IconFolder width={14} height={14} />
-            </Show>
-          </span>
-          <span
-            ref={(el) => (nameRef = el)}
-            class={["tree-name", { "tree-name-editing": isEditing() }]}
-            
-            contenteditable={isEditing()}
-            role={isEditing() ? "textbox" : undefined}
-            aria-readonly={editBusy() ? "true" : undefined}
-            aria-invalid={editRefusal() ? "true" : undefined}
-            aria-describedby={editRefusal() ? refusalId : undefined}
-            spellcheck={false}
-            onBeforeInput={(e) => {
-              if (editBusy()) e.preventDefault();
-            }}
-            onInput={(e) => {
-              const request = editRequest();
-              if (!request) return;
-              const field = nameFieldOf(request);
-              // Text composed by an input method cannot be prevented above.
-              if (!field.typed(e.currentTarget.textContent ?? "")) e.currentTarget.textContent = field.draft;
-            }}
-            onFocus={() => {
-              const request = editRequest();
-              if (request) nameFieldOf(request).focused = true;
-            }}
-            onKeyDown={handleNameKeyDown}
-            onPaste={handleNamePaste}
-            onBlur={() => {
-              const request = editRequest();
-              // Some engines send a blur when the focused row leaves the page.
-              if (!request || left) return;
-              const field = nameFieldOf(request);
-              // The end of the field takes the focus away itself.
-              if (field.isOver()) return;
-              field.focused = false;
-              // A name already refused is not asked for again by leaving it.
-              if (!field.isRefused()) commitRename();
-            }}
-            onClick={(e) => {
-              if (isEditing()) e.stopPropagation();
-            }}
-            onMouseDown={(e) => {
-              if (isEditing()) e.stopPropagation();
-            }}
-          >
-            {props.entry.name}
-          </span>
-          <Show when={!isEditing() && hasUnsavedTab()}>
-            <span class="tree-dirty">*</span>
-          </Show>
-          {/* A second trigger of the ContextMenu around it. The menu is outside the
-              row: a popup renders where it is written, and its clicks, presses and
-              drags would act on the element around it (MRK-46). */}
-          <Show when={!isEditing() && menuEnabled()}>
-            <DropdownMenuTrigger
-              as="button"
-              class="tree-item-more focus-visible:!opacity-100 aria-expanded:!opacity-100"
-              aria-label={(useLocale(), m.ai_more_options())}
-              onClick={(e: MouseEvent) => e.stopPropagation()}
-            >
-              <IconEllipsisVertical width={14} height={14} />
-            </DropdownMenuTrigger>
-          </Show>
-        </ContextMenuTrigger>
-        {/*
-         * For `justify-between` to actually distribute space, the menu needs
-         * extra width beyond the natural sum of label + shortcut. We use a
-         * `min-w-44` (176px) to give that headroom — the menu can still grow
-         * for longer items, but never shrinks past this minimum, so even the
-         * widest item has visible separation.
-         *
-         * `Show` here keeps the right-click menu out of the DOM entirely
-         * when the host platform disables item menus (e.g. extension), so
-         * a contextmenu event on a tree row reverts to the browser default
-         * instead of opening an empty Kobalte popover.
-         */}
-        <Show when={menuEnabled()}>
-          <ContextMenuContent class="tree-context-menu min-w-48" finalFocus={focusAfterMenu}>
-            <For each={menuEntries()}>
-              {(entry) => (
-                <>
-                  <Show when={entry.separatorBefore}><ContextMenuSeparator /></Show>
-                  <ContextMenuItem class={entry.itemClass} onSelect={entry.onSelect}>
-                    <span class="flex items-center gap-2">{entry.icon} {(useLocale(), entry.label())}</span>
-                    <Show when={entry.shortcut !== undefined}>
-                      <Show
-                        when={typeof entry.shortcut === "string"}
-                        fallback={<ContextMenuShortcut class="ml-0">{entry.shortcut}</ContextMenuShortcut>}
-                      >
-                        <ContextMenuShortcut class="ml-0">{entry.shortcut as string}</ContextMenuShortcut>
-                      </Show>
-                    </Show>
-                  </ContextMenuItem>
-                </>
-              )}
-            </For>
-          </ContextMenuContent>
+          {props.entry.name}
+        </span>
+        <Show when={!isEditing() && hasUnsavedTab()}>
+          <span class="tree-dirty">*</span>
         </Show>
-      </ContextMenu>
+        <Show when={!isEditing() && menuEnabled()}>
+          <MoreButton />
+        </Show>
+      </div>
+      <Show when={isFull()}>
+        <RowDrag />
+        <RowNameField />
+      </Show>
       <Show when={editRequest()} keyed>
         {(request) => (
           <NameRefusalNote field={nameFieldOf(request)} id={refusalId} indent={indent()} />
@@ -951,6 +968,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
               onMove={props.onMove}
               onCopy={props.onCopy}
               showItemMenu={props.showItemMenu}
+              rowMenu={props.rowMenu}
+              menuOpenFor={props.menuOpenFor}
             />
           )}
         </For>
