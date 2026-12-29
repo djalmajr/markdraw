@@ -69,7 +69,8 @@ async function outsideChange(app: App, root: string, opened: string): Promise<st
   return `the editor had the new text after ${Date.now() - start} ms`;
 }
 
-/** Another program changes the file while the person has text that is not saved. */
+/** Another program changes the file while the person has text that is not saved. The
+ *  notice can come from the watcher or from the save: what counts is that no text is lost. */
 async function saveOverChange(app: App, root: string, opened: string): Promise<string> {
   await openAs(app, root, opened);
   await app.type(" mine");

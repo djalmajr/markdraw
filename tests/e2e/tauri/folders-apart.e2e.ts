@@ -98,8 +98,7 @@ describe("open-folder-first-run: two folders with names that look the same", () 
     "open-folder-first-run: the two ways to write an accent are two folders on Linux, and each one has its own files (MRK-389)",
     { platforms: ["tauri"] },
     async ({ screen, tauri, top }) => {
-      // On macOS both names are of one folder: tests/e2e/mac/document.ts.
-      if (process.platform !== "linux") return;
+      test.skip(process.platform !== "linux", "On macOS both names are of one folder: tests/e2e/mac/document.ts");
       const folders = [join(top, "caf\u00e9"), join(top, "cafe\u0301")] as const;
       for (const [i, folder] of folders.entries()) {
         mkdirSync(folder);
