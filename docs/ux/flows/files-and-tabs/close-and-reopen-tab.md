@@ -15,6 +15,8 @@ coverage:
   - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
   - `tests/e2e/tauri/reopened-tab-keeps-its-place.e2e.ts`
   - `tests/e2e/tauri/save-draft-of-the-other-pane.e2e.ts`
+  - `tests/e2e/tauri/hidden-file-tab-comes-back.e2e.ts`
+  - `packages/ui/src/composables/create-pane-store.test.ts`
   - `packages/ui/src/composables/create-tab-store.test.ts`
   - `packages/ui/src/composables/create-tab-store.vtest.ts`
   - `tests/e2e/tauri/bugbash/close-duplicate-tab-orphans-pane.e2e.ts`
@@ -24,6 +26,7 @@ coverage:
 files:
   - packages/ui/src/components/tab-bar.tsx
   - packages/ui/src/components/confirm-dialog.tsx
+  - packages/ui/src/composables/create-pane-store.ts
   - packages/ui/src/composables/create-tab-store.ts
   - apps/desktop/src/lib/tab-actions.ts
   - apps/desktop/src/lib/close-unsaved-tabs.ts
@@ -41,6 +44,7 @@ Desafogar as abas sem perder o lugar.
 4. **Clicar no +** ("New Tab") → abre uma aba rascunho (scratch).
 5. Variação: **com a tela dividida e o outro painel ativo, levar o foco ao × de um rascunho, pressionar Enter, escolher "Save" e dar um nome** → o arquivo salvo abre no painel onde o rascunho estava, que passa a ser o ativo. O rascunho salvo, por aqui ou com `Ctrl+S`, vira uma aba fixa: o próximo clique na árvore não toma o lugar dela. Salvo em uma subpasta de uma pasta já aberta, ele abre dentro dela. Se a pessoa for para outra aba antes de o arquivo salvo aparecer, o rascunho fecha do mesmo jeito e ela continua onde está. Com "Show All Files" ligado nas opções da árvore, como vem de fábrica, um arquivo de outro tipo (por exemplo, um `.txt`) abre no lugar do rascunho, como um clique na árvore. Se essa opção estiver desligada e o tipo não aparecer na árvore, ou se o arquivo estiver oculto nela, o rascunho continua na tela, um aviso diz onde o texto foi salvo e por que ele não aparece, e fechar o rascunho ou sair só pergunta de novo depois da próxima tecla. Se o arquivo salvo ou a pasta dele não puderem ser lidos, o rascunho continua na tela, sem aviso, e ainda conta como não salvo. O × de uma aba com texto não salvo aparece com o ponteiro na aba ou com o foco do teclado nele.
 6. Variação: fechar a última aba devolve o painel para "Select a file".
+7. Variação: **sair do app e abrir de novo** → as abas voltam no lugar, também a de um arquivo que a árvore não mostra (oculto ou ignorado). A de um arquivo que foi apagado nesse meio-tempo não fica, nem volta com `Ctrl+Shift+T`.
 
 ## Resultado esperado
 A faixa de abas corresponde a cada ação; reabrir restaura a aba fechada no lugar em que ela estava.

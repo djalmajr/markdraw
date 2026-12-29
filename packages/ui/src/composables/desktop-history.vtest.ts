@@ -72,6 +72,7 @@ describe("the history over a file that no tree lists", () => {
 
   it.each([
     ["on a drive that nobody looked at", there({ exists: false, looked: false })],
+    ["on a disk that fails", there({ exists: false, failed: true })],
     ["when the disk does not answer", new Error("no answer")],
   ])("opens it %s: the reading tells", async (_, answer) => {
     const { navigation, opened, turns } = setup(["a.md", "x.md", "b.md"], [file("a.md"), file("b.md")]);
