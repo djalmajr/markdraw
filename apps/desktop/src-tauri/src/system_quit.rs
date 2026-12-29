@@ -94,6 +94,8 @@ struct State {
     /// The request of the end of this session, which each window hears about, and when
     /// they all stop waiting for it.
     session_end: Option<(u32, Instant)>,
+    /// The system asked whether the session may end, and nobody canceled that since.
+    session_asked: bool,
     /// The request whose shut down the person canceled (`WM_ENDSESSION` with
     /// `wParam` 0). An answer to it that asked nothing leaves the app open.
     canceled: Option<u32>,
@@ -157,7 +159,9 @@ impl SystemQuit {
     /// The session asks whether it may end: what an older end asked no longer counts.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn session_asks(&self) {
-        self.state().session_end = None;
+        let mut state = self.state();
+        state.session_end = None;
+        state.session_asked = true;
     }
 
     /// The person canceled the shut down (`WM_ENDSESSION` with `wParam` 0).
@@ -167,11 +171,19 @@ impl SystemQuit {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn session_canceled(&self) {
         let mut state = self.state();
+        state.session_asked = false;
         if let Some(request) = &state.open {
             state.canceled = Some(request.id);
         } else if let Some((id, _)) = state.answered {
             state.canceled = Some(id);
         }
+    }
+
+    /// From the question of the system to its end, or to the cancel of the person.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn session_is_ending(&self) -> bool {
+        let state = self.state();
+        state.session_asked || state.session_end.is_some()
     }
 
     /// The session ends, told by one more window. The number of the request and the end
@@ -605,6 +617,23 @@ mod tests {
         assert!(quit.keeps_reason());
         quit.unsaved(None);
         assert!(!quit.keeps_reason());
+    }
+
+    #[test]
+    fn the_session_is_ending_from_its_question_to_the_cancel() {
+        let quit = SystemQuit::default();
+        assert!(!quit.session_is_ending());
+        quit.session_asks();
+        quit.unsaved(Some("a draft".into()));
+        let id = quit.begin().unwrap();
+        // The app said no, and the person did not choose yet.
+        assert_eq!(quit.time_is_over(id), Some(Stay));
+        assert!(quit.session_is_ending());
+        quit.session_canceled();
+        assert!(!quit.session_is_ending());
+        quit.session_asks();
+        quit.session_ends();
+        assert!(quit.session_is_ending());
     }
 
     #[test]

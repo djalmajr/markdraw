@@ -14,7 +14,7 @@
 // which it is gone all the same. No session ends here.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, DRAFT, EDITOR, READY_MS, until, type App } from "./app.ts";
+import { check, DRAFT, EDITOR, END_MS, READY_MS, until, type App } from "./app.ts";
 
 const FORCED = { closeApp: 0x1, critical: 0x4000_0000 };
 /** The answer must not wait for the page. */
@@ -211,6 +211,31 @@ async function endPage(app: App, windows: Windows): Promise<void> {
   expect("the app runs without its page", app.isRunning, true);
 }
 
+/** The process ends, and one more of the app shows its window. A second end of its page
+ *  in the same minute ends that one, with no other in its place. */
+async function startsAgain(app: App, windows: Windows): Promise<string> {
+  await app.ends();
+  let pid = 0;
+  await until("the app that starts again", READY_MS, async () => (pid = Number(await windows.tell("copy"))) > 0);
+  const isRunning = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    await app.connect();
+    await pageBack(app);
+    const copy = await Windows.start(pid, "first");
+    try {
+      if (!(Number(await copy.tell("end-page")) > 0)) throw new Error("no process of the page: this proves nothing");
+      await until("the end of the second one", END_MS, () => !isRunning());
+      await Bun.sleep(2_000);
+      expect("the copy of the second one", await copy.tell("copy"), "0");
+    } finally {
+      await copy.stop();
+    }
+    return "the app started again, and only once";
+  } finally {
+    if (isRunning()) process.kill(pid);
+  }
+}
+
 const stillStarting = (order: Order) => async (app: App) => {
   const windows = await Windows.start(app.pid, order);
   try {
@@ -310,19 +335,39 @@ await check("win32", "session-end", {
     await Bun.sleep(500);
     return staysUntilThePersonEndsIt(app, windows);
   }),
+  // Windows ends the page while the app holds the shut down: the app holds it still.
   "page-that-is-gone": withWindows(async (app, windows) => {
     await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
     await endPage(app, windows);
-    return staysUntilThePersonEndsIt(app, windows);
+    await Bun.sleep(5_000);
+    expect("the app runs after 5 s", app.isRunning, true);
+    expect("the reason after 5 s", await windows.reason(), REASON);
+    expect("the copy of the app", await windows.tell("copy"), "0");
+    const since = Date.now();
+    await windows.end(true);
+    return `stayed for 5 s, and ${await endsInTime(app, since)}`;
   }),
   // Nothing to lose holds nothing.
   "page-that-is-gone-clean": withWindows(async (app, windows) => {
-    await endPage(app, windows);
     expect("the session may end", await windows.mayEnd(), true);
     expect("the reason", await windows.reason(), "");
+    await endPage(app, windows);
     const since = Date.now();
     await windows.end(true);
     return endsInTime(app, since);
+  }),
+  "page-that-is-gone-then-cancel": withWindows(async (app, windows) => {
+    await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
+    await endPage(app, windows);
+    await windows.end(false);
+    return startsAgain(app, windows);
+  }),
+  // The app starts again by itself, and a second end of that kind at once ends it for good.
+  "browser-dies": withWindows(async (app, windows) => {
+    if (!(Number(await windows.tell("end-page")) > 0)) throw new Error("no process of the page: this proves nothing");
+    return startsAgain(app, windows);
   }),
   // The render process ends: the window comes back with the unsaved text.
   "page-dies-comes-back": withWindows(async (app, windows) => {

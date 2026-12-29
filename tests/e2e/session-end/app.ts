@@ -114,9 +114,14 @@ export class App {
   /** The value of `body`, the inside of a function without `await`. */
   read = (body: string) => this.bridge.evalJs(`(() => { ${body} })()`);
 
+  /** Talks to the page of the app that has the port. */
+  async connect(): Promise<void> {
+    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port: PORT, handshakeTimeoutMs: 5_000 }));
+  }
+
   /** Opens `notes.md` in the editor, through the session that the app restores. */
   async open(): Promise<void> {
-    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port: PORT, handshakeTimeoutMs: 5_000 }));
+    await this.connect();
     await until("the page", READY_MS, () => this.read("return document.querySelector('[data-pane-index]') !== null;"));
     // The app keeps the path of a folder with these slashes on Windows too.
     const folder = resolve(this.file, "..").replaceAll("\\", "/");

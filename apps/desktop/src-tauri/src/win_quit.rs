@@ -159,6 +159,7 @@ unsafe extern "system" fn on_message(
             // The person canceled the shut down. The request of it is kept:
             // an answer to it that asked nothing leaves the app open.
             app.state::<SystemQuit>().session_canceled();
+            crate::win_page::session_canceled(app);
         }
         (WM_ENDSESSION, Some(app)) if wparam != 0 => {
             // In its own window, tao ends the process right after this. The page is

@@ -15,6 +15,7 @@
 //! thread of its own, as `win_quit.rs` does for its messages.
 
 use crate::page_rule::{action_for_kind, describe_load, Load, PageAction, PageEnds};
+use crate::system_quit::SystemQuit;
 use std::time::Instant;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND;
@@ -101,9 +102,16 @@ fn on_failed<R: Runtime>(
             });
         }
         PageAction::RestartApp => {
-            crate::warning::warn("The browser process of the page ended; the app starts again");
+            crate::warning::warn("The browser process of the page ended");
             restart_or_end(app);
         }
+    }
+}
+
+/// The person canceled the end of the session: the start that waited for it.
+pub fn session_canceled<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<PageEnds>().take_browser_waits() {
+        restart_or_end(app);
     }
 }
 
@@ -128,7 +136,9 @@ fn restart_or_end<R: Runtime>(app: &AppHandle<R>) {
         std::env::var_os(RESTARTED).and_then(|mark| mark.into_string().ok()).as_deref(),
         now,
         crate::page_rule::WINDOW,
+        app.state::<SystemQuit>().session_is_ending(),
     ) {
+        crate::page_rule::BrowserRestart::AfterCancel => app.state::<PageEnds>().browser_waits(),
         crate::page_rule::BrowserRestart::End => app.exit(0),
         crate::page_rule::BrowserRestart::Restart => {
             std::env::set_var(RESTARTED, now.to_string());

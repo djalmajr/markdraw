@@ -131,6 +131,8 @@ pub fn close_decision(dead: bool, has_kept: bool, brought_back: bool) -> CloseDe
 pub enum BrowserRestart {
     Restart,
     End,
+    /// Not now: the app holds the end of the session, with its reason on the screen.
+    AfterCancel,
 }
 
 /// `mark`: the seconds of the last start that came back from a dead browser
@@ -138,8 +140,19 @@ pub enum BrowserRestart {
 /// came back less than `window` ago ends instead: the browser process may die
 /// on every start, and that must not loop. A mark that is not a number is no
 /// mark.
+///
+/// While the session ends, Windows also ends the processes of WebView2. A start then
+/// would let go of a shut down that waits for an unsaved text.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub fn browser_restart(mark: Option<&str>, now: u64, window: Duration) -> BrowserRestart {
+pub fn browser_restart(
+    mark: Option<&str>,
+    now: u64,
+    window: Duration,
+    session_is_ending: bool,
+) -> BrowserRestart {
+    if session_is_ending {
+        return BrowserRestart::AfterCancel;
+    }
     let Some(last) = mark.and_then(|mark| mark.parse::<u64>().ok()) else {
         return BrowserRestart::Restart;
     };
@@ -206,6 +219,8 @@ struct State {
     dead: bool,
     /// A close brought the page back once: the next one ends the app.
     recovering: bool,
+    /// The browser process ended while the session was ending.
+    browser_waits: bool,
 }
 
 /// The ends of the page of this app, shared with its run loop.
@@ -234,6 +249,21 @@ impl PageEnds {
         state.dead = false;
         state.recovering = false;
         std::mem::take(&mut state.rule.came_back)
+    }
+
+    /// The browser process ended, and the app starts again only if the person cancels
+    /// the end of the session.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn browser_waits(&self) {
+        let mut state = self.state();
+        state.dead = true;
+        state.browser_waits = true;
+    }
+
+    /// The person canceled: whether a browser process that ended waits for it. Once.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn take_browser_waits(&self) -> bool {
+        std::mem::take(&mut self.state().browser_waits)
     }
 
     pub fn is_dead(&self) -> bool {
@@ -516,26 +546,42 @@ mod tests {
     /// The mark of the last start: only a start less than `WINDOW` ago ends.
     #[test]
     fn a_browser_end_restarts_unless_the_last_start_was_recent() {
-        assert_eq!(browser_restart(None, 1_000, WINDOW), BrowserRestart::Restart);
+        assert_eq!(browser_restart(None, 1_000, WINDOW, false), BrowserRestart::Restart);
         assert_eq!(
-            browser_restart(Some("940"), 1_000, WINDOW),
+            browser_restart(Some("940"), 1_000, WINDOW, false),
             BrowserRestart::Restart
         );
         assert_eq!(
-            browser_restart(Some("941"), 1_000, WINDOW),
+            browser_restart(Some("941"), 1_000, WINDOW, false),
             BrowserRestart::End
         );
         assert_eq!(
-            browser_restart(Some("999"), 1_000, WINDOW),
+            browser_restart(Some("999"), 1_000, WINDOW, false),
             BrowserRestart::End
         );
         assert_eq!(
-            browser_restart(Some("not a number"), 1_000, WINDOW),
+            browser_restart(Some("not a number"), 1_000, WINDOW, false),
             BrowserRestart::Restart
         );
         assert_eq!(
-            browser_restart(Some("2000"), 1_000, WINDOW),
+            browser_restart(Some("2000"), 1_000, WINDOW, false),
             BrowserRestart::End
         );
+    }
+
+    #[test]
+    fn a_browser_end_waits_while_the_session_ends_and_starts_again_once_after_a_cancel() {
+        for mark in [None, Some("999")] {
+            assert_eq!(
+                browser_restart(mark, 1_000, WINDOW, true),
+                BrowserRestart::AfterCancel
+            );
+        }
+        let ends = PageEnds::default();
+        assert!(!ends.take_browser_waits());
+        ends.browser_waits();
+        assert!(ends.is_dead());
+        assert!(ends.take_browser_waits());
+        assert!(!ends.take_browser_waits());
     }
 }

@@ -111,6 +111,14 @@ function Stop-Render {
   $render.Count
 }
 
+# The app that this one started in its place, with the same program: 0 when there is none.
+$program = (Get-Process -Id $AppId).Path
+function Find-Copy {
+  $copy = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $AppId" | Where-Object { $_.ExecutablePath -eq $program })
+  if ($copy.Count -gt 1) { throw "$($copy.Count) copies of the app" }
+  if ($copy.Count -eq 1) { $copy[0].ProcessId } else { 0 }
+}
+
 $window = [IntPtr]::Zero
 $clock = [Diagnostics.Stopwatch]::StartNew()
 while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
@@ -154,6 +162,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       "reason" { "=" + [Session]::Reason($window) }
       "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
       "end-page" { "$(Stop-Page)" }
+      "copy" { "$(Find-Copy)" }
       "end-render" { "$(Stop-Render)" }
       # WM_CLOSE of the main window, as Alt+F4.
       "close-window" { [void][Session]::Send($window, 0x10, 0, 0); "sent" }
