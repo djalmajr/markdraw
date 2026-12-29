@@ -8,6 +8,7 @@ import { createComponent, createRoot, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { toast } from "@ui-sdk/solid/toast";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -558,6 +559,78 @@ describe("a page that comes back after its process ended", () => {
     await settle();
     expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
     expect(isDirty("alpha.md")).toBe(false);
+  }, TIMEOUT);
+
+  it("once it was saved, an undo that brings the same text back is saved by itself too", async () => {
+    await mount(["alpha.md"]);
+    type(" typed");
+    await wait(500);
+    end();
+    await comeBack();
+    await key("s");
+    await settle();
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    // Back to the text it was typed over, which the autosave writes.
+    await wait(600);
+    replaceAll("alpha");
+    await wait(1_100);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    undo(editorOf(0)!);
+    await settle();
+    expect(textIn()).toBe("alpha typed");
+    await wait(1_100);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect(isDirty("alpha.md")).toBe(false);
+  }, TIMEOUT);
+
+  it("the same in the other pane, which has the same text", async () => {
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" typed", 0);
+    type(" typed", 1);
+    await wait(500);
+    end();
+    await comeBack();
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([true, true]);
+    await wait(3_000);
+    expect(writes).toEqual([]);
+    await key("s");
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([false, false]);
+  }, TIMEOUT);
+
+  it("a save that fails keeps the text that came back to the person", async () => {
+    await mount(["alpha.md"]);
+    type(" typed");
+    await wait(500);
+    end();
+    await comeBack();
+    hold = (command) => (command === "write_file" ? Promise.reject(new Error("No space left on device")) : undefined);
+    await key("s");
+    await settle();
+    hold = undefined;
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    expect(isDirty("alpha.md")).toBe(true);
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+
+  it("Save and close of the text that came back cleans the same text in the other pane", async () => {
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" typed", 0);
+    type(" typed", 1);
+    await wait(500);
+    end();
+    await comeBack();
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([true, true]);
+    await click(tabEl("alpha.md", 0).querySelector<HTMLElement>(".tab-bar-item-close")!);
+    await settle();
+    await click(button("Save and close", dialog()!)!);
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect(isDirty("alpha.md", 1)).toBe(false);
+    expect(writes).toHaveLength(1);
   }, TIMEOUT);
 
   it("a text in the background is there too, unsaved, before anybody looks at it", async () => {
@@ -1376,6 +1449,40 @@ describe("the button of a safe opening, after the person worked", () => {
     await comeBack();
     await show("plan (recovered 1).excalidraw");
     expect(drawnIn()).toEqual(["box"]);
+  }, TIMEOUT);
+
+  it("the kept drawing that opens apart keeps the grid and the fields of its file", async () => {
+    const base = JSON.stringify({
+      type: "excalidraw", version: 2, source: "other",
+      appState: { gridSize: 20, gridStep: 5, gridModeEnabled: true, viewBackgroundColor: "#eeeeee" },
+      "x-program": ["kept"],
+    });
+    const keptGridded: Sent = {
+      key: "drawing",
+      place: { kind: "drawing", pane: 0, index: 0, active: true, mode: "preview", tabId: `${ONE}::plan.excalidraw`, rootId: ONE, rootPath: ONE, path: "plan.excalidraw", name: "plan.excalidraw", held: false },
+      content: { text: BOX, base },
+    };
+    disk.set(PLAN, EMPTY);
+    await openSafe(keptGridded);
+    await openFromTree("plan.excalidraw");
+    await guestIn().save({ elements: [{ id: "mine" }] });
+    await wait(100);
+    await giveBack();
+    await wait(1_000);
+    expect(tabsOf().map((name) => name.replace(/[[\]]/g, "")).sort()).toEqual(["plan (recovered 1).excalidraw", "plan.excalidraw"]);
+    await show("plan (recovered 1).excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    expect(guestIn().drawingData).toMatchObject({
+      appState: { gridSize: 20, gridStep: 5, gridModeEnabled: true, viewBackgroundColor: "#eeeeee" },
+    });
+    // A "Save as" of the draft, with no stroke, has all of it.
+    saveDialog = `${ONE}/recovered.excalidraw`;
+    await key("s");
+    await wait(1_000);
+    const savedAs = JSON.parse(disk.get(`${ONE}/recovered.excalidraw`)!);
+    expect(savedAs.elements).toEqual([{ id: "box" }]);
+    expect(savedAs.appState).toMatchObject({ gridSize: 20, gridStep: 5, gridModeEnabled: true });
+    expect(savedAs["x-program"]).toEqual(["kept"]);
   }, TIMEOUT);
 });
 
