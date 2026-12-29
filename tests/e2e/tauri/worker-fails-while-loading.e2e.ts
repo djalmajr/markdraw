@@ -111,6 +111,8 @@ describe("open-file-from-tree: the conversion worker fails while a file loads", 
 
       // The next document converts whole on a new worker.
       await tree.getByText("guide.adoc").tap();
+      // It opens in Edit, as the one before.
+      await expect.poll(() => editorHas(tauri, "Sample guide"), { timeout: 15_000 }).toBe(true);
       await screen.getByRole("tab", "Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible({ timeout: 15_000 });
       await expect(fileTabs(screen, "guide.adoc")).toHaveCount(1);
