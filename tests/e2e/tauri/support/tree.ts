@@ -176,6 +176,35 @@ export async function typeInEditor(tauri: Tauri, text: string): Promise<void> {
   ).toBe(true);
 }
 
+/**
+ * Types into the editor and pastes what "Cut" staged into the first folder of the
+ * tree, with Ctrl+V. Both go in one call to the page: the paste comes a tenth of a
+ * second after the text, and the autosave a whole second after it, so the move always
+ * finds a text that is not saved, also on a slow computer. Returns the text of the
+ * editor right before the paste.
+ */
+export async function typeThenPaste(tauri: Tauri, text: string, folderPath: string): Promise<string> {
+  const shown = await tauri.evalJs(`(async () => {
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const nav = document.querySelector('nav.file-tree');
+    const press = (key, more) => nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+    nav.focus();
+    press('Home');
+    await pause(100);
+    const row = nav.querySelector('.tree-item.focused')?.dataset.path;
+    if (row !== ${JSON.stringify(folderPath)}) throw new Error('the focus of the tree is on ' + row);
+    const editor = [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0);
+    editor.focus();
+    if (!document.execCommand('insertText', false, ${JSON.stringify(text)})) throw new Error('the text was refused');
+    await pause(100);
+    const shown = [...editor.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\\n');
+    nav.focus();
+    press('v', { ctrlKey: true });
+    return shown;
+  })()`);
+  return String(shown);
+}
+
 /** Keeps every notice that comes up, also the ones that leave. A toast
  *  lives eight seconds, but the move that told it may be slow to fail. */
 export async function keepNotices(tauri: Tauri): Promise<void> {

@@ -39,6 +39,7 @@ import {
   pasteInto,
   treeRows,
   typeInEditor,
+  typeThenPaste,
 } from "./support/tree.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -228,14 +229,9 @@ describe("move-in-tree: a document with unsaved text", () => {
         await openInEditor(screen, tauri, "draft.md");
         await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe("# Draft\n");
 
-        await typeInEditor(tauri, " unsaved\n");
-        await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toContain(" unsaved\n");
-        const shown = await editorText(tauri);
-        // The autosave waits a second after the last key: the text is not on
-        // the disk yet when the move happens.
-        expect(readFileSync(join(root, "draft.md"), "utf8")).toBe("# Draft\n");
-
-        await cutAndPaste(tauri, screen, "draft.md", "dest");
+        await cutEntry(tauri, screen, "draft.md");
+        const shown = await typeThenPaste(tauri, " unsaved\n", "dest");
+        expect(shown).toContain(" unsaved\n");
         await expect
           .poll(
             () => existsSync(join(root, "dest", "draft.md")) && !existsSync(join(root, "draft.md")),
@@ -246,6 +242,9 @@ describe("move-in-tree: a document with unsaved text", () => {
         await expect(fileTabs(screen, "draft.md")).toHaveCount(1);
         // The next save writes the text the person sees, at the new place.
         await expect.poll(() => readFileSync(join(root, "dest", "draft.md"), "utf8"), { timeout: 10_000 }).toBe(shown);
+        // What the person types from here on goes there too: the tab has the new place.
+        await typeInEditor(tauri, "later ");
+        await expect.poll(() => readFileSync(join(root, "dest", "draft.md"), "utf8"), { timeout: 10_000 }).toContain("later ");
         // The old file does not come back from a save that started before.
         expect(await settled(async () => existsSync(join(root, "draft.md")))).toBe(false);
       } finally {
@@ -267,12 +266,9 @@ describe("move-in-tree: a document with unsaved text", () => {
         await openInEditor(screen, tauri, "notes.md");
         await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe("# In pkg\n");
 
-        await typeInEditor(tauri, " unsaved\n");
-        await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toContain(" unsaved\n");
-        const shown = await editorText(tauri);
-        expect(readFileSync(join(root, "pkg", "notes.md"), "utf8")).toBe("# In pkg\n");
-
-        await cutAndPaste(tauri, screen, "pkg", "dest");
+        await cutEntry(tauri, screen, "pkg");
+        const shown = await typeThenPaste(tauri, " unsaved\n", "dest");
+        expect(shown).toContain(" unsaved\n");
         await expect
           .poll(
             () => existsSync(join(root, "dest", "pkg", "notes.md")) && !existsSync(join(root, "pkg")),
@@ -284,6 +280,10 @@ describe("move-in-tree: a document with unsaved text", () => {
         await expect
           .poll(() => readFileSync(join(root, "dest", "pkg", "notes.md"), "utf8"), { timeout: 10_000 })
           .toBe(shown);
+        await typeInEditor(tauri, "later ");
+        await expect
+          .poll(() => readFileSync(join(root, "dest", "pkg", "notes.md"), "utf8"), { timeout: 10_000 })
+          .toContain("later ");
         expect(await settled(async () => existsSync(join(root, "pkg", "notes.md")))).toBe(false);
       } finally {
         rmSync(root, { recursive: true, force: true });
