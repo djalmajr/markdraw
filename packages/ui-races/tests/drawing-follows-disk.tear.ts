@@ -26,8 +26,9 @@
 // 7. notice-with-nothing-unsaved: and only when the board has something that was not saved.
 // 8. assistant-done-lost: what the assistant answered as done is in the file,
 //    until somebody changes it after that.
-// 9. assistant-pending-wrote / close-read-during-takeover: nothing writes, and a
-//    close reads nothing, while the assistant has the file.
+// 9. assistant-pending-wrote / close-read-during-takeover: the app writes nothing, and a
+//    close reads nothing, while the assistant has the file. Another program can write at
+//    that moment: its text goes, for the assistant looked at the file just before.
 // 10. old-name-back: after a rename, no change waits under the old name.
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { VirtualHostClock } from "@anomaly/tear/host";
@@ -338,6 +339,7 @@ const appHost = host<App, Act, void, Snap>({
       case "outside":
         app.disk = text([shape(`theirs-${++app.count}`)]);
         app.diskSource = "outside";
+        if (app.assistPending) app.diskAtAssist = app.disk;
         break;
       case "cut":
         // A cut keeps the source of the text it truncates.
@@ -520,6 +522,8 @@ const FIRST: Act[] = [
   { op: "stroke" }, { op: "assist", mode: "append", outcome: "land" }, { op: "settle" },
   { op: "stroke" }, { op: "assist", mode: "replace-all", outcome: "fail" }, { op: "settle" },
   { op: "stroke" }, { op: "assist", mode: "append", outcome: "later" }, { op: "wait", ms: 600 }, { op: "stroke" }, { op: "assistLand" }, { op: "settle" },
+  // Another program writes at the same moment.
+  { op: "assist", mode: "append", outcome: "later" }, { op: "outside" }, { op: "event" }, { op: "stroke" }, { op: "wait", ms: 600 }, { op: "assistLand" }, { op: "settle" },
   // The disk refuses, then takes again; the file is renamed.
   { op: "refuse" }, { op: "stroke" }, { op: "wait", ms: 600 }, { op: "accept" }, { op: "settle" },
   { op: "rename" }, { op: "settle" },
@@ -542,6 +546,8 @@ export default test<Act, null, { app: typeof appHost }>({
         ...[10, 40, 80, 130, 400].map((ms) => choice<Act>({ op: "wait", ms }, 3)),
         choice<Act>({ op: "settle" }, 1),
         choice<Act>({ op: "close" }, 2),
+        choice<Act>({ op: "outside" }, 2),
+        choice<Act>({ op: "event" }, 3),
         ...(s.isDown ? [choice<Act>({ op: "pointerUp", draws: true }, 4), choice<Act>({ op: "pointerUp", draws: false }, 4)] : [choice<Act>({ op: "stroke" }, 3), choice<Act>({ op: "pointerDown" }, 2)]),
       ];
     }

@@ -578,6 +578,33 @@ describe("one drawing by two names, moved while two strokes wait", () => {
     right.close();
   });
 
+  test("the background and the picture that another program changed stay changed", async () => {
+    const { disk, queue } = twoNames();
+    const drawing = (background: string, pictures: string[], ...ids: string[]) => JSON.stringify({
+      ...JSON.parse(text(...ids)),
+      appState: { viewBackgroundColor: background },
+      files: Object.fromEntries(pictures.map((id) => [id, { id }])),
+    });
+    disk.set(PATH, drawing("#ffffff", ["p1"], "one"));
+    const left = queue.open(PATH, () => {});
+    const right = queue.open(LINK, () => {});
+    await left.read();
+    disk.set(PATH, drawing("#000000", [], "one"));
+    await right.read();
+    await queue.relocate([{ from: PATH, to: NEW }, { from: LINK, to: NEW }], async () => {
+      disk.set(NEW, disk.get(PATH)!);
+      disk.delete(PATH);
+      left.change(drawing("#ffffff", ["p1"], "one", "a"));
+      right.change(drawing("#000000", [], "one", "b"));
+    });
+    const [waiting] = queue.unsavedChanges();
+    const scene = JSON.parse(waiting!.scene);
+    expect(scene.elements.map(({ id }: { id: string }) => id).sort()).toEqual(["a", "b", "one"]);
+    expect([scene.appState.viewBackgroundColor, Object.keys(scene.files ?? {})]).toEqual(["#000000", []]);
+    left.close();
+    right.close();
+  });
+
   test("a shape both bases had, erased in one pane during the move, stays erased", async () => {
     const { disk, queue } = twoNames();
     const left = queue.open(PATH, () => {});

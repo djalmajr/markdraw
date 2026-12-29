@@ -514,14 +514,15 @@ export function createDrawingFiles(disk: {
   }
 
   /** A text holding only the shapes both texts have, taken from `b`. A shape that
-   *  only one text has is new there, not erased by the other one. */
+   *  only one text has is new there, not erased by the other one. The rest of the file
+   *  is the one of `a`, the older text: what is not the same in `b` changed since then. */
   function commonBase(a: string, b: string): string | undefined {
     const one = parseDrawing(a);
     const two = parseDrawing(b);
     if (!("scene" in one) || !("scene" in two)) return undefined;
     const ids = new Set((one.scene.elements ?? []).map((shape) => (isRecord(shape) ? shape.id : undefined)));
     const elements = (two.scene.elements ?? []).filter((shape) => isRecord(shape) && ids.has(shape.id));
-    return JSON.stringify({ type: "excalidraw", elements, appState: two.scene.appState, files: two.scene.files });
+    return JSON.stringify({ type: "excalidraw", elements, appState: one.scene.appState, files: one.scene.files });
   }
 
   /** Whether two names are of two files. When the disk does not tell, a link most often
