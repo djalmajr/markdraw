@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -184,6 +184,17 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     expect(existsSync(note())).toBe(false);
   });
 
+  test("a file that changes in the second in which Git looked at it is seen", () => {
+    // Git compares whole seconds; the time of a change of name or of rights cannot be set.
+    git("config", "core.trustctime", "false");
+    const then = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(join(root, "src/a.ts"), then, then);
+    git("add", "-A");
+    utimesSync(join(root, ".git/index"), then, then);
+    expect(once("commit", { check: `printf b > src/a.ts; touch -d @${then} src/a.ts` }).code).toBe(0);
+    expect(existsSync(note())).toBe(false);
+  });
+
   test("it works in the hook of a second worktree, and leaves the index as it is", () => {
     commit();
     const first = root;
@@ -214,11 +225,11 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     }
   });
 
-  test("each check of the push is the one of the commit, in the same folder", () => {
+  test("each check of the push is the one of the commit, in the same folder, and the suites are in none", () => {
     type Hooks = Record<"pre-commit" | "pre-push", { commands: Record<string, { run: string; root?: string }> }>;
     const hooks = Bun.YAML.parse(readFileSync(join(REPOSITORY, "lefthook.yml"), "utf8")) as Hooks;
     const names = Object.keys(hooks["pre-push"].commands);
-    expect(names).toEqual(["typecheck", "test-bun", "test-rust", "test-ui", "i18n-parity"]);
+    expect(names).toEqual(["typecheck", "i18n-parity"]);
     for (const name of names) {
       const [atCommit, atPush] = [hooks["pre-commit"].commands[name]!, hooks["pre-push"].commands[name]!];
       expect(atPush.root).toBe(atCommit.root);
@@ -227,5 +238,7 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
       const script = /^bun (\S+)/.exec(atPush.run)![1]!;
       expect(join(REPOSITORY, atPush.root ?? "", script)).toBe(ONCE);
     }
+    // Each kind of test, for a change in any file: `affected.ts` chooses.
+    for (const suite of ["bun", "ui"]) expect(hooks["pre-commit"].commands[`test-${suite}`]).toEqual({ run: `bun scripts/affected.ts ${suite} --commit` });
   });
 });

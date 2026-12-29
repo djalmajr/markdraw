@@ -107,18 +107,20 @@ export function fakeApp(timeoutMs = 10_000): FakeApp {
 
 /** Runs `write` with the storage of the fake page, as the app's own code writes it. */
 export function withStorage(app: FakeApp, write: () => void): void {
-  const holder = globalThis as { localStorage?: unknown };
-  const had = Object.hasOwn(holder, "localStorage");
-  const before = holder.localStorage;
-  holder.localStorage = {
-    getItem: (key: string) => app.storage.get(key) ?? null,
-    setItem: (key: string, value: string) => void app.storage.set(key, value),
-    removeItem: (key: string) => void app.storage.delete(key),
-  };
+  // Another test file of the same process can leave one that does not take a new value.
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => app.storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void app.storage.set(key, value),
+      removeItem: (key: string) => void app.storage.delete(key),
+    },
+  });
   try {
     write();
   } finally {
-    if (had) holder.localStorage = before;
-    else delete holder.localStorage;
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 }
