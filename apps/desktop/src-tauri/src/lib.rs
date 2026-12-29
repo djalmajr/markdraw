@@ -115,9 +115,11 @@ mod process_tree;
 // Where a link of a reply of the assistant leads, before it opens.
 mod reply_link;
 use reply_link::reply_link_destination;
+mod crash_recovery;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
+use crash_recovery::{find_crash_recoveries, recover_crashed_save};
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
@@ -233,7 +235,10 @@ pub fn read_dir_recursive(
         let name = entry.file_name().to_string_lossy().to_string();
 
         // A save in progress is not a file of the person, hidden or not.
+        // The name is noted, so a crash pair can be offered without
+        // walking this folder again.
         if safe_write::is_temporary(&entry.file_name()) {
+            crash_recovery::note(dir, &entry.file_name());
             continue;
         }
 
@@ -1147,29 +1152,54 @@ pub fn move_path_impl(
     if std::fs::rename(&from_canon, &to).is_ok() {
         return Ok(());
     }
+    // The source goes only after every copy is on the disk: a copy that
+    // fails takes away what this move had copied and leaves the source whole.
     if from_canon.is_dir() {
         copy_dir_recursive(&from_canon, &to)?;
         std::fs::remove_dir_all(&from_canon).map_err(|e| e.to_string())
     } else {
-        std::fs::copy(&from_canon, &to).map_err(|e| e.to_string())?;
+        safe_write::copy_file_flushed(&from_canon, &to).map_err(|e| e.to_string())?;
         std::fs::remove_file(&from_canon).map_err(|e| e.to_string())
     }
 }
 
 /// Recursively copy `from` (a directory) to `to`, creating `to` and mirroring
-/// the subtree. Assumes `to` does not yet exist.
+/// the subtree. Assumes `to` does not yet exist. Each file is flushed to the
+/// disk before the next, each folder after its children (unix), and a failure
+/// takes away everything this copy made, so the caller can keep the source.
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let mut made = Vec::new();
+    let copied = copy_tree(from, to, &mut made);
+    if copied.is_err() {
+        for path in made.into_iter().rev() {
+            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir_all(&path));
+        }
+    }
+    copied
+}
+
+fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    std::fs::create_dir(to).map_err(|e| e.to_string())?;
+    made.push(to.to_path_buf());
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
         let dest = to.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &dest)?;
+            copy_tree(&entry.path(), &dest, made)?;
+        } else if file_type.is_file() || file_type.is_symlink() {
+            // A link is copied through: `fs::copy` follows it, and a link
+            // to a folder or to nothing is an error, not a skip.
+            safe_write::copy_file_flushed(&entry.path(), &dest).map_err(|e| e.to_string())?;
+            made.push(dest);
         } else {
-            std::fs::copy(entry.path(), &dest).map_err(|e| e.to_string())?;
+            return Err(format!(
+                "cannot move {}",
+                entry.file_name().to_string_lossy()
+            ));
         }
     }
+    safe_write::flush_directory(to).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2807,6 +2837,8 @@ pub fn run() {
             html_preview_register,
             html_preview_set_overlay,
             html_preview_clear_overlay,
+            find_crash_recoveries,
+            recover_crashed_save,
         ]))
         .build({
             let mut context = tauri_context();
@@ -3615,6 +3647,193 @@ mod tests {
         move_path_impl(a.path(), "docs", b.path(), "docs").unwrap();
         assert!(!a.path().join("docs").exists());
         assert_eq!(fs::read(b.path().join("docs/inner/leaf.md")).unwrap(), b"1");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod move_fallback {
+        use super::*;
+        use std::io;
+
+        /// Runs `work` in a thread where the kernel answers `errno` to each
+        /// listed syscall: a real failure in the real move, for this thread
+        /// alone. Refusing the rename forces the copy fallback.
+        fn refusing<T: Send>(pairs: &[(libc::c_long, libc::c_int)], work: impl FnOnce() -> T + Send) -> T {
+            fn step(code: u32, k: u32, jf: u8) -> libc::sock_filter {
+                libc::sock_filter { code: code as u16, jt: 0, jf, k }
+            }
+            const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+            const EQUAL: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+            const RETURN: u32 = libc::BPF_RET | libc::BPF_K;
+            let mut program = vec![step(LOAD, 0, 0)];
+            for &(syscall, errno) in pairs {
+                program.push(step(EQUAL, syscall as u32, 1));
+                program.push(step(RETURN, libc::SECCOMP_RET_ERRNO | errno as u32, 0));
+                program.push(step(LOAD, 0, 0));
+            }
+            program.push(step(RETURN, libc::SECCOMP_RET_ALLOW, 0));
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
+                        // SAFETY: `filter` points at a complete program.
+                        unsafe {
+                            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                            assert_eq!(
+                                libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &filter),
+                                0,
+                                "{}",
+                                io::Error::last_os_error()
+                            );
+                        }
+                        work()
+                    })
+                    .join()
+                    .unwrap()
+            })
+        }
+
+        const RENAMES: [libc::c_long; 2] = [libc::SYS_rename, libc::SYS_renameat2];
+
+        #[test]
+        fn a_move_between_disks_copies_then_deletes_the_source() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir_all(a.path().join("docs/inner")).unwrap();
+            fs::write(a.path().join("docs/top.md"), b"1").unwrap();
+            fs::write(a.path().join("docs/inner/leaf.md"), b"2").unwrap();
+            fs::write(a.path().join("note.md"), b"hi").unwrap();
+            refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "docs", b.path(), "docs").unwrap();
+                move_path_impl(a.path(), "note.md", b.path(), "note.md").unwrap();
+            });
+            assert!(!a.path().join("docs").exists());
+            assert!(!a.path().join("note.md").exists());
+            assert_eq!(fs::read(b.path().join("docs/top.md")).unwrap(), b"1");
+            assert_eq!(fs::read(b.path().join("docs/inner/leaf.md")).unwrap(), b"2");
+            assert_eq!(fs::read(b.path().join("note.md")).unwrap(), b"hi");
+        }
+
+        #[test]
+        fn a_copy_whose_flush_fails_keeps_the_source_whole() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir_all(a.path().join("docs/inner")).unwrap();
+            fs::write(a.path().join("docs/top.md"), b"1").unwrap();
+            fs::write(a.path().join("docs/inner/leaf.md"), b"2").unwrap();
+            fs::write(a.path().join("note.md"), b"hi").unwrap();
+            let result = refusing(
+                &[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV), (libc::SYS_fsync, libc::EIO)],
+                || {
+                    (
+                        move_path_impl(a.path(), "docs", b.path(), "docs"),
+                        move_path_impl(a.path(), "note.md", b.path(), "note.md"),
+                    )
+                },
+            );
+            assert!(result.0.is_err() && result.1.is_err(), "{result:?}");
+            // The source is whole and what the move had copied is gone.
+            assert_eq!(fs::read(a.path().join("docs/top.md")).unwrap(), b"1");
+            assert_eq!(fs::read(a.path().join("docs/inner/leaf.md")).unwrap(), b"2");
+            assert_eq!(fs::read(a.path().join("note.md")).unwrap(), b"hi");
+            assert!(!b.path().join("docs").exists());
+            assert!(!b.path().join("note.md").exists());
+        }
+
+        #[test]
+        fn a_move_between_disks_copies_a_link_through_its_content() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir(a.path().join("docs")).unwrap();
+            fs::write(a.path().join("docs/real.md"), b"through").unwrap();
+            std::os::unix::fs::symlink("real.md", a.path().join("docs/link.md")).unwrap();
+            refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "docs", b.path(), "docs").unwrap();
+            });
+            assert!(!a.path().join("docs").exists());
+            assert_eq!(fs::read(b.path().join("docs/link.md")).unwrap(), b"through");
+            assert_eq!(fs::read(b.path().join("docs/real.md")).unwrap(), b"through");
+        }
+
+        #[test]
+        fn a_move_between_disks_refuses_a_link_to_a_folder_and_keeps_the_source() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir_all(a.path().join("docs/inner")).unwrap();
+            fs::write(a.path().join("docs/inner/leaf.md"), b"1").unwrap();
+            std::os::unix::fs::symlink("inner", a.path().join("docs/folder-link")).unwrap();
+            let result = refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "docs", b.path(), "docs")
+            });
+            assert!(result.is_err(), "{result:?}");
+            assert!(a.path().join("docs/inner/leaf.md").exists());
+            assert!(fs::symlink_metadata(a.path().join("docs/folder-link")).unwrap().is_symlink());
+            assert!(!b.path().join("docs").exists());
+        }
+
+        #[test]
+        fn a_move_between_disks_refuses_a_broken_link_and_keeps_the_source() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir(a.path().join("docs")).unwrap();
+            fs::write(a.path().join("docs/real.md"), b"1").unwrap();
+            std::os::unix::fs::symlink("gone.md", a.path().join("docs/broken.md")).unwrap();
+            let result = refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "docs", b.path(), "docs")
+            });
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(fs::read(a.path().join("docs/real.md")).unwrap(), b"1");
+            assert!(fs::symlink_metadata(a.path().join("docs/broken.md")).unwrap().is_symlink());
+            assert!(!b.path().join("docs").exists());
+        }
+
+        #[test]
+        fn a_move_between_disks_refuses_a_pipe_and_keeps_the_source() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            fs::create_dir(a.path().join("docs")).unwrap();
+            fs::write(a.path().join("docs/real.md"), b"1").unwrap();
+            let pipe = a.path().join("docs/pipe");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+            assert!(made.success());
+            let result = refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "docs", b.path(), "docs")
+            });
+            assert!(result.is_err(), "{result:?}");
+            assert_eq!(fs::read(a.path().join("docs/real.md")).unwrap(), b"1");
+            use std::os::unix::fs::FileTypeExt;
+            assert!(fs::symlink_metadata(&pipe).unwrap().file_type().is_fifo());
+            assert!(!b.path().join("docs").exists());
+        }
+
+        #[test]
+        fn a_read_only_file_still_moves_between_disks_and_stays_read_only() {
+            let a = tempdir().unwrap();
+            let b = tempdir().unwrap();
+            let source = a.path().join("note.md");
+            fs::write(&source, b"hi").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+            refusing(&[(RENAMES[0], libc::EXDEV), (RENAMES[1], libc::EXDEV)], || {
+                move_path_impl(a.path(), "note.md", b.path(), "note.md").unwrap();
+            });
+            assert!(!source.exists());
+            assert_eq!(fs::read(b.path().join("note.md")).unwrap(), b"hi");
+            assert_eq!(
+                fs::metadata(b.path().join("note.md")).unwrap().permissions().mode() & 0o7777,
+                0o444
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_path_copies_a_link_through_its_content() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/real.md"), b"through").unwrap();
+        std::os::unix::fs::symlink("real.md", dir.path().join("src/link.md")).unwrap();
+        copy_path_impl(dir.path(), "src", dir.path(), "src-copy").unwrap();
+        assert_eq!(fs::read(dir.path().join("src-copy/link.md")).unwrap(), b"through");
     }
 
     #[test]

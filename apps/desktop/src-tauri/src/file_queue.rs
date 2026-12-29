@@ -80,6 +80,7 @@ impl Kind {
             "write_file" | "ai_write_config" => Self::Save,
             "copy_path" | "save_file_copy" => Self::Copy,
             "rename_file" | "move_path" | "trash_path" => Self::Removal,
+            "recover_crashed_save" => Self::Creation,
             _ => Self::Creation,
         }
     }
@@ -480,6 +481,9 @@ fn arguments(command: &str) -> Option<&'static [(&'static str, Option<&'static s
             ("srcRoot", Some("srcRelative")),
             ("dstRoot", Some("dstRelative")),
         ],
+        // The turn covers the document too: a save of it waits for the
+        // recovery, and the recovery waits for a save of it.
+        "recover_crashed_save" => &[("new", None), ("old", None), ("document", None)],
         _ => return None,
     })
 }
@@ -591,6 +595,7 @@ mod tests {
                 .manage(Arc::new(crate::mcp_server::Registry::default()))
                 .invoke_handler(in_order(tauri::generate_handler![
                     crate::write_file,
+                    crate::crash_recovery::recover_crashed_save,
                     crate::rename_file,
                     crate::trash_path,
                     crate::create_file,
@@ -1017,6 +1022,60 @@ mod tests {
                 let _ = fs::remove_dir_all(root.join("missing"));
             }
         }
+    }
+
+    fn plant_pair(dir: &Path, document: &str) -> (PathBuf, PathBuf) {
+        let new = dir.join(format!(".markdraw-save-0123456789abcdef-{document}.tmp"));
+        let old = dir.join(format!(".markdraw-save-0123456789abcdef-{document}.bak"));
+        fs::write(&new, "the new content").unwrap();
+        fs::write(&old, "the old content").unwrap();
+        (new, old)
+    }
+
+    fn recover(page: &Page, new: &Path, old: &Path, document: &Path) -> Answer {
+        page.call(
+            "recover_crashed_save",
+            json!({
+                "new": new,
+                "old": old,
+                "document": document,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_recovery_waits_for_a_save_of_the_document_that_runs() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let (new, old) = plant_pair(dir.path(), "notes.md");
+        // The listing notes the pair, as the app does when the folder opens.
+        crate::read_dir_recursive(dir.path(), dir.path(), false, None).unwrap();
+        let document = dir.path().join("notes.md");
+        let held = hold(&document);
+        let answer = recover(&page, &new, &old, &document);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!answer.arrived(), "the recovery did not wait for the document");
+        drop(held);
+        answer.get().unwrap();
+        assert_eq!(read(&document), "the new content");
+        assert_eq!(
+            read(&dir.path().join("notes (before the save).md")),
+            "the old content"
+        );
+        assert!(!new.exists() && !old.exists());
+    }
+
+    #[test]
+    fn a_recovery_of_a_pair_no_listing_noted_is_refused() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let (new, old) = plant_pair(dir.path(), "notes.md");
+        let document = dir.path().join("notes.md");
+        let answer = recover(&page, &new, &old, &document);
+        assert!(answer.get().is_err());
+        assert_eq!(read(&new), "the new content");
+        assert_eq!(read(&old), "the old content");
+        assert!(!document.exists());
     }
 
     /// The save of a pipe that nobody reads never ends, like the one on a drive
