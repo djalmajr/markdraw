@@ -11,6 +11,10 @@ Edit source and preview output side by side.
 
 - Save with <code>Ctrl+S</code> (or <code>Cmd+S</code> on macOS).
 - Changes are written back to local files when permissions are granted.
-- On Linux, if the process that draws the window stops, the window comes back with its tabs and with the text you had not saved.
+- If the process that draws the window stops, the window comes back with its tabs and with the text you had not saved.
+
+If it stops several times in a row, the window opens without the tabs, and a notice with <strong>Open the unsaved text</strong> brings the text back. On Windows, the app itself may have to start again; in that case the text that was not saved is lost.
+
+On Windows, if the computer goes down at the exact moment of a save, the document can disappear from its folder. The next time you open the folder, Markdraw asks <strong>A document lost its name in a crash</strong>. <strong>Recover</strong> brings the document back with the newest text, and leaves the text from before the save in a file beside it, such as “notes (before the save).md”. <strong>Not now</strong> changes nothing, and Markdraw asks again when the folder opens.
 
 The word count and the reading time are of the text of the document: the generated table of contents, blocks of code, Markdown formulas and the source of diagrams do not count.
