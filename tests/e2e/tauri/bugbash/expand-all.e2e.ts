@@ -102,36 +102,42 @@ describe("bugbash F4 Expand All", () => {
     },
   );
 
-  test(
-    "Expand All on a tree of 1000 files opens the 60 folders and the page answers",
-    { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, tauri, wsRoot }) => {
-      for (let i = 0; i < 1000; i += 1) {
-        const folder = join(wsRoot, "many", `d${i % 10}`, `s${i % 50}`);
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(join(folder, `f${i}.md`), `# ${i}\n`);
-      }
-      await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(join(wsRoot, "many"))}); 'opened'`);
-      const block = `Array.from(document.querySelectorAll('.workspace-root-block')).find((el) => el.querySelector('.workspace-root-name').textContent.trim() === 'many')`;
-      await expect.poll(async () => String(await tauri.evalJs(`String((${block})?.querySelectorAll('.tree-item.directory').length ?? 0)`)), { timeout: 15_000 }).toBe("10");
-      await tauri.evalJs(`(${block}).querySelector('.workspace-root-btn').click(); 'open'`);
-      await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
-      // From the click to the page with every row laid out, and its next task. The
-      // click comes after the answer: the page does not answer while it draws, and
-      // on a busy computer that takes longer than a command may wait.
-      await tauri.evalJs(
-        `(() => { const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); setTimeout(() => { const start = performance.now(); item.click(); setTimeout(() => { document.querySelector('.file-tree-list').getBoundingClientRect(); setTimeout(() => { window.__expandAllTook = performance.now() - start; }, 0); }, 0); }, 50); return 'asked'; })()`,
-      );
-      const measured = async () => Number(await tauri.evalJs(`(() => String(window.__expandAllTook ?? 0))()`).catch(() => 0));
-      await expect.poll(measured, { timeout: 25_000 }).toBeGreaterThan(0);
-      const took = await measured();
-      console.log(`Expand All, 1000 files: ${Math.round(took)} ms`);
-      const shown = async () => JSON.parse(String(await tauri.evalJs(
-        `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
-      )));
-      expect(await settled(shown)).toEqual([60, 60, 1000]);
-      // About 4 s in a development build on Linux (MRK-272). The limit only catches a page that hangs.
-      expect(took).toBeLessThan(20_000);
-    },
-  );
+  function expandAllOnManyFiles(files: number) {
+    test(
+      `Expand All on a tree of ${files} files opens the 60 folders and the page answers`,
+      { platforms: ["tauri"], tags: ["bugbash"] },
+      async ({ screen, tauri, wsRoot }) => {
+        for (let i = 0; i < files; i += 1) {
+          const folder = join(wsRoot, "many", `d${i % 10}`, `s${i % 50}`);
+          mkdirSync(folder, { recursive: true });
+          writeFileSync(join(folder, `f${i}.md`), `# ${i}\n`);
+        }
+        await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(join(wsRoot, "many"))}); 'opened'`);
+        const block = `Array.from(document.querySelectorAll('.workspace-root-block')).find((el) => el.querySelector('.workspace-root-name').textContent.trim() === 'many')`;
+        await expect.poll(async () => String(await tauri.evalJs(`String((${block})?.querySelectorAll('.tree-item.directory').length ?? 0)`)), { timeout: 15_000 }).toBe("10");
+        await tauri.evalJs(`(${block}).querySelector('.workspace-root-btn').click(); 'open'`);
+        await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
+        // From the click to the page with every row laid out, and its next task. The
+        // click comes after the answer: the page does not answer while it draws, and
+        // on a busy computer that takes longer than a command may wait.
+        await tauri.evalJs(
+          `(() => { const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); setTimeout(() => { const start = performance.now(); item.click(); setTimeout(() => { document.querySelector('.file-tree-list').getBoundingClientRect(); setTimeout(() => { window.__expandAllTook = performance.now() - start; }, 0); }, 0); }, 50); return 'asked'; })()`,
+        );
+        const measured = async () => Number(await tauri.evalJs(`(() => String(window.__expandAllTook ?? 0))()`).catch(() => 0));
+        await expect.poll(measured, { timeout: 25_000 }).toBeGreaterThan(0);
+        const took = await measured();
+        console.log(`Expand All, ${files} files: ${Math.round(took)} ms`);
+        const shown = async () => JSON.parse(String(await tauri.evalJs(
+          `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
+        )));
+        expect(await settled(shown)).toEqual([60, 60, files]);
+        // Measured in the page as it is published, on Linux: 0.3 s with 1,000 files and
+        // 1.2 s with 5,000. In a development build, 1.5 s and 7 s (MRK-272).
+        // The limit only catches a page that hangs.
+        expect(took).toBeLessThan(20_000);
+      },
+    );
+  }
+  expandAllOnManyFiles(1000);
+  expandAllOnManyFiles(5000);
 });
