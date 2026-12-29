@@ -1,14 +1,15 @@
 // Standalone bench script with regression gate. Run with:
 //   bun run packages/core/src/__bench__/conversion.bench.ts
 //
-// On the first run with no baseline.json, captures one and exits 0.
-// On subsequent runs, compares mean wall-time per scenario against the
-// committed baseline. Exits 1 if ANY scenario regresses by more than
-// THRESHOLD_PCT (default 25%). The baseline is intentionally machine-
-// scoped: a CI runner will see a different baseline.json than your
-// laptop, so we key the baseline by `${platform}/${runtime}`.
+// With no baseline for this system, says so and exits 0 without writing
+// one. With a baseline, compares mean wall-time per scenario against it.
+// Exits 1 if ANY scenario regresses by more than THRESHOLD_PCT (default
+// 25%). The baseline is intentionally machine-scoped: a CI runner will see
+// a different baseline.json than your laptop, so we key the baseline by
+// `${platform}/${runtime}`.
 //
-// To intentionally accept a slowdown / capture a new baseline, run:
+// baseline.json is written only when asked. To capture a new baseline or
+// intentionally accept a slowdown, run:
 //   BENCH_UPDATE_BASELINE=1 bun run packages/core/src/__bench__/conversion.bench.ts
 import { convertAdoc } from "../asciidoc.ts";
 import { convertMarkdown } from "../markdown.ts";
@@ -169,9 +170,8 @@ async function main(): Promise<number> {
   const prev = all[platformKey];
   const regressions = compareAgainst(prev, results);
   const update = process.env.BENCH_UPDATE_BASELINE === "1";
-  const isFirstRun = !prev;
 
-  if (update || isFirstRun) {
+  if (update) {
     all[platformKey] = {
       schema: 1,
       capturedAt: new Date().toISOString(),
@@ -180,11 +180,16 @@ async function main(): Promise<number> {
       ),
     };
     await saveBaselines(all);
-    if (isFirstRun) {
-      console.log(`\n[bench] No baseline for ${platformKey}; captured a fresh one.`);
-    } else {
-      console.log(`\n[bench] BENCH_UPDATE_BASELINE=1 — overwrote baseline for ${platformKey}.`);
-    }
+    console.log(`\n[bench] BENCH_UPDATE_BASELINE=1 — wrote baseline for ${platformKey}.`);
+    return 0;
+  }
+
+  if (!prev) {
+    // No baseline for this system yet, and writing one was not asked for:
+    // say so and leave baseline.json alone.
+    console.log(
+      `\n[bench] No baseline for ${platformKey}; not writing one. Run with BENCH_UPDATE_BASELINE=1 to capture it.`,
+    );
     return 0;
   }
 

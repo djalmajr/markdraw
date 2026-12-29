@@ -7,11 +7,11 @@
     "./*": "./src/*"
   },
   "scripts": {
-    "test": "bun test && vitest run --config vitest.config.ts",
-    "test:bun": "bun test",
+    "test": "bun test --conditions browser && vitest run --config vitest.config.ts",
+    "test:bun": "bun test --conditions browser",
     "test:vitest": "vitest run --config vitest.config.ts",
     "test:vitest:watch": "vitest --config vitest.config.ts",
-    "test:coverage": "bun test --coverage && vitest run --config vitest.config.ts --coverage"
+    "test:coverage": "bun test --conditions browser --coverage && vitest run --config vitest.config.ts --coverage"
   },
   "dependencies": {
     "@markdraw/ai": "workspace:*",

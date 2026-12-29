@@ -22,7 +22,7 @@
 //   to a noop breaks P2 immediately after the first Move.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fc from "fast-check";
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager, type PaneManager } from "../create-pane-manager.ts";
@@ -77,6 +77,9 @@ function runCommands(cmds: Cmd[]): { manager: PaneManager; trace: string[] } {
   const trace: string[] = [];
   for (const cmd of cmds) {
     cmd.apply(manager);
+    // One command is one event: its calls run with no flush between them,
+    // and the flush comes only when the event ends.
+    flush();
     trace.push(cmd.describe());
   }
   return { manager, trace };
@@ -162,9 +165,12 @@ describe("createPaneManager invariants under random command sequences", () => {
     fc.assert(
       fc.property(fc.array(cmdArb, { minLength: 0, maxLength: 20 }), (cmds) => {
         const { manager } = runCommands(cmds);
-        // Reach split-then-collapse from whatever state we're in.
+        // Reach split-then-collapse from whatever state we're in. Two
+        // separate events: the split is flushed before the collapse reads it.
         manager.splitFromActive();
+        flush();
         manager.collapseRightPane();
+        flush();
         expect(manager.panes()).toHaveLength(1);
         expect(manager.activePaneIndex()).toBe(0);
         return true;
@@ -245,9 +251,12 @@ const openCmd = fc
       // newly-created duplicate).
       const tabId = targetPane.tabs.openTab(entry(name), ROOT_ID);
       // Mirror what the editor would do: push the content into both
-      // the live signal and the underlying TabState snapshot.
+      // the live signal and the underlying TabState snapshot. By the
+      // returned id, as moveTabOf does: updateActiveTabContent reads
+      // activeTabId(), which has not published yet in this same event.
+      // No flush between the two calls: they are one event.
       targetPane.setEditorContent(content);
-      targetPane.tabs.updateActiveTabContent({ editorContent: content });
+      targetPane.tabs.updateTabContent(tabId, { editorContent: content });
       model.lastObservedContent.set(oracleKey(targetPane.paneId, tabId), content);
     },
     describe: () => `Open(${name}, p${paneIdx}, "${content}")`,
@@ -266,9 +275,10 @@ const switchCmd = fc
       mgr.setActivePane(paneIdx);
       pane.tabs.activateTab(tab.id);
       // Activation restores the TabState snapshot into the pane's
-      // live signal. The oracle records what the user now sees so
-      // a subsequent WriteContent — without re-observing this tab —
-      // doesn't drift.
+      // live signal at the flush; observe it only after that flush.
+      // The oracle records what the user now sees so a subsequent
+      // WriteContent — without re-observing this tab — doesn't drift.
+      flush();
       model.lastObservedContent.set(oracleKey(pane.paneId, tab.id), pane.editorContent());
     },
     describe: () => `Switch(p${paneIdx}, slot${slot})`,
@@ -330,7 +340,9 @@ const moveActiveCmd = fc.record({ fromPaneIdx: paneIndexArb }).map<ContentCmd>((
       entry(movedTab.fileName, movedTab.filePath),
       movedTab.rootId,
     );
-    targetPane.tabs.updateActiveTabContent({ editorContent: snapshotContent });
+    // By the returned id, as moveTabOf does: updateActiveTabContent
+    // reads activeTabId(), which has not published yet in this event.
+    targetPane.tabs.updateTabContent(newTabId, { editorContent: snapshotContent });
     targetPane.setEditorContent(snapshotContent);
     sourcePane.tabs.closeTab(sourceActiveId);
     // Oracle bookkeeping: source's id is gone; target gets the
@@ -401,6 +413,9 @@ describe("createPaneManager — cross-pane content invariants (DJA-35 + DJA-40)"
           const trace: string[] = [];
           for (const cmd of cmds) {
             cmd.apply(mgr, model);
+            // One command is one event: flush when it ends, before the
+            // next command reads what was written.
+            flush();
             trace.push(cmd.describe());
           }
           // After the sequence, probe every (pane, tab) pair with an
@@ -417,6 +432,7 @@ describe("createPaneManager — cross-pane content invariants (DJA-35 + DJA-40)"
               if (expected === undefined) continue;
               mgr.setActivePane(p);
               pane.tabs.activateTab(tab.id);
+              flush();
               const observed = pane.editorContent();
               if (observed !== expected) {
                 throw new Error(
@@ -448,6 +464,9 @@ describe("createPaneManager — cross-pane content invariants (DJA-35 + DJA-40)"
           const trace: string[] = [];
           for (const cmd of cmds) {
             cmd.apply(mgr, model);
+            // One command is one event: flush when it ends, before the
+            // invariant reads what was written.
+            flush();
             trace.push(cmd.describe());
             assertP2(mgr, model, trace);
           }

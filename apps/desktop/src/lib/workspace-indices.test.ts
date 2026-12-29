@@ -1,6 +1,7 @@
 // MRK-206: the references, the symbols and the anchors follow the text that is on
 // the disk, and a new text of one file costs that file only.
 import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { resolveAnchor } from "@markdraw/core/asciidoc-anchors.ts";
 import { findBacklinks, type BacklinkIndex } from "@markdraw/core/backlinks.ts";
@@ -651,6 +652,7 @@ describe("every save of the app tells the indices", () => {
     await app.open(root(ROOT, "a.md", "notes.md"));
     const paneManager = createPaneManager();
     if (panes > 1) paneManager.splitFromActive();
+    flush();
     const show = (pane: PaneStore, path: string, saved: string, now: string) => {
       pane.tabs.openTab(entry(path) as never, ROOT);
       pane.setSelectedRootId(ROOT);
@@ -659,6 +661,7 @@ describe("every save of the app tells the indices", () => {
       pane.setEditorContent(now);
     };
     for (const pane of paneManager.panes()) show(pane, "a.md", "old", text);
+    flush();
     let roots = pathsOf([root(ROOT)]);
     const folder = createFolder({
       rootPaths: () => roots,
@@ -706,6 +709,7 @@ describe("every save of the app tells the indices", () => {
     await folder.saveTab(target(first), "answer");
     expect(app.references("notes.md")).toEqual(["a.md"]);
     second!.setEditorContent("no link");
+    flush();
     await folder.saveTab(target(second), "answer");
     expect(disk.get("/w/a.md")).toBe("no link");
     expect(app.references("notes.md")).toEqual([]);

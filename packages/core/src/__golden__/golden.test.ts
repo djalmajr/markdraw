@@ -4,7 +4,7 @@
 // every detail of the rendered HTML is locked. Diff anywhere = failure.
 //
 // To regenerate after an intentional change:
-//   APPROVE=1 bun test packages/core/src/__golden__
+//   APPROVE=1 bun test --conditions browser packages/core/src/__golden__
 //
 // The reviewer should diff `outputs/` in the resulting commit to confirm
 // the change was intended.

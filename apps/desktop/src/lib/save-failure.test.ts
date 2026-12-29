@@ -234,6 +234,7 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
   it("both texts get the notice when the newer write fails, and the older one has no Try again", () => {
     const { manager, failures, dispose } = harness();
     manager.splitFromActive();
+    flush();
     const [olderPane, newerPane] = manager.panes();
     const olderId = openCopy(olderPane!, "older text");
     const newerId = openCopy(newerPane!, "newer text");
@@ -253,6 +254,7 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
   it("the older notice goes when the newer text is saved", () => {
     const { manager, failures, dispose } = harness();
     manager.splitFromActive();
+    flush();
     const [olderPane, newerPane] = manager.panes();
     openCopy(olderPane!, "older text");
     const newerId = openCopy(newerPane!, "newer text");
@@ -269,6 +271,7 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
   it("the older notice goes when the newer tab closes", () => {
     const { manager, failures, dispose } = harness();
     manager.splitFromActive();
+    flush();
     const [olderPane, newerPane] = manager.panes();
     openCopy(olderPane!, "older text");
     const newerId = openCopy(newerPane!, "newer text");
@@ -284,6 +287,7 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
   it("a failure of Save and close stays with the tab that it was about", () => {
     const { manager, failures, dispose } = harness();
     manager.splitFromActive();
+    flush();
     const [olderPane, newerPane] = manager.panes();
     openCopy(olderPane!, "older text");
     openCopy(newerPane!, "newer text");
