@@ -104,7 +104,10 @@ async function treeAndReferences(app: App, root: string, opened: string): Promis
   await list("the tree with the new file", rows, ["before.md", "later.md", "notes.md"]);
   await list("the references with the new file", links, ["before.md", "later.md"]);
   await press(app, "nav *", "later.md");
-  await until("the new file in the editor", 10_000, () => app.read(`return document.body.innerText.includes("Later");`));
+  await until("the new file in the editor", 10_000, () => app.read(`return ${EDITOR}?.textContent.includes("Later");`));
+  // Only a file that the person edited, or whose tab they fixed, is a recent one.
+  await app.type(" mine");
+  await until("the text in the new file", 10_000, () => readFileSync(join(onDisk, "later.md"), "utf8").includes("mine"));
   const folder = join(root, opened);
   const recent = `JSON.parse(localStorage.getItem("markdraw-recent-files-v2") ?? "[]").filter((file) => file.path === "later.md").map((file) => file.rootPath)`;
   await list("the recent files", recent, [folder]);
