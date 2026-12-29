@@ -633,6 +633,62 @@ describe("createFileLoader / loadFileContent — binary non-text marks the pane 
   });
 });
 
+describe("createFileLoader / refreshFromDisk — a failed conversion keeps typed text", () => {
+  beforeEach(() => {
+    readResolvers = [];
+    readRejecters = [];
+    readFilesRelativeMock = async () => new Map<string, string>();
+    localStorage.clear();
+  });
+
+  it("leaves the buffer, the saved text and the disk as they were when the conversion fails", async () => {
+    // Mutation captured: adopting readContent in the no-`tab` branch of the
+    // catch puts the disk text over text typed and not saved. The disk holds
+    // the last save, so the refresh re-renders the buffer and the conversion
+    // fails; the typed text must stay, and the disk must not be written back.
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "README.md", path: "README.md" };
+    const tabId = pane.tabs.openTab(entry, "root-0");
+    pane.tabs.updateTabContent(tabId, { editorContent: "saved typed later", savedContent: "saved", needsLoad: false });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("root-0");
+    pane.setEditorContent("saved typed later");
+    pane.setSavedContent("saved");
+    pane.setHtml("<p>saved</p>");
+
+    let conversions = 0;
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      convert: async () => { conversions++; throw new Error("conversion failed"); },
+      registerReader: () => {},
+      previewReflects: async () => false,
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = {
+      setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {},
+    } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const rootPaths = () => new Map<string, string>([["root-0", "/tmp/ws"]]);
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths, state, watcher });
+
+    const refresh = loader.refreshFromDisk(entry, "root-0");
+    await new Promise((r) => setTimeout(r, 0));
+    readResolvers[0]!("saved");
+    await refresh;
+
+    expect(conversions).toBe(1);
+    expect(pane.editorContent()).toBe("saved typed later");
+    expect(pane.savedContent()).toBe("saved");
+    expect(pane.tabs.getTab(tabId)).toMatchObject({ editorContent: "saved typed later", savedContent: "saved", needsLoad: false });
+    expect(pane.html()).toContain("Error converting file: Error: conversion failed");
+    expect(readResolvers).toHaveLength(1);
+  });
+});
+
 describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () => {
   // The watcher fires for the app's own autosave writes too. Before the fix
   // the refresh force-reloaded the file, so text typed between the save and
@@ -1424,6 +1480,54 @@ describe("createFileLoader / loadTabContent — a tab on screen never stays unlo
     expect(pane.html()).toBe("<p>beta</p>");
     expect(pane.tabs.findTabByFile("a.md", "notes")).toMatchObject({ needsLoad: true, editorContent: "" });
     expect(readResolvers).toHaveLength(2);
+  });
+
+  /** The reads that were asked for, once there are `count` of them. */
+  const reads = async (count: number) => {
+    while (readResolvers.length < count) await new Promise((r) => setTimeout(r, 1));
+  };
+
+  it("a load that gave up with nobody after it starts again, once", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await reads(1);
+    // Another file is selected, and nobody loads it.
+    pane.setSelectedFile(entries[1]!);
+    readResolvers[0]!("alpha");
+    await reads(2);
+    readResolvers[1]!("alpha");
+    await opening;
+
+    expect(pane.tabs.getActiveTab()).toMatchObject({ filePath: "a.md", needsLoad: false, editorContent: "alpha", html: "<p>alpha</p>" });
+    expect(pane.selectedFile()?.path).toBe("a.md");
+    expect(pane.loading()).toBe(false);
+  });
+
+  it("a load that gives up again does not start a third time", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    for (const at of [0, 1]) {
+      await reads(at + 1);
+      pane.setSelectedFile(entries[1]!);
+      readResolvers[at]!("alpha");
+    }
+    await opening;
+
+    expect(readResolvers).toHaveLength(2);
+    expect(pane.loading()).toBe(false);
+  });
+
+  it("a read that fails is told, and is not tried again", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await reads(1);
+    readRejecters[0]!(new Error("gone"));
+    await opening;
+
+    expect(readResolvers).toHaveLength(1);
+    expect(pane.tabs.getActiveTab()).toMatchObject({ filePath: "a.md", needsLoad: true });
+    expect(pane.html()).toContain("gone");
+    expect(pane.loading()).toBe(false);
   });
 
   it("a file that changes on disk during the read is read again without taking the selection back", async () => {
