@@ -2,6 +2,7 @@
 //! (`model_list.rs`), a question to a shell (`cli_agent.rs`) and an MCP server
 //! (`mcp_programs.rs`) use it.
 
+use std::time::Duration;
 use tokio::process::Command;
 
 /// The whole process tree of one program, so that "the program is stopped" means
@@ -272,6 +273,20 @@ pub(crate) async fn leader_exited(pid: libc::pid_t) -> bool {
     tokio::task::spawn_blocking(move || leader_exited_blocking(pid))
         .await
         .unwrap_or(false)
+}
+
+/// Whether the leader of `tree` ended and nothing of its group is left: the
+/// leader is watched without collecting it, then the group is read until it
+/// is over. `false` when the exit cannot be observed (somebody else collected
+/// the leader): the group id then proves nothing, and nothing is signalled.
+/// The caller bounds this with its own time, and asks or kills after it.
+#[cfg(unix)]
+pub(crate) async fn all_ended(tree: &ProcessTree, pid: libc::pid_t) -> bool {
+    let known = leader_exited(pid).await;
+    while known && !tree.is_over() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    known
 }
 
 /// Windows Job Object plumbing, declared against kernel32/ntdll directly: the

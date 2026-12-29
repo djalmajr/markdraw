@@ -19,7 +19,7 @@
 //! The opener plugin starts programs too, so every thread of the async runtime has the
 //! signals unblocked, whichever thread made it (`prepare`): never open a link from the
 //! main thread.
-use crate::{ai_mcp::McpManager, system_quit::SystemQuit, warning::warn};
+use crate::{ai_mcp::McpManager, cli_agent::CliStreamManager, system_quit::SystemQuit, warning::warn};
 use libc::c_int;
 use std::{
     io::{self, Read},
@@ -88,8 +88,12 @@ fn before_the_exit<R: Runtime>(app: &AppHandle<R>, end_the_page: impl FnOnce(&Ap
     let _ = app.emit("system-end", request);
     requests.wait(request);
     end_the_page(app);
-    // Here, and not in the exit, which has a limit of its own.
+    // Here, and not in the exit, which has a limit of its own. The two
+    // endings run at the same time: this takes no longer than the longer one.
+    let handle = app.clone();
+    let cli = std::thread::spawn(move || handle.state::<CliStreamManager>().session_ends());
     app.state::<McpManager>().session_ends();
+    let _ = cli.join();
 }
 
 /// A page that hangs sees only after ten seconds that the app is gone, and the signals
