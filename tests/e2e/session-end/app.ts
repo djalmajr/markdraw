@@ -95,19 +95,26 @@ export class App {
    *  app, so nothing tells whose they are: one of another program that started since would
    *  end too. That is why this is only for the GitHub runner, and refuses elsewhere. */
   endWebContent(): void {
+    if (this.endNewWebContent() === 0) throw new Error("no WebContent process of the page: this proves nothing");
+  }
+
+  /** The same, with none to end allowed. Returns how many there were. */
+  endNewWebContent(): number {
     if (process.platform !== "darwin" || process.env.CI !== "true" || !this.webContentBefore) {
       throw new Error("Ending the page process is only on the GitHub runner (CI=true).");
     }
     const fresh = webContentPids().filter((pid) => !this.webContentBefore!.includes(pid));
-    if (fresh.length === 0) throw new Error("no WebContent process of the page: this proves nothing");
     for (const pid of fresh) {
       try {
         process.kill(pid, "SIGKILL");
       } catch (error) {
+        // It ended between the list and the signal.
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") continue;
         const line = Bun.spawnSync(["ps", "-o", "user=,pid=,ppid=,stat=,comm=", "-p", String(pid)]).stdout.toString().trim();
         throw new Error(`could not end a process of the page (${line || `${pid} is gone`}): ${error}`);
       }
     }
+    return fresh.length;
   }
 
   get pid(): number {
