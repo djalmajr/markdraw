@@ -3108,4 +3108,53 @@ describe("FileTree light rows (MRK-272)", () => {
     await waitFor(() => expect(withDrag()).toEqual(["big/f7.md"]));
     expect(tree.row("big/f7.md")).toBe(row);
   });
+
+  it("a row that takes the open menu of another one has it as its own", async () => {
+    const tree = mountMany(20);
+    tree.expansion.expandPaths("r1", ["big"]);
+    flush();
+    const isOpenOn = (path: string) => tree.row(path)!.querySelector(".tree-item-more")!.getAttribute("aria-expanded");
+    fireEvent.contextMenu(tree.row("big/f3.md")!);
+    flush();
+    await screen.findByRole("menu");
+    expect([isOpenOn("big/f3.md"), isOpenOn("big/f4.md")]).toEqual(["true", "false"]);
+    // With no press before it: the menu does not close in between.
+    fireEvent.contextMenu(tree.row("big/f4.md")!);
+    flush();
+    await waitFor(() => expect([isOpenOn("big/f3.md"), isOpenOn("big/f4.md")]).toEqual(["false", "true"]));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(isOpenOn("big/f4.md")).toBe("false"));
+  });
+
+  it("after the menu of a row that is gone, the focus is in the tree of that row, not in another one", async () => {
+    const [files, setFiles] = createSignal(manyFiles(3));
+    const first = mountMany(3);
+    const second = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={files()} selectedPath={null} selectedRootId={null} onSelect={() => {}} onDelete={async () => {}} onMove={vi.fn()} />
+      </AppProvider>
+    ));
+    flush();
+    fireEvent.contextMenu(second.container.querySelector<HTMLElement>('.tree-item[data-path="README.md"]')!);
+    flush();
+    await screen.findByRole("menu");
+    setFiles([makeRoot("r1", "vault", [dir("big", [], "big")])]);
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(second.container.contains(document.activeElement)).toBe(true));
+    expect(first.container.contains(document.activeElement)).toBe(false);
+  });
+
+  it("with no IntersectionObserver, each row has its drag from the start", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const tree = mountMany(5);
+      tree.expansion.expandPaths("r1", ["big"]);
+      flush();
+      await waitFor(() => expect(tree.container.querySelectorAll(".tree-item[aria-roledescription]")).toHaveLength(7));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -319,6 +319,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
   onSettled(() => {
     if (!wrapperEl || !rowEl) return;
     const row = rowEl;
+    if (typeof IntersectionObserver === "undefined") {
+      setIsNear(true);
+      return;
+    }
     // Before the press reaches the row: the drag is there to hear it.
     const onPress = () => {
       if (untrack(isFull)) return;
@@ -572,11 +576,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** After a menu of the row the tree has the focus, on that row, so its keys
    *  go on from there. A command that opened a name field keeps it there. The
    *  row can be gone by then: the tree itself still takes the focus. */
-  function focusAfterMenu() {
-    if (opensField) return;
-    const nav = rowEl?.closest<HTMLElement>("nav.file-tree")
-      ?? document.querySelector<HTMLElement>("nav.file-tree");
-    if (!nav?.isConnected) return;
+  function focusAfterMenu(nav: HTMLElement | null | undefined) {
+    if (opensField || !nav?.isConnected) return;
     if (!left) props.onFocusEntry?.(props.entry);
     nav.focus();
   }
@@ -585,10 +586,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
   function openRowMenu(anchor: HTMLElement | { x: number; y: number }) {
     if (!menuEnabled()) return;
     opensField = false;
+    // Read now: the row can be gone when the menu closes.
+    const nav = rowEl?.closest<HTMLElement>("nav.file-tree");
     void props.rowMenu.open({
       payload: { key: menuKey(), build: () => menuEntries() },
       anchor,
-    }).then(() => focusAfterMenu());
+    }).then(() => focusAfterMenu(nav));
   }
 
   /**

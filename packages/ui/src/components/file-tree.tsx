@@ -1376,6 +1376,10 @@ export function FileTree(props: FileTreeProps) {
             <ContextMenu
               controller={rowMenu}
               onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
+              // Another row takes the open menu, which does not close for it.
+              onPayloadChange={(payload: unknown) => {
+                if (rowMenu.isOpen()) setMenuOpenFor((payload as TreeMenuRequest | undefined)?.key ?? null);
+              }}
             >
               <ContextMenuContent class="tree-context-menu min-w-48">
                 {(state: { payload: TreeMenuRequest | undefined }) => {
