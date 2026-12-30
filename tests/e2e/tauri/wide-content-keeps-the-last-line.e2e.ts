@@ -30,7 +30,8 @@ const DOCUMENT = `# Wide content
 ${Array.from({ length: 60 }, (_, i) => `Line ${i} of ordinary text.`).join("\n\n")}
 
 <p id="last-line">THE LAST LINE</p>
-`;
+
+The end`;
 
 const test = base.extend<{ wsRoot: string }>({
   wsRoot: async ({ app, screen, tauri }, use) => {
@@ -68,6 +69,9 @@ describe("wide content", () => {
     await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
     await screen.getByRole("tab", "Edit & Preview").tap();
     await expect.poll(async () => Number(await tauri.evalJs("document.querySelectorAll('#last-line').length")), { timeout: 10_000 }).toBe(1);
+    // The person writes at the end: with "Sync scroll", the preview follows the editor there.
+    await tauri.evalJs("document.querySelector('.cm-content').focus()");
+    await tauri.press("Control+End");
     // Only here: to read the place later does not scroll, or the test would put back what it looks for.
     await settled(() => inPreview(tauri, "(pane.scrollTop = pane.scrollHeight)"));
     const before = await settled(() => lastLineTop(tauri));
@@ -75,7 +79,7 @@ describe("wide content", () => {
 
     // Each new text of the preview takes the marks of the wide boxes away and gives them again.
     await typeInEditor(tauri, "x");
-    await expect.poll(async () => Boolean(await tauri.evalJs("[...document.querySelectorAll('article.doc-body h1')].some((el) => el.textContent.includes('x'))")), { timeout: 10_000 }).toBe(true);
+    await expect.poll(async () => Boolean(await tauri.evalJs("[...document.querySelectorAll('article.doc-body')].some((el) => el.textContent.includes('The endx'))")), { timeout: 10_000 }).toBe(true);
     // The one from right to left passes the other edge, and starts at its right end.
     expect(await inPreview(tauri, "article.querySelectorAll('#wide-box[data-wide], #rtl-box[data-wide]').length")).toBe(2);
     expect(await inPreview(tauri, "article.querySelector('#rtl-box').scrollLeft")).toBe(0);
