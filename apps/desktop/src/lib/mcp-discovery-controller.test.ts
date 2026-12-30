@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { useEmptyStorage } from "./test-storage.ts";
 import { createMcpGestureQueue } from "./mcp-gesture-queue.ts";
-import { createMcpDiscoveryController, type McpDiscoveryControllerDeps } from "./mcp-discovery-controller.ts";
+import { createMcpDiscoveryController, type ListedServer, type McpDiscoveryControllerDeps } from "./mcp-discovery-controller.ts";
 import { denyGlobalDiscovered } from "./mcp-discovery.ts";
 import type { DiscoveredEntry, DiscoveredMcpServer } from "./mcp-discovery.ts";
 
@@ -18,6 +18,7 @@ interface Harness {
   disconnected: string[];
   notices: number[];
   seen: string[];
+  listed: ListedServer[];
   connectedIds: Set<string>;
   discover: { raw: DiscoveredMcpServer[]; fail?: boolean };
 }
@@ -25,7 +26,7 @@ interface Harness {
 function harness(): Harness {
   const h: Harness = {
     deps: undefined as unknown as McpDiscoveryControllerDeps,
-    entries: [], started: [], disconnected: [], notices: [], seen: [],
+    entries: [], started: [], disconnected: [], notices: [], seen: [], listed: [],
     connectedIds: new Set(), discover: { raw: [] },
   };
   h.deps = {
@@ -46,6 +47,7 @@ function harness(): Harness {
     seenPending: { load: () => [...h.seen], save: (hashes) => { h.seen = hashes; } },
     getEntries: () => h.entries,
     queue: createMcpGestureQueue(),
+    listed: { load: () => [...h.listed], save: (servers) => { h.listed = servers; } },
     pause: async () => {},
   };
   return h;
@@ -209,6 +211,30 @@ describe("discovery controller", () => {
     // It answered, and the server is really out of the file.
     h.deps.providerKinds = () => ({ claude: "claude-cli" });
     h.deps.connected = () => ({ claude: true });
+    await c.refresh();
+    expect(h.disconnected).toEqual([id]);
+  });
+
+  it("a server that left its file while the page loaded again ends too", async () => {
+    const { h, id } = await allowed(globalServer);
+    h.discover.raw = [];
+    await createMcpDiscoveryController(h.deps).refresh();
+    expect(h.disconnected).toEqual([id]);
+    // What is kept has no settings of the server: they can have a password.
+    h.discover.raw = [srv({ command: "stub", env: { KEY: "secret-value" } })];
+    await createMcpDiscoveryController(h.deps).refresh();
+    expect(h.listed).toHaveLength(1);
+    expect(JSON.stringify(h.listed)).not.toContain("secret-value");
+  });
+
+  it("a yes for the whole computer ends when only a folder still has the server", async () => {
+    const { h, c, id } = await allowed(globalServer);
+    h.discover.raw = [srv({ command: "stub", scope: "project", root: "/r" })];
+    await c.refresh();
+    expect(h.entries[0]!.id).toBe(id);
+    expect(h.disconnected).toEqual([id]);
+    // The yes for the folder starts it again.
+    await c.allow(id);
     await c.refresh();
     expect(h.disconnected).toEqual([id]);
   });

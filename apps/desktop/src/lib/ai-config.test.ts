@@ -51,6 +51,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
     "reportMcpWriteFailure",
     "saveMcpServer",
     "connectSavedMcpServer",
+    "authorizeMcpServerById",
     "removeMcpServer",
     "toggleMcpServer",
   ];
@@ -465,6 +466,50 @@ describe("MCP dentro da fila (sonda da revisão) — F1", () => {
       ["b", false],
     ]);
     expect(disconnected).toEqual(["a", "b"]);
+  });
+});
+
+describe("gestures on one server, one right after the other (MRK-367)", () => {
+  const saved = { id: "a", transport: "stdio", command: "new", enabled: true };
+  /** The effects of `next`, made while the save is still being written. */
+  async function afterASave(next: (app: ReturnType<typeof appHandlers>) => Promise<void>) {
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      connectMcpServer: async ({ id }: { id: string }) => { effects.push(`connect ${id}`); },
+      disconnectMcpServer: async (id: string) => { effects.push(`disconnect ${id}`); },
+    });
+    raw = JSON.stringify({ mcp: [saved] });
+    app.setCurrent(await loadAIConfig());
+    await Promise.all([app.saveMcpServer!(saved as never), next(app)]);
+    return effects;
+  }
+
+  it("a server that is switched off or removed during a save ends disconnected", async () => {
+    expect(await afterASave((app) => app.toggleMcpServer!("a" as never, false as never))).toEqual(["connect a", "disconnect a"]);
+    expect(await afterASave((app) => app.removeMcpServer!("a" as never))).toEqual(["connect a", "disconnect a"]);
+  });
+
+  it("the card waits for the login in the browser, and the next gesture does not", async () => {
+    let finish = () => {};
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      discoveredMcp: () => [],
+      setMcpAuthErrors: () => {},
+      authorizeMcpServer: () => new Promise<void>((done) => { finish = done; }),
+      disconnectMcpServer: async (id: string) => { effects.push(`disconnect ${id}`); },
+    });
+    raw = JSON.stringify({ mcp: [saved] });
+    app.setCurrent(await loadAIConfig());
+    let isOver = false;
+    const login = app.authorizeMcpServerById!("a" as never).then(() => { isOver = true; });
+    await app.toggleMcpServer!("a" as never, false as never);
+    expect(effects).toEqual(["disconnect a"]);
+    expect(isOver).toBe(false);
+    finish();
+    await login;
+    expect(isOver).toBe(true);
   });
 });
 

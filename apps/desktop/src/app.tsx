@@ -109,7 +109,7 @@ import {
   type DiscoveredEntry,
 } from "./lib/mcp-discovery.ts";
 import { createMcpGestureQueue } from "./lib/mcp-gesture-queue.ts";
-import { createMcpDiscoveryController } from "./lib/mcp-discovery-controller.ts";
+import { createMcpDiscoveryController, type ListedServer } from "./lib/mcp-discovery-controller.ts";
 import {
   buildSkillContextForPrompt,
   dedupeSkills,
@@ -1348,6 +1348,7 @@ export function App() {
   }
   const [rootPaths, setRootPaths] = createSignal<Map<string, string>>(new Map());
   const PENDING_NOTICED_KEY = "markdraw-mcp-pending-noticed";
+  const LISTED_MCP_KEY = "markdraw-mcp-listed";
   discoveredController = createMcpDiscoveryController({
     discover: discoverMcpServers,
     existingIdentities: () => new Set((aiConfig().mcp ?? []).map(serverIdentity)),
@@ -1382,6 +1383,17 @@ export function App() {
     },
     getEntries: () => discoveredMcp(),
     queue: mcpGestures,
+    // Of this run of the app: it stays when the page loads again, and goes with the window.
+    listed: {
+      load: () => {
+        try { return JSON.parse(sessionStorage.getItem(LISTED_MCP_KEY) ?? "[]") as ListedServer[]; }
+        catch { return []; }
+      },
+      save: (servers) => {
+        try { sessionStorage.setItem(LISTED_MCP_KEY, JSON.stringify(servers)); }
+        catch { /* only a server that leaves its file during a reload stays */ }
+      },
+    },
   });
   const [mcpServerMaskSecrets, setMcpServerMaskSecrets] = createSignal(true);
   const mcpApprovals = createMcpApprovalQueue((response) => invoke("mcp_approval_respond", { response }));
@@ -1517,10 +1529,9 @@ export function App() {
         return idTaken;
       });
       if (idTaken) throw MCP_ID_TAKEN;
-      // The form waits for the write, not for the connection — but the
-      // connection still runs on this server's queue, behind this write and
-      // ahead of any later gesture on the same server.
-      if (server) void mcpGestures.enqueue(server.id, () => connectSavedMcpServer(server));
+      // The form waits for the write, not for the connection, which starts here and
+      // not in a turn of its own: a gesture that came meanwhile would go before it.
+      if (server) connectSavedMcpServer(server);
     });
   }
 
@@ -1544,6 +1555,7 @@ export function App() {
    *  the browser), then refresh so the now-connected server shows its tools. A
    *  failed flow surfaces its reason on the card instead of failing silently. */
   async function authorizeMcpServerById(id: string): Promise<void> {
+    let login: Promise<void> | undefined;
     await mcpGestures.enqueue(id, () => {
       const explicit = (aiConfig().mcp ?? []).find((s) => s.id === id);
       const discovered = explicit ? undefined : discoveredMcp().find((s) => s.id === id);
@@ -1557,14 +1569,15 @@ export function App() {
         next.delete(id);
         return next;
       });
-      // Start only: the OAuth flow can take minutes; its end is reported
-      // on the card by the catch below, outside the queue.
-      void authorizeMcpServer(server).catch((e: unknown) => {
+      // Start only: the login can take minutes, and the next gesture does not wait
+      // for it. The card does, below: one login at a time.
+      login = authorizeMcpServer(server).then(() => {}, (e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
         setMcpAuthErrors((m) => new Map(m).set(id, message));
         console.warn(`[mcp] authorize failed for "${id}":`, e);
       });
     });
+    await login;
     await refreshMcpStatuses();
   }
 

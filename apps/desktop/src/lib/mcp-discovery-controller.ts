@@ -27,6 +27,14 @@ import {
 } from "./mcp-discovery.ts";
 import type { McpGestureQueue } from "./mcp-gesture-queue.ts";
 
+/** What a list said of a server, with none of its settings. */
+export interface ListedServer {
+  id: string;
+  /** Only for a server of a folder. */
+  root?: string;
+  tools: string[];
+}
+
 export interface McpDiscoveryControllerDeps {
   discover: (roots: string[], tools: string[]) => Promise<DiscoveredMcpServer[]>;
   existingIdentities: () => Set<string>;
@@ -45,6 +53,9 @@ export interface McpDiscoveryControllerDeps {
   seenPending: { load: () => string[]; save: (hashes: string[]) => void };
   getEntries: () => DiscoveredEntry[];
   queue: McpGestureQueue;
+  /** The servers that were listed since the app opened: a page that loads again
+   *  finds them connected, and one of them may have left its file meanwhile. */
+  listed: { load: () => ListedServer[]; save: (servers: ListedServer[]) => void };
   /** The time before the second look at a server that is not in the list. */
   pause?: () => Promise<void>;
 }
@@ -64,7 +75,7 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
       console.warn(`[mcp] connect failed for "${entry.id}":`, e));
   };
   const startDisconnect = (id: string): void => {
-    void deps.disconnect(id).catch(() => {});
+    void deps.disconnect(id).catch((e) => console.warn(`[mcp] disconnect failed for "${id}":`, e));
   };
 
   function record(id: string, decision: "allowed" | "denied" | null): DiscoveredEntry | undefined {
@@ -106,8 +117,7 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
     });
 
   let generation = 0;
-  /** Every server that a list of this page had, by id. */
-  const known = new Map<string, DiscoveredEntry>();
+  const known = new Map(deps.listed.load().map((server) => [server.id, server]));
   const pause = () => deps.pause?.() ?? new Promise<void>((done) => setTimeout(done, 1_000));
 
   const discover = async (roots: string[], tools: string[]): Promise<DiscoveredEntry[]> =>
@@ -116,11 +126,11 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
   /** Whether the list can say that `entry` is gone. The programs of a provider are read only
    *  while it is connected, and nobody knows that yet when the page has just loaded. OpenCode
    *  is a switch of the person. */
-  const canTell = (entry: DiscoveredEntry, roots: string[], tools: string[]): boolean =>
-    isOfClosedFolder(entry, roots)
-    || entry.sources.every(({ tool }) => tool === "opencode" || tools.includes(tool));
-  const isOfClosedFolder = (entry: DiscoveredEntry, roots: string[]): boolean =>
-    entry.scope === "project" && !!entry.root && !roots.includes(entry.root);
+  const canTell = (server: ListedServer, roots: string[], tools: string[]): boolean =>
+    isOfClosedFolder(server, roots)
+    || server.tools.every((tool) => tool === "opencode" || tools.includes(tool));
+  const isOfClosedFolder = ({ root }: ListedServer, roots: string[]): boolean =>
+    root !== undefined && !roots.includes(root);
 
   /** Ends the connected servers that are in no list any more: their card, which could take the
    *  permission back, is gone. A file that is being written reads as one with no server, so
@@ -142,6 +152,7 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
     if (mine !== generation) return;
     for (const { id } of gone) {
       known.delete(id);
+      deps.listed.save([...known.values()]);
       void deps.queue.enqueue(id, () => startDisconnect(id));
     }
   }
@@ -164,7 +175,10 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
     }
     if (mine !== generation) return;
     deps.onEntries(entries);
-    for (const entry of entries) known.set(entry.id, entry);
+    for (const { id, root, scope, sources } of entries) {
+      known.set(id, { id, ...(scope === "project" ? { root } : {}), tools: sources.map(({ tool }) => tool) });
+    }
+    deps.listed.save([...known.values()]);
 
     // One notice for the batch, only for hashes never told about.
     const openRoots = new Set(roots);
@@ -191,7 +205,18 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
 
     const starts: Promise<unknown>[] = [];
     for (const e of entries) {
-      if (!isDiscoveredApproved(e) || live.has(e.id)) continue;
+      if (!isDiscoveredApproved(e)) {
+        // Its yes was for the whole computer, and now only a folder has it; or the page
+        // loaded again after the yes was taken back.
+        if (live.has(e.id)) {
+          starts.push(deps.queue.enqueue(e.id, () => {
+            const current = deps.getEntries().find((x) => x.id === e.id);
+            if (!current || !isDiscoveredApproved(current)) startDisconnect(e.id);
+          }));
+        }
+        continue;
+      }
+      if (live.has(e.id)) continue;
       // Re-check the answer at the moment of the start: a revoke recorded
       // between the read and the start must win.
       starts.push(
