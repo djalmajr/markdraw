@@ -34,7 +34,9 @@ tauri-plugin-opener = "2"
 # (WKWebView blocks direct cross-origin fetches to provider APIs). DJA-11F.
 # 2.10 is the first version that is safe when a page reload repeats a body read:
 # older ones free the same memory twice (http_body_reads.rs).
-tauri-plugin-http = "2.10"
+# Without `cookies`, which nothing here uses: at the end of the app it makes the main
+# thread wait for the async runtime, with no limit (exit_wait.rs).
+tauri-plugin-http = { version = "2.10", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }
 trash = "5"
 # `ignore` is the same gitignore crate that powers ripgrep — handles
 # nested .gitignore files, negation, globs. Used by `read_dir` when
