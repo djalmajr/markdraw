@@ -43,10 +43,11 @@ const test = base.extend<{ wsRoot: string }>({
     rmSync(OPENED_FILES, { force: true });
     writeFileSync(
       join(root, "guide.md"),
-      "# Guide with links\n\n[The spreadsheet](report.xlsx)\n\n[The hidden one](.hidden/50%25%20done.xlsx)\n\n[The program](evil.exe)\n",
+      "# Guide with links\n\n[The spreadsheet](report.xlsx)\n\n[The hidden one](.hidden/50%25%20done.xlsx)\n\n[The program](evil.exe)\n\n[The picture](dot.svg)\n",
     );
     writeFileSync(join(root, "report.xlsx"), "a spreadsheet Markdraw does not show");
     writeFileSync(join(root, "evil.exe"), "a program");
+    writeFileSync(join(root, "dot.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><circle cx="4" cy="4" r="4"/></svg>');
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -108,6 +109,19 @@ describe("open-in-default-app: a link leaves the document where it is", () => {
       await expect(screen.getByRole("heading", "Guide with links")).toBeVisible();
       expect(await readTabs(tauri)).toEqual(tabsBefore);
       expect(opened()).toEqual([]);
+    },
+  );
+
+  test(
+    "open-in-default-app: a link to a picture shows it in Markdraw",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await openGuide(screen);
+      await screen.getByRole("link", "The picture").tap();
+      await expect.poll(async () => (await readTabs(tauri)).join()).toContain("dot.svg");
+      expect(opened()).toEqual([]);
+      expect(await told(tauri)).toEqual([]);
     },
   );
 });

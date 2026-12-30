@@ -41,7 +41,7 @@
   "viewer_unsupported_format": "Unsupported file format — can't preview or edit “{name}”",
   "open_default_app": "Open in default app",
   "open_default_outside_title": "Open a file outside your folders?",
-  "open_default_outside": "This link leads to this file:\n{path}\nIt opens in the program of the system, not in Markdraw.",
+  "open_default_outside": "The file is:\n{path}\nIt opens in the program of the system, not in Markdraw.",
   "open_default_not_there": "File not found: {name}",
   "open_default_not_a_file": "“{name}” is not a file.",
   "open_default_type": "For security, Markdraw does not open this type of file: {name}",

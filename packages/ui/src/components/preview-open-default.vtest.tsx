@@ -69,6 +69,14 @@ describe("Preview — a link to a file Markdraw does not show", () => {
     expect(onOpenInDefaultApp).not.toHaveBeenCalled();
   });
 
+  it.each(["photo.png", "plan.pdf", "sketch.excalidraw", "old.htm"])("%s is shown in Markdraw, not in the program of the system", async (name) => {
+    const { container, onNavigate, onOpenInDefaultApp } = mount(`<p><a href="${name}">it</a> <a href="file:///home/me/${name}">whole</a></p>`);
+    await clickLink(container, name);
+    await clickLink(container, `file:///home/me/${name}`);
+    expect(onNavigate.mock.calls).toEqual([[`docs/${name}`, null], [`file:///home/me/${name}`, null]]);
+    expect(onOpenInDefaultApp).not.toHaveBeenCalled();
+  });
+
   it("a %20 in a document link is decoded once, before the host sees it", async () => {
     const { container, onOpenInDefaultApp } = mount('<p><a href="a%20b.xlsx">planilha</a></p>');
     await clickLink(container, "a%20b.xlsx");

@@ -88,33 +88,16 @@ pub fn is_openable_name(name: &str, system: NameSystem) -> bool {
         return false;
     }
     if matches!(system, NameSystem::Windows) {
-        let stem = last.split('.').next().unwrap_or("");
-        let reserved = stem.to_ascii_uppercase();
-        if matches!(
-            reserved.as_str(),
-            "CON"
-                | "PRN"
-                | "AUX"
-                | "NUL"
-                | "COM1"
-                | "COM2"
-                | "COM3"
-                | "COM4"
-                | "COM5"
-                | "COM6"
-                | "COM7"
-                | "COM8"
-                | "COM9"
-                | "LPT1"
-                | "LPT2"
-                | "LPT3"
-                | "LPT4"
-                | "LPT5"
-                | "LPT6"
-                | "LPT7"
-                | "LPT8"
-                | "LPT9"
-        ) {
+        let stem = last.split('.').next().unwrap_or("").to_ascii_uppercase();
+        // Windows takes the small ¹, ² and ³ for the numbers of a port too.
+        let port = ["COM", "LPT"].iter().any(|kind| {
+            stem.strip_prefix(kind).is_some_and(|number| {
+                let mut number = number.chars();
+                matches!(number.next(), Some('1'..='9' | '¹' | '²' | '³'))
+                    && number.next().is_none()
+            })
+        });
+        if port || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
             return false;
         }
     }
@@ -308,7 +291,11 @@ pub async fn open_in_default_app<R: tauri::Runtime>(
             use tauri_plugin_opener::OpenerExt;
             app.opener()
                 .open_path(real.to_string_lossy().into_owned(), None::<&str>)
-                .map_err(|error| io::Error::other(error.to_string()))
+                .map_err(|error| match error {
+                    // It says when there is no program.
+                    tauri_plugin_opener::Error::Io(error) => error,
+                    error => io::Error::other(error.to_string()),
+                })
         };
         decide_and_open(&roots, base, &link, &approved, &start)
     })
@@ -461,6 +448,8 @@ mod tests {
             "CON.txt",
             "con.docx",
             "COM1.txt",
+            "COM¹.txt",
+            "lpt9.tar.gz",
             "LPT9.xlsx",
             "NUL.md",
             "AUX.json",
@@ -509,7 +498,16 @@ mod tests {
 
     impl Disk {
         fn at(&self, path: &str) -> String {
-            self.top.join(path).to_string_lossy().into_owned()
+            // With the slashes of the system, as a real path comes.
+            let path: PathBuf = self.top.join(path).components().collect();
+            path.to_string_lossy().into_owned()
+        }
+        /// The same as an address: `/tmp/x`, and `/C:/x` on Windows.
+        fn address(&self, path: &str) -> String {
+            format!(
+                "/{}",
+                self.at(path).replace('\\', "/").trim_start_matches('/')
+            )
         }
         fn roots(&self) -> Vec<String> {
             vec![self.at("vault")]
@@ -704,20 +702,20 @@ mod tests {
         let disk = disk();
         let (answer, _) = go(
             &disk,
-            &format!("file://{}", disk.at("vault/docs/report.xlsx")),
+            &format!("file://{}", disk.address("vault/docs/report.xlsx")),
             &[],
         );
         assert_eq!(answer.result, OpenDefaultResult::Opened);
         let (answer, _) = go(
             &disk,
-            &format!("file://localhost/{}", disk.at("vault/docs/report.xlsx")),
+            &format!("file://localhost{}", disk.address("vault/docs/report.xlsx")),
             &[],
         );
         assert_eq!(answer.result, OpenDefaultResult::Opened);
         // The space in the name comes from the address, decoded once.
         let (answer, starter) = go(
             &disk,
-            &format!("file://{}/vault/a%20b.xlsx", disk.top.display()),
+            &format!("file://{}", disk.address("vault/a%20b.xlsx")),
             &[],
         );
         assert_eq!(answer.result, OpenDefaultResult::Opened);

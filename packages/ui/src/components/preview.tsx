@@ -852,10 +852,11 @@ export function setupTocScrollTracking(container: HTMLElement, tocEl?: HTMLEleme
   };
 }
 
-import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
+import { fileKind, isAdocFile } from "@markdraw/core/utils.ts";
 
 /**
- * Check if a link href points to a supported document file.
+ * Check if a link href points to a file that Markdraw shows: a document, a page,
+ * an image, a PDF or a drawing.
  * Handles:
  * - Direct references: other.adoc, docs/readme.md
  * - AsciiDoc xref with .html extension: other.html (converted from .adoc by asciidoctor)
@@ -863,9 +864,8 @@ import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
  */
 function isSupportedHref(href: string): boolean {
   const path = href.split("#")[0]!;
-  if (isSupportedFile(path)) return true;
-  // AsciiDoc xref converts .adoc to .html — treat .html links as navigable
-  if (path.toLowerCase().endsWith(".html")) return true;
+  // AsciiDoc xref converts .adoc to .html, and a page is shown too.
+  if (fileKind(path) !== "other") return true;
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
@@ -1640,8 +1640,8 @@ export function Preview(props: PreviewProps) {
       return;
     }
 
-    // A link to a file Markdraw does not show (a spreadsheet, a picture
-    // the viewer does not know, …) opens in the program of the system,
+    // A link to a file Markdraw does not show (a spreadsheet, a film, …)
+    // opens in the program of the system,
     // and the document stays on the screen. The host decides.
     if (!isSupportedHref(href)) {
       e.preventDefault();
