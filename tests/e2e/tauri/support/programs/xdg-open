@@ -1,0 +1,4 @@
+#!/bin/sh
+# In the place of the opener of the system: the app of the tests starts no program
+# of the person. It writes what it was asked to open, one in each line.
+printf '%s\n' "$1" >> "$MARKDRAW_E2E_OPENED"

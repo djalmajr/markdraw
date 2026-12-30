@@ -398,6 +398,17 @@ describe("other parts of converter output", () => {
   });
 });
 
+describe("the outline of a title with a failed include", () => {
+  it("shows the words of the title, with no empty box, and keeps the notice in the heading", () => {
+    const container = shown(
+      `<div id="toc"><ul><li><a href="#title">Title <span class="held-address include-notice include-missing" title="gone.md"></span></a></li></ul></div><h1 id="title">Title <span class="held-address include-notice include-missing" title="gone.md"></span></h1>`,
+    );
+    expect(container.querySelector("#toc a")!.textContent).toBe("Title");
+    expect(container.querySelector("#toc .include-notice")).toBeNull();
+    expect(container.querySelector("h1 .include-notice")).not.toBeNull();
+  });
+});
+
 describe("a drawing", () => {
   it("keeps its style, which a document does not have", () => {
     const own = "<style>a { color: red; }</style>";

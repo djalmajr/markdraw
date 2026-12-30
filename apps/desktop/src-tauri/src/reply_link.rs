@@ -21,35 +21,35 @@ const MAX_LINKS: usize = 40;
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct Place {
     /// Its position in the list of open folders.
-    root: usize,
+    pub(crate) root: usize,
     /// With `/`; starts with `../` when the path is outside. Empty for the folder itself.
-    path: String,
+    pub(crate) path: String,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct Destination {
     /// The whole real path.
-    path: String,
+    pub(crate) path: String,
     /// A folder, or what looks like one when nothing is there.
-    folder: bool,
-    exists: bool,
+    pub(crate) folder: bool,
+    pub(crate) exists: bool,
     /// False when it is on a drive or a server that waits for the approval of the
     /// person: `exists` says nothing then.
-    looked: bool,
+    pub(crate) looked: bool,
     /// The disk did not say if something is there (no permission, an error, a server
     /// that does not answer): `exists` is false, and nobody knows.
-    failed: bool,
+    pub(crate) failed: bool,
     /// In one of the open folders.
-    inside: bool,
+    pub(crate) inside: bool,
     /// None when no open folder can name it: another drive, or no folder open.
-    place: Option<Place>,
+    pub(crate) place: Option<Place>,
     /// The path as the link spells it, from the same folder as `place`. The tree
     /// can list a file by another name than the real one (a link in the disk).
-    spelled: Option<String>,
+    pub(crate) spelled: Option<String>,
 }
 
 /// The drive or the share that a path starts with. None where there is one tree.
-fn volume(path: &Path) -> Option<String> {
+pub(crate) fn volume(path: &Path) -> Option<String> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
@@ -68,7 +68,7 @@ fn volume(path: &Path) -> Option<String> {
 
 /// As Windows writes it: without the `\\?\` that it gives to a real path, and a
 /// server with its own slashes, whatever ones the link has.
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return path.to_path_buf();
@@ -257,7 +257,7 @@ impl Folders<'_> {
 /// The first of `links` that is there, or else where the first one leads. A
 /// relative link is of the folder `base`; another open folder answers only with
 /// something of its own. None when the link has no folder to start from.
-fn destination(
+pub(crate) fn destination(
     roots: &[String],
     base: Option<usize>,
     links: &[String],
@@ -303,7 +303,7 @@ fn destination(
 }
 
 /// `/C:/notes.md`, from a `file:` address of Windows, without the first slash.
-fn without_address_slash(link: String) -> String {
+pub(crate) fn without_address_slash(link: String) -> String {
     match link.as_bytes() {
         [b'/', drive, b':', b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
             link[1..].to_owned()
