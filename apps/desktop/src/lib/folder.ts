@@ -508,30 +508,29 @@ export function createFolder(deps: FolderDeps) {
     if (!rootPaths().has(rootId)) return;
     await refreshRoot(rootId);
   }
-  /** The person closed `path` ("" is "Collapse all"). A folder that was read only
-   *  because it was open goes back to `unread` and its memory goes, with no look at the
-   *  disk. A folder inside of it that is still marked as open is read with it when it
-   *  opens again. A read on its way can bring the folder back: it is closed on the
-   *  screen, and the next read leaves it out. */
+  /** The same tree, where each folder that was read only because it was open, and that
+   *  `isClosed`, is `unread` again and has no memory of what is inside. */
+  function closeOnDemand(entries: FSEntry[], isClosed: (path: string) => boolean): FSEntry[] {
+    let changed = false;
+    const next = entries.map((entry) => {
+      if (entry.onDemand && isClosed(entry.path)) {
+        changed = true;
+        return { ...entry, children: undefined, onDemand: undefined, unread: true };
+      }
+      const children = entry.children && closeOnDemand(entry.children, isClosed);
+      if (children === entry.children) return entry;
+      changed = true;
+      return { ...entry, children };
+    });
+    return changed ? next : entries;
+  }
+
+  /** The person closed `path` ("" is "Collapse all"): no look at the disk. A folder
+   *  inside of it that is still marked as open is read with it when it opens again. */
   function collapseOnDemand(rootId: string, path: string): void {
     const root = state.rootsList().find((candidate) => candidate.id === rootId);
     if (!root) return;
-    const close = (entries: FSEntry[]): FSEntry[] => {
-      let changed = false;
-      const next = entries.map((entry) => {
-        if (entry.onDemand && (path === "" || entry.path === path)) {
-          changed = true;
-          return { ...entry, children: undefined, onDemand: undefined, unread: true };
-        }
-        if (!entry.children || (path !== "" && !path.startsWith(`${entry.path}/`))) return entry;
-        const children = close(entry.children);
-        if (children === entry.children) return entry;
-        changed = true;
-        return { ...entry, children };
-      });
-      return changed ? next : entries;
-    };
-    const entries = close(root.entries);
+    const entries = closeOnDemand(root.entries, (closed) => path === "" || closed === path);
     if (entries !== root.entries) state.updateRootEntries(rootId, entries);
   }
 
@@ -783,7 +782,7 @@ export function createFolder(deps: FolderDeps) {
     let promise!: Promise<boolean>;
     promise = (async (): Promise<boolean> => {
       try {
-        const entries = await readRoot(rootId, rootPath, includeHiddenEntries, respectGitignore);
+        const read = await readRoot(rootId, rootPath, includeHiddenEntries, respectGitignore);
         // Superseded by a newer read, a rename or move that finished
         // while this read was in flight (or by closing the root):
         // publish nothing, clear nothing.
@@ -791,6 +790,9 @@ export function createFolder(deps: FolderDeps) {
           const newest = inflightReads.get(rootId);
           return newest && newest !== promise ? await newest : false;
         }
+        // The person can have closed a folder while it was read.
+        const open = new Set(openedFoldersOf?.(rootId));
+        const entries = closeOnDemand(read, (path) => !open.has(path));
         const shown = targetPane.selectedFile();
         state.updateRootEntries(rootId, entries);
         await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);

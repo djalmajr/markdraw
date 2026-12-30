@@ -1222,6 +1222,27 @@ describe("createFolder MCP workspace labels", () => {
     expect(seen.at(-1)).toMatchObject([{ path: "sub", children: [{ path: "sub/huge", unread: true }] }]);
   });
 
+  it("a folder that closes while it is read stays closed, and the ones that are open keep what came", async () => {
+    let open = ["huge", "other"];
+    const seen: unknown[][] = [];
+    const state = makeState(createPaneManager());
+    state.updateRootEntries = (_rootId, entries) => { seen.push(entries as unknown[]); };
+    const folder = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]), setRootPaths: () => {}, state, watcher, openedFolders: () => open,
+    });
+    const disk = Promise.withResolvers<unknown[]>();
+    readTreeFor = () => disk.promise;
+    const reading = folder.openUnreadFolder("/notes", "huge");
+    open = ["other"];
+    const inside = (path: string) => [{ name: "a.md", path: `${path}/a.md`, kind: "file" }];
+    disk.resolve(["huge", "other"].map((name) => ({ name, path: name, kind: "directory", onDemand: true, children: inside(name) })));
+    await reading;
+    expect(seen.at(-1)).toEqual([
+      { name: "huge", path: "huge", kind: "directory", unread: true, onDemand: undefined, children: undefined },
+      { name: "other", path: "other", kind: "directory", onDemand: true, children: inside("other") },
+    ]);
+  });
+
   it("the last read wins: an older answer never publishes over a newer one", async () => {
     const deferreds: Array<ReturnType<typeof Promise.withResolvers<unknown[]>>> = [];
     readTreeFor = () => {

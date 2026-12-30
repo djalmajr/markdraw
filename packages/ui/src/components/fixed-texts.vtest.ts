@@ -257,7 +257,7 @@ const STILL_OPEN: Record<string, string[]> = {
     "Check for Updates...",
     "Version",
   ],
-  "apps/desktop/src/lib/navigation.ts": ["File not found", "File not found"],
+  "apps/desktop/src/lib/navigation.ts": ["File not found"],
   "apps/desktop/src/lib/tray.ts": ["Show/Hide", "Open Folder...", "Quit"],
 };
 

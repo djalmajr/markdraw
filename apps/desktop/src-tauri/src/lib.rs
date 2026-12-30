@@ -210,6 +210,10 @@ pub const HIDDEN_TOOL_DIRS: &[&str] = &[
     ".nyc_output",
 ];
 
+/// Whether `a.md` in a `.gitignore` is `A.md` too: what git sets for a new
+/// repository on the disks that these systems come with.
+const GIT_IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 /// One `.gitignore`-style file, matched against paths under `base`. The
 /// `ignore` crate does not load nested files for a single matcher, so the
 /// walk keeps a stack of these — one per folder on the way in — and the
@@ -219,11 +223,19 @@ fn gitignore_from_file(base: &Path, file: &Path) -> Option<ignore::gitignore::Gi
         return None;
     }
     let mut builder = ignore::gitignore::GitignoreBuilder::new(base);
+    let _ = builder.case_insensitive(GIT_IGNORES_CASE);
     // `add` only returns an Option<Error> — we discard parse errors in
     // malformed files rather than failing the whole `read_dir`. Worst
     // case is the file tree shows entries the user expected to be hidden.
     let _ = builder.add(file);
     builder.build().ok()
+}
+
+/// The `.gitignore` of a folder. Git does not follow one that is a link.
+fn own_gitignore(dir: &Path) -> Option<ignore::gitignore::Gitignore> {
+    let file = dir.join(".gitignore");
+    let is_file = std::fs::symlink_metadata(&file).ok()?.is_file();
+    is_file.then(|| gitignore_from_file(dir, &file)).flatten()
 }
 
 /// The common dir of the repository at `dir` (its `.git/info/exclude`
@@ -279,12 +291,12 @@ fn gitignore_layers(dir: &Path, parent: Option<GitignoreStack>) -> GitignoreStac
         if let Some(exclude) = gitignore_from_file(dir, &common.join("info").join("exclude")) {
             own.push(std::rc::Rc::new(exclude));
         }
-        if let Some(own_file) = gitignore_from_file(dir, &dir.join(".gitignore")) {
+        if let Some(own_file) = own_gitignore(dir) {
             own.push(std::rc::Rc::new(own_file));
         }
         return std::rc::Rc::new(GitignoreLayer { own, parent: None });
     }
-    if let Some(own_file) = gitignore_from_file(dir, &dir.join(".gitignore")) {
+    if let Some(own_file) = own_gitignore(dir) {
         own.push(std::rc::Rc::new(own_file));
     }
     if own.is_empty() {
@@ -4672,6 +4684,18 @@ mod tests {
         assert_eq!(names(wt_entry.children.as_ref().unwrap()), vec!["kept.md"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn read_dir_does_not_follow_a_gitignore_that_is_a_link() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("rules"), b"*.log\n").unwrap();
+        std::os::unix::fs::symlink("rules", root.join(".gitignore")).unwrap();
+        touch(&root.join("a.log"));
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        assert_eq!(names(&entries), vec!["a.log", "rules"]);
+    }
+
     /// `git` in `root` and nowhere else. In a hook of git the environment names the
     /// repository of the commit, and `git init` would change that one.
     fn git_in(root: &Path) -> std::process::Command {
@@ -4715,6 +4739,7 @@ mod tests {
             ("docs/inner/.gitignore", false),
             ("build.md", false),
             ("docs/build.md", false),
+            ("docs/PLAN.txt", GIT_IGNORES_CASE),
         ];
         // The cases include the .gitignore files themselves; touch them
         // first so the rules below are not wiped by the empty write.
@@ -4722,7 +4747,7 @@ mod tests {
             touch(&root.join(path));
         }
         fs::write(root.join(".gitignore"), b"*.log\nbuild/\n!keep.log\n").unwrap();
-        fs::write(root.join("docs/.gitignore"), b"draft.md\n").unwrap();
+        fs::write(root.join("docs/.gitignore"), b"draft.md\nplan.txt\n").unwrap();
         fs::write(root.join("docs/inner/.gitignore"), b"!draft.md\n").unwrap();
         // Directories in the fixture: build/ and docs/inner are ignored by
         // pattern or not; git check-ignore answers for the file paths above.

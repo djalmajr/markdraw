@@ -59,8 +59,9 @@ describe("open-file-from-tree: an unread folder is read when opened", () => {
       expect(await says()).toBe("button true");
       await expandRow(tauri, ".git");
       await expect(nav.getByText("HEAD", { exact: true })).toBeVisible();
-      // A second level opens too: refs is unread until its own chevron.
+      // The levels inside open too, each one by its own chevron.
       await expandRow(tauri, ".git/refs");
+      await expandRow(tauri, ".git/refs/heads");
       await expect(nav.getByText("main", { exact: true })).toBeVisible();
       await expect(nav.getByText("ignored", { exact: true })).toBeVisible();
       await expandRow(tauri, "ignored");
