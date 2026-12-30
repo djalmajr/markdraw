@@ -136,6 +136,10 @@ class KnownSecrets {
       if (isDistinctive(value)) this.#index(value);
       return;
     }
+    // `**value**` is known with no marks too, as it would be if it had none. First: with
+    // `***` the whole one is a stand-in.
+    const { start, end } = bareOf(secret);
+    if (start > 0 && isDistinctive(secret.slice(start, end))) this.#index(secret.slice(start, end));
     // A password that can be a word of another text is found by its name only.
     const block = secret.startsWith("-----BEGIN ");
     if (!block && !isDistinctive(secret)) return;
@@ -491,16 +495,31 @@ export function hideInPiece(
   return withPlaces(piece, found);
 }
 
+/** The value of a secret with a name, at any length: `VALUE_OF` keeps 12 for
+ *  the ones that count alone, but a change of the value itself is by its
+ *  length, and `api_key=hunter2x9` is as much a value as a longer one. */
+const VALUE_PART = /^(?:Bearer\s+|(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?)([^\s"']+)["']?$/i;
+
+/** The value of `part` with no marks of Markdown around it: the same ones before and
+ *  after, of one kind. Any other sign stays part of the value. */
+function bareOf(part: string): Span {
+  const open = /^([*_~=]+)/.exec(part)?.[1];
+  const close = /([*_~=]+)$/.exec(part)?.[1];
+  if (open && open === close && /^(.)\1*$/.test(open) && part.length > open.length + close.length) {
+    return { start: open.length, end: part.length - close.length };
+  }
+  return { start: 0, end: part.length };
+}
+
 /** What of a secret can be in a text with no marks of Markdown: all of it, its value
  *  with no name, and that one with no bold or code around it. */
 export function valuesOf(secret: string): Span[] {
   const all = { start: 0, end: secret.length };
-  const value = VALUE_OF.exec(secret)?.[1];
+  const value = VALUE_PART.exec(secret)?.[1];
   const start = value === undefined ? 0 : secret.lastIndexOf(value);
   const end = value === undefined ? secret.length : start + value.length;
-  const bare = /^[*_~]*([^]*?)[*_~]*$/.exec(secret.slice(start, end))![1]!;
-  const inside = start + secret.slice(start, end).indexOf(bare);
-  return [all, { start, end }, { start: inside, end: inside + bare.length }].filter(
+  const bare = bareOf(secret.slice(start, end));
+  return [all, { start, end }, { start: start + bare.start, end: start + bare.end }].filter(
     (span, i, spans) => span.end > span.start && spans.findIndex((other) => other.start === span.start && other.end === span.end) === i,
   );
 }

@@ -409,6 +409,8 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     },
   };
 
+  const ONE_MARKER = /\[secret-(?:[a-z0-9]{6,8}-)?\d+\]/g;
+
   /** Where the text that the model sent is in a document. A word can also be a part of
    *  a password: that place shows as a marker, so the model did not mean it, and the
    *  person did not select it. */
@@ -443,6 +445,28 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     return first < 0 || (!mixed && starts[0] === first);
   }
 
+  /** The text that an edit writes. A marker can have the name of the secret in it too
+   *  (`api_key=…`), and the model that changes it sends the new value alone: the name,
+   *  and the quotes, stay. With a name in what was sent, it is written as sent. */
+  function writtenReplace(sentFind: string, sentReplace: string): string {
+    const find = normalizeLineEnds(sentFind);
+    const replace = normalizeLineEnds(sentReplace);
+    for (const { 0: marker, index } of find.matchAll(ONE_MARKER)) {
+      const before = find.slice(0, index);
+      const after = find.slice(index + marker.length);
+      const secret = restore(marker);
+      // Only the marks of bold are before the value of a secret with no name.
+      const value = /^[A-Za-z]/.test(secret) ? valuesOf(secret).find(({ start }) => start > 0) : undefined;
+      if (!value || !replace.startsWith(before) || !replace.endsWith(after)) continue;
+      let sent = replace.slice(before.length, Math.max(before.length, replace.length - after.length));
+      if (!sent || sent.search(ONE_MARKER) >= 0 || /^(?:["']?[A-Za-z][\w-]*["']?\s*[:=]|Bearer\s)/i.test(sent)) continue;
+      const quote = secret[value.end];
+      if (quote && sent.length > 1 && sent.startsWith(quote) && sent.endsWith(quote)) sent = sent.slice(1, -1);
+      return restore(before) + secret.slice(0, value.start) + sent + secret.slice(value.end) + restore(after);
+    }
+    return restore(sentReplace);
+  }
+
   const IN_A_SECRET =
     "`find` is also part of a hidden value (`[secret-…]`) in the document. Copy more of the text around it, exactly as you read it.";
 
@@ -463,7 +487,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     execute: async (args) => {
       const a = args as { find?: unknown; replace?: unknown };
       const find = restore(String(a?.find ?? ""));
-      const replace = restore(String(a?.replace ?? ""));
+      const replace = writtenReplace(String(a?.find ?? ""), String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
       const before = restore(deps.getActiveDoc());
       if (!isFirstPlaceSeen(deps.getActiveDoc(), String(a?.find ?? ""))) return { status: "error", message: IN_A_SECRET };
@@ -1001,9 +1025,12 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           // Verify and splice against the scrubbed text with the hunks AS
           // SENT, then restore once on write: restore(scrub(x)) === x keeps
           // untouched regions byte-identical and maps placeholder lines back.
-          const applied = applyLineEdits(raw, parsed.hunks, path);
+          const hunks = parsed.hunks.map((hunk) => ({ ...hunk, replace: writtenReplace(hunk.expectedText, hunk.replace) }));
+          const applied = applyLineEdits(raw, hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
           const next = restore(applied.next);
+          // The refusal collects its markers from what was sent, and sees
+          // what will be written in `next`.
           const lost = refusal(parsed.hunks.map((hunk) => hunk.replace), next, restore(raw), read.rel);
           if (lost) return { status: "error", message: lost };
           await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, restore(raw)));
@@ -1024,7 +1051,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (typeof a.replace !== "string") {
           return { status: "error", message: "`replace` is required in find/replace mode (use \"\" to delete the match explicitly)." };
         }
-        const replace = restore(a.replace);
+        const replace = writtenReplace(a.find, a.replace);
         const occurrences = starts.length;
         if (mixed || (occurrences === 0 && first >= 0)) return { status: "error", message: IN_A_SECRET };
         if (occurrences === 0) {

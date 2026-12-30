@@ -44,6 +44,12 @@ static MARKED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         })
         .collect()
 });
+/// What is before the `(` of a call or of a test.
+static BEFORE_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    expression(
+        r"(?:[A-Za-z0-9_$\])]|(?-u:\b)(?:if|elif|while|for|switch|catch|return|await)[ \t]{1,8})$",
+    )
+});
 static MARKED_ALONE: LazyLock<Regex> =
     LazyLock::new(|| expression(&format!("^(?:{})$", MARKS.join("|"))));
 
@@ -287,6 +293,8 @@ struct Before<'a> {
     query: bool,
     /// In the text of a connection, where `;` starts the next name.
     connection: bool,
+    /// `(DB_PASSWORD=…)` in brackets, not a call (`read(…`) nor a test (`if (…`).
+    paren: bool,
 }
 
 /// Where the names of a connection are in the line of a value. Each line is read
@@ -358,7 +366,7 @@ impl<'a> ConnectionLine<'a> {
 pub(super) fn named_in(text: &str) -> Vec<Named> {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         expression(&format!(
-            r#"((?i-u:{NAMES}|{CLOUD_NAMES}))(\\*["']|`|\*{{1,2}}|_{{1,2}})?(\s*)(=>|:=|[:=|])((?:\*{{1,2}}|_{{1,2}})\s)?(\s*)"#
+            r#"((?i-u:{NAMES}|{CLOUD_NAMES}))(\\*["']|`|\*{{1,3}}|_{{1,3}}|~~|==)?(\s*)(=>|[:=|])((?:\*{{1,3}}|_{{1,3}}|~~|==)\s)?(\s*)"#
         ))
     });
     // The first names, which also have the narrow form.
@@ -405,6 +413,8 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
             })
         };
         let same_line = !line_break(3) && !line_break(5) && !line_break(6);
+        // `==Password:==` has the mark after the sign, and the bold group
+        // takes it. `Password: ==hunter2x9==` is judged in `read_value`.
         if (markdown || bold) && !matches!(sign, ":" | "|") {
             continue;
         }
@@ -440,6 +450,8 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
             long_sign: sign.len() > 1,
             query,
             connection,
+            paren: text[..name_start].ends_with('(')
+                && !BEFORE_CODE.is_match(last_chars(&text[..name_start - 1], 16)),
         };
         if let Some(named) = read_value(text, from, &before) {
             from = from.max(named.hidden.end);
@@ -451,17 +463,17 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
 
 /// The value in the cell after the one of the name: `| Password | … |`.
 fn read_cell(text: &str, from: usize, at: usize, name: &str) -> Option<Range<usize>> {
-    static CELL: LazyLock<Regex> =
-        LazyLock::new(|| expression(r#"^`?([^\s|"'`\\]{1,256})`?[ \t]{1,64}\|"#));
     static VARIABLE: LazyLock<Regex> =
         LazyLock::new(|| expression(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:=|$)"));
     let bytes = text.as_bytes();
     let mut open = from;
-    while from - open < 2 && open > 0 && bytes[open - 1] == b'*' {
+    if open > 0 && bytes[open - 1] == b'`' {
         open -= 1;
-    }
-    if open == from && open > 0 && bytes[open - 1] == b'`' {
-        open -= 1;
+    } else if open > 0 && matches!(bytes[open - 1], b'*' | b'_' | b'~' | b'=') {
+        let mark = bytes[open - 1];
+        while from - open < 3 && open > 0 && bytes[open - 1] == mark {
+            open -= 1;
+        }
     }
     let spaces = bytes[..open]
         .iter()
@@ -484,18 +496,114 @@ fn read_cell(text: &str, from: usize, at: usize, name: &str) -> Option<Range<usi
     {
         return None;
     }
-    let found = CELL.captures(&text[at..])?.get(1)?;
-    let value = found.as_str();
-    let hidden = if is_only_markers(value) {
-        false
-    } else if has_marker(value) {
-        is_around_marker(value)
+    // A run up to a space, with an escaped sign (`\*`) inside it. A bar is an
+    // escape only before a sign of ASCII punctuation, as in CommonMark: a
+    // path (`C:\temp\file2`) ends the run at its first bar. The bar after the
+    // cell ends it, as before.
+    let mut end = at;
+    while end < text.len() {
+        let c = text[end..].chars().next()?;
+        if js_space(c) {
+            break;
+        }
+        if c == '\\'
+            && text[end + 1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_alphanumeric())
+        {
+            break;
+        }
+        end += c.len_utf8();
+        if c == '\\' && end < text.len() {
+            end += text[end..].chars().next()?.len_utf8();
+        }
+    }
+    let rest = &text[end..];
+    let spaces_after = rest.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+    if !(1..=64).contains(&spaces_after) || rest.chars().nth(spaces_after) != Some('|') {
+        return None;
+    }
+    let raw = &text[at..end];
+    if raw.contains(['|', '"', '\'']) {
+        return None;
+    }
+    let (span, raw) = if raw.len() >= 2 && raw.starts_with('`') && raw.ends_with('`') {
+        (at + 1..end - 1, &raw[1..raw.len() - 1])
     } else {
-        !value.contains(['(', ')', '[', ']', '{', '}', '<', '>'])
-            && !VARIABLE.is_match(value)
-            && is_password(value, name, false)
+        (at..end, raw)
     };
-    hidden.then(|| at + found.start()..at + found.end())
+    if is_only_markers(raw) {
+        return None;
+    }
+    if has_marker(raw) {
+        return is_around_marker(raw).then_some(span);
+    }
+    let value = cell_inner(raw);
+    // The name of a variable (`S3_TOKEN`), also with its value, is what a manual has here.
+    (!value.contains(['(', ')', '[', ']', '{', '}', '<', '>', '"', '\''])
+        && !VARIABLE.is_match(&value)
+        && is_password(&value, name, false))
+    .then_some(span)
+}
+
+/// The part of `value` with no marks of Markdown around it: the same ones before and
+/// after, of one kind. None with any other sign.
+fn bare_of(value: &str) -> Option<&str> {
+    let is_mark = |c| matches!(c, '*' | '_' | '~' | '=');
+    let open = &value[..value.len() - value.trim_start_matches(is_mark).len()];
+    let bare = value.strip_prefix(open)?.strip_suffix(open)?;
+    let one = open.chars().next()?;
+    (open.chars().all(|c| c == one) && !bare.is_empty() && !bare.ends_with(is_mark)).then_some(bare)
+}
+
+/// The value of a cell with no code around it: backticks and a pair of the same
+/// marks (`**`, `~~`, `==`, `***`) taken off, and a sign that was escaped
+/// (`\*`) read as itself. A mark on one end only stays, and `is_password`
+/// decides.
+fn cell_inner(raw: &str) -> String {
+    let mut value = raw;
+    if value.len() >= 2 && value.starts_with('`') && value.ends_with('`') {
+        value = &value[1..value.len() - 1];
+    }
+    let mut unescaped = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                // Only before ASCII punctuation: `\t` in a path is a bar.
+                Some(next) if !next.is_ascii_alphanumeric() => unescaped.push(next),
+                Some(next) => {
+                    unescaped.push('\\');
+                    unescaped.push(next);
+                }
+                None => unescaped.push('\\'),
+            }
+        } else {
+            unescaped.push(c);
+        }
+    }
+    let open: String = unescaped
+        .chars()
+        .take_while(|c| matches!(c, '*' | '_' | '~' | '='))
+        .collect();
+    let close: String = unescaped
+        .chars()
+        .rev()
+        .take_while(|c| matches!(c, '*' | '_' | '~' | '='))
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if !open.is_empty()
+        && open == close
+        && open.chars().all(|c| c == open.chars().next().unwrap())
+        && unescaped.len() > open.len() + close.len()
+    {
+        unescaped[open.len()..unescaped.len() - close.len()].to_owned()
+    } else {
+        unescaped
+    }
 }
 
 /// The value at `at`, when its name and sign are at the end of an earlier line.
@@ -508,6 +616,7 @@ pub(super) fn value_after_line(text: &str, at: usize) -> Option<Named> {
         long_sign: false,
         query: false,
         connection: false,
+        paren: false,
     };
     read_value(text, at, &before)
 }
@@ -538,24 +647,52 @@ fn whole_name(text: &str, at: usize) -> usize {
     from
 }
 
+/// The end of a text, with `count` characters at most.
+fn last_chars(text: &str, count: usize) -> &str {
+    let start = text.char_indices().rev().take(count).last();
+    &text[start.map_or(text.len(), |(index, _)| index)..]
+}
+
 /// Whether bold or italic with `_` starts before the name at `at`, in the same words.
+/// The words can have a letter with an accent, a slash or a comma in them. A run
+/// of `_` opens only with no letter, digit or `_` before it and no space after
+/// it; it closes only when one is open, so a closing mark never counts as an
+/// opening one (`foo_ password_:`). The limit of 64 counts characters.
 fn opens_with(text: &str, at: usize, underscores: &str) -> bool {
-    static OPENING: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-        all(&[
-            r"(?:^|[^A-Za-z0-9_])_(?:[A-Za-z0-9]|$)",
-            r"(?:^|[^A-Za-z0-9_])__(?:[A-Za-z0-9]|$)",
-        ])
-    });
-    let bytes = text.as_bytes();
     let mut from = at;
-    while from > 0
-        && at - from < 64
-        && (bytes[from - 1].is_ascii_alphanumeric()
-            || matches!(bytes[from - 1], b' ' | b'.' | b'_' | b'-'))
-    {
-        from -= 1;
+    for (index, c) in text[..at].char_indices().rev().take(64) {
+        if !(c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '/' | ',')) {
+            break;
+        }
+        from = index;
     }
-    OPENING[underscores.len() - 1].is_match(&text[from..at])
+    let slice = &text[from..at];
+    let word = |char: Option<char>| char.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut open = false;
+    let mut i = 0;
+    while i < slice.len() {
+        if slice.as_bytes()[i] != b'_' {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < slice.len() && slice.as_bytes()[end] == b'_' {
+            end += 1;
+        }
+        let before = slice[..i].chars().next_back();
+        let after = slice[end..].chars().next();
+        // Inside a word it is no mark: the name can be the end of one (`_DB_PASSWORD_:`).
+        let is_in_word = word(before) && (after.is_none() || word(after));
+        if end - i == underscores.len() && !is_in_word {
+            if !open && !word(before) && after != Some(' ') {
+                open = true;
+            } else if open {
+                open = false;
+            }
+        }
+        i = end;
+    }
+    open
 }
 
 struct Quoted {
@@ -683,7 +820,11 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
             None
         };
     }
-    if before.long_sign || rest.starts_with(['=', '>', ':']) {
+    // `Password: ==hunter2x9==` is a value between marks, not a comparison:
+    // only a pair of `=` followed by a value counts, the rest is a sign left over.
+    let marked = rest.as_bytes().starts_with(b"==")
+        && !rest.as_bytes().get(2).is_some_and(|c| js_space(*c as char));
+    if before.long_sign || rest.starts_with(['>', ':']) || (rest.starts_with('=') && !marked) {
         return None;
     }
 
@@ -746,6 +887,17 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
     }
     let narrow = today_length(rest);
     let mut value = if long { "" } else { run };
+    // A `>` ends a value only when a `<` before the name, in the same line,
+    // is still open, and only one `>`. A password that ends in `>` keeps it.
+    if value.ends_with('>') {
+        let line = &text[text[..before.start].rfind('\n').map_or(0, |at| at + 1)..before.start];
+        if line
+            .rfind('<')
+            .is_some_and(|open| line.rfind('>').is_none_or(|gt| open > gt))
+        {
+            value = &value[..value.len() - 1];
+        }
+    }
     while value.ends_with([',', ';', '.', ':'])
         || (value.ends_with([')', ']', '}']) && !value.contains(['(', '[', '{']))
     {
@@ -775,9 +927,18 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
                 None
             };
         }
+        // `(DB_PASSWORD=…)` is an assignment in brackets, not a call.
         let code = CODE_AFTER.is_match(value)
-            || (matches!(next, Some(';' | ')')) && IDENTIFIER.is_match(value));
-        if !code && is_password(value, before.name, false) {
+            || matches!(next, Some(';' | ')'))
+                && IDENTIFIER.is_match(value)
+                && !(before.paren && next == Some(')'));
+        // Between `==` and `==`, the marks are not part of the value.
+        let judged = if value.starts_with("==") && value.ends_with("==") && value.len() > 4 {
+            &value[2..value.len() - 2]
+        } else {
+            value
+        };
+        if !code && is_password(judged, before.name, false) {
             return alone(found);
         }
     }
@@ -792,7 +953,7 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
 pub(super) fn cut_secret(text: &str) -> Option<Range<usize>> {
     static TAILS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         let named = format!(
-            r#"(?i-u:{NAMES}|{CLOUD_NAMES})(?:\\*["']|`|\*{{1,2}}|_{{1,2}})?\s*(?:=>|:=|[:=|])(?:(?:\*{{1,2}}|_{{1,2}})\s)?\s*(?:\\*["'`])?([^\s\x{{85}}"'`]+)$"#
+            r#"(?i-u:{NAMES}|{CLOUD_NAMES})(?:\\*["']|`|\*{{1,3}}|_{{1,3}}|~~|==)?\s*(?:=>|:=|[:=|])(?:(?:\*{{1,3}}|_{{1,3}}|~~|==)\s)?\s*(?:\\*["'`])?([^\s\x{{85}}"'`]+)$"#
         );
         all(&[
             r"(?:(?-u:\b)|_|\\[nrtbfv]|\\u[0-9a-fA-F]{4})((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$",
@@ -819,6 +980,14 @@ const VALUES_LIMIT: usize = 100_000;
 
 impl Values {
     pub(super) fn add(&mut self, value: &str) {
+        // `**value**` is known with no marks too, as it would be if it had none.
+        if let Some(bare) = bare_of(value) {
+            self.keep(bare);
+        }
+        self.keep(value);
+    }
+
+    fn keep(&mut self, value: &str) {
         if self.all.len() >= VALUES_LIMIT || self.all.contains(value) || !is_distinctive(value) {
             return;
         }
