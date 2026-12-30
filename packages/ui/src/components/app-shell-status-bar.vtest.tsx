@@ -164,7 +164,8 @@ describe("word count of the document (MRK-81, MRK-82)", () => {
     { path: "guide.adoc", text: GUIDE, count: "8 words" },
     { path: "page.html", text: "<title>No</title><style>a { b: c }</style><script>let no = 1;</script><p>Three <b>words</b> here.</p>", count: "3 words" },
     { path: "probe.html", text: "# Probe heading\nHello from the probe file.", count: "7 words" },
-    { path: "data.txt", text: "= One\n:two: three", count: "4 words" },
+    // "= One\n:two: three" → One, two, three: "=" and ":" are marks, not words.
+    { path: "data.txt", text: "= One\n:two: three", count: "3 words" },
   ])("$path has $count when opened, while an edit waits, after it and after its undo", async ({ path, text, count }) => {
     vi.useFakeTimers();
     const app = mountDocument();

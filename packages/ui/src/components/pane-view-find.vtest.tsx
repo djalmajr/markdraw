@@ -587,3 +587,55 @@ describe("Escape closes the bar of the preview from anywhere in the pane (MRK-77
     expect(isOpen(view)).toBe(true);
   });
 });
+
+describe("each match once, and the same count in both bars (MRK-337)", () => {
+  it("aaa with aa marks one aa and does not duplicate a letter (the reproduction)", async () => {
+    const doc: Doc = { name: "aaa.md", text: "aaa", html: "<p>aaa</p>" };
+    const view = mount([{ doc, mode: "split" }]);
+    await search(view, "preview", "aa");
+    expect(marks("preview")).toEqual(["aa"]);
+    expect(counter("preview")).toBe("1/1");
+    expect(paneAt().querySelector(".doc-body p")!.textContent).toBe("aaa");
+    await search(view, "editor", "aa");
+    expect(marks("editor")).toEqual(["aa"]);
+    expect(counter("editor")).toBe("1/1");
+  });
+
+  it("aaaa with aa has two matches, not three", async () => {
+    const doc: Doc = { name: "aaaa.md", text: "aaaa", html: "<p>aaaa</p>" };
+    const view = mount([{ doc, mode: "split" }]);
+    await search(view, "preview", "aa");
+    expect(marks("preview")).toEqual(["aa", "aa"]);
+    expect(counter("preview")).toBe("1/2");
+    await search(view, "editor", "aa");
+    expect(marks("editor")).toEqual(["aa", "aa"]);
+    expect(counter("editor")).toBe("1/2");
+  });
+
+  it("does not change the text of the preview across bold, a link, a line and a diagram", async () => {
+    const html = "<p><strong>aa</strong>a <a href=\"x\">aa</a>a</p><p>aaa</p><pre class=\"mermaid\">aaa</pre>";
+    const doc: Doc = { name: "mixed.md", text: "aaa aaa\naaa\naaa", html };
+    const view = mount([{ doc, mode: "split" }]);
+    const before = paneAt().querySelector(".doc-body")!.textContent;
+    await search(view, "preview", "aa");
+    expect(paneAt().querySelector(".doc-body")!.textContent).toBe(before);
+    expect(marks("preview")).toEqual(["aa", "aa", "aa", "aa"]);
+    expect(counter("preview")).toBe("1/4");
+  });
+
+  it.each([
+    ["capital letters", "Needle needle NEEDLE", "needle", 3],
+    ["accents", "café CAFÉ cafe", "cafe", 3],
+    ["a letter whose small form has another length", "İstanbul istanbul i\u0307stanbul", "istanbul", 3],
+  ])("the two bars agree on %s", async (name, text, query, count) => {
+    const doc: Doc = { name: "parity.md", text, html: `<p>${text}</p>` };
+    const view = mount([{ doc, mode: "split" }]);
+    await search(view, "editor", query);
+    const editorCount = counter("editor");
+    await search(view, "preview", query);
+    const previewCount = counter("preview");
+    expect(editorCount, name).toBe(`1/${count}`);
+    expect(previewCount, name).toBe(editorCount);
+    expect(marks("preview"), name).toEqual(marks("editor"));
+  });
+});
