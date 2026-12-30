@@ -184,7 +184,7 @@ describe("a document with its extension in capital letters", () => {
   }, TIMEOUT);
 
   it("opens from the command line", async () => {
-    startup = ["--flag", `${ONE}/GUIDE.ADOC`];
+    startup = [`${ONE}/GUIDE.ADOC`];
     await mount({ "GUIDE.ADOC": ADOC });
     await wait(400);
     expect(activeTab()).toBe("GUIDE.ADOC");
@@ -274,5 +274,56 @@ describe("the word count while a file is read, and when it cannot be", () => {
     read();
     await wait(400);
     expect(words()).toBe("3 words");
+  }, TIMEOUT);
+});
+
+describe("what the command line names", () => {
+  const TWO = "/two";
+  // A notice of a test before can still be on the screen.
+  const notices = () => Array.from(document.querySelectorAll('[data-slot="toast"]'), (el) => el.textContent)
+    .filter((text) => text?.startsWith("Markdraw "));
+
+  it("opens one file at a time, in order, and a file that is sent then waits behind them", async () => {
+    const handlers: ((message: unknown) => void)[] = [];
+    Object.assign((globalThis as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__, {
+      transformCallback: (callback: (message: unknown) => void) => handlers.push(callback) - 1,
+    });
+    startup = ["a.md", "b.md"].map((name) => `${ONE}/${name}`);
+    let read!: () => void;
+    hold = (command, args) => (command === "read_file" && args.path === startup[0]
+      ? new Promise((resolve) => { read = () => resolve(undefined); })
+      : undefined);
+    await mount({ "a.md": "a", "b.md": "b", "c.md": "c" });
+    const listener = invoke.mock.calls.find(([command, args]) => command === "plugin:event|listen" && args.event === "open-file")![1];
+    handlers[listener.handler as number]!({ event: "open-file", id: 1, payload: `${ONE}/c.md` });
+    await wait(1_500);
+    // Rust hears of a file one second after it is open.
+    const opened = () => invoke.mock.calls.filter(([command]) => command === "file_opened").map(([, { path }]) => path);
+    expect(opened()).toEqual([]);
+    read();
+    await wait(1_500);
+    expect(opened()).toEqual(["a.md", "b.md", "c.md"].map((name) => `${ONE}/${name}`));
+    expect(activeTab()).toBe("c.md");
+    expect(notices()).toEqual([]);
+  }, TIMEOUT);
+
+  it.each([TWO, `${TWO}/`])("opens the folder %s as a workspace", async (path) => {
+    startup = [path];
+    disk.set(`${TWO}/inside.md`, "inside");
+    await mount({ "a.md": "a" });
+    await wait(1_000);
+    expect(listed()).toEqual(expect.arrayContaining(["a.md", "inside.md"]));
+    expect(document.querySelectorAll(".tab-bar-item")).toHaveLength(0);
+    expect(notices()).toEqual([]);
+  }, TIMEOUT);
+
+  it("says in one notice why each file does not open", async () => {
+    startup = [`${ONE}/photo.png`, `${ONE}/gone.md`];
+    await mount({ "a.md": "a", "photo.png": "" });
+    await wait(1_000);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toContain("Markdraw could not open 2 files");
+    expect(notices()[0]).toContain("Markdraw does not open this type of file: photo.png");
+    expect(notices()[0]).toContain("Markdraw cannot open “gone.md”: the file is not there.");
   }, TIMEOUT);
 });

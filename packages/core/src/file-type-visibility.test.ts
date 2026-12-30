@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isTreeVisibleFileType } from "./file-type-visibility.ts";
+import { isListedInTree, isTreeVisibleFileType } from "./file-type-visibility.ts";
 import { fileKind, isSupportedFile } from "./utils.ts";
 
 // MRK-96 moved the file tree's inline `typeAllowed` rule into this module
@@ -37,6 +37,17 @@ describe("isTreeVisibleFileType", () => {
     // files than the tree shows — the exact duplication MRK-96 forbids.
     for (const name of NAMES) {
       expect(isTreeVisibleFileType(name)).toBe(legacyTreeTypeAllowed(name));
+    }
+  });
+
+  it("isListedInTree lists every file when Show All Files is on, and only the tree kinds when it is off", () => {
+    for (const name of ["photo.png", "diagram.pdf", "notes.txt", "data.json", "script.js"]) {
+      expect(isListedInTree(name, true)).toBe(true);
+      expect(isListedInTree(name, false)).toBe(false);
+    }
+    for (const name of ["notes.md", "scene.excalidraw", "page.html", "PAGE.HTML", "NOTE.MD"]) {
+      expect(isListedInTree(name, false)).toBe(true);
+      expect(isListedInTree(name, true)).toBe(true);
     }
   });
 

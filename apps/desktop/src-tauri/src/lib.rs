@@ -2601,10 +2601,11 @@ pub fn run() {
     // shared/preserved — no fallback to the Mock provider.
     #[cfg(not(debug_assertions))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // When a second instance opens with file args, emit an event
             // so the frontend can navigate to the file.
-            if let Some(path) = argv.get(1) {
+            let arguments = argv.into_iter().skip(1);
+            for path in files_to_open::named_files(arguments, std::path::Path::new(&cwd)) {
                 // Kept too: no page hears the event while it is dead.
                 app.state::<FilesToOpen>().send(path.clone());
                 let _ = app.emit("open-file", path.clone());
@@ -2782,7 +2783,10 @@ pub fn run() {
         .manage(std::sync::Arc::new(mcp_server::Registry::default()))
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
-        .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
+        .manage(FilesToOpen::new(files_to_open::named_files(
+            std::env::args().skip(1),
+            &std::env::current_dir().unwrap_or_default(),
+        )))
         .manage(page_rule::PageEnds::default())
         .manage(UnsavedText::default())
         .manage(SystemQuit::default())
@@ -2926,12 +2930,11 @@ pub fn run() {
         // We forward the path to the frontend via an event.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { ref urls } = _event {
-            for url in urls {
-                if let Ok(path) = url.to_file_path() {
-                    if let Some(path_str) = path.to_str() {
-                        let _ = _app.emit("open-file", path_str.to_string());
-                    }
-                }
+            // Kept too: no page hears the event while it is dead, and the
+            // next page replays what is kept until it is open.
+            let paths = files_to_open::keep_opened(&_app.state::<FilesToOpen>(), urls);
+            for path in &paths {
+                let _ = _app.emit("open-file", path.clone());
             }
         }
         // macOS Dock click after a close that hid the window while no
