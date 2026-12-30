@@ -28,12 +28,20 @@ export function createAnchorNavigation(deps: AnchorNavigationDeps) {
   return async function handleUnresolvedFragment(source: FragmentSource): Promise<void> {
     if (!ASCIIDOC_FILE.test(source.path)) return;
 
+    // A title the index already knows at the click opens at once, also
+    // while a new reading is in flight: waiting for it would hold the
+    // click for the whole folder. A title it does not know waits for
+    // the reading, as the new one can have it.
     let state = deps.getState();
-    while (state.pending) {
-      await state.pending;
-      const next = deps.getState();
-      if (next.pending === state.pending && next.index === state.index) break;
-      state = next;
+    let target = state.index ? resolveAnchor(state.index, source.id, source) : undefined;
+    if (!target) {
+      while (state.pending) {
+        await state.pending;
+        const next = deps.getState();
+        if (next.pending === state.pending && next.index === state.index) break;
+        state = next;
+      }
+      target = state.index ? resolveAnchor(state.index, source.id, source) : undefined;
     }
 
     const pane = deps.getActivePane();
@@ -42,9 +50,6 @@ export function createAnchorNavigation(deps: AnchorNavigationDeps) {
     if (tab?.id !== source.tabId || tab.rootId !== source.rootId
       || tab.filePath !== source.path || pane.selectedFile()?.path !== source.path) return;
 
-    const target = state.index
-      ? resolveAnchor(state.index, source.id, source)
-      : undefined;
     if (!target) {
       showToast({
         title: m.anchor_target_not_found(),

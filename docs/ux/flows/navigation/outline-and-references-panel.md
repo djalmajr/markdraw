@@ -16,6 +16,9 @@ coverage:
   - `tests/e2e/tauri/references-follow-the-save.e2e.ts`
   - `packages/ui/src/components/desktop-folders-apart.vtest.tsx`
   - `tests/e2e/tauri/folders-apart.e2e.ts`
+  - `packages/core/src/include-scan.test.ts`
+  - `packages/core/src/include-parity.test.ts`
+  - `tests/e2e/tauri/references-includes-and-duplicates.e2e.ts`
 files:
   - packages/ui/src/components/toc-panel.tsx
   - packages/ui/src/components/backlinks-list.tsx
@@ -38,6 +41,10 @@ Navegar pela estrutura do documento e ver quem aponta para ele.
 6. **Rodar "Refresh Workspace" na paleta de comandos** → a aba "References" passa a seguir também os arquivos mudados sem que o sistema avisasse (uma pasta de rede, por exemplo); enquanto o app lê, a lista anterior continua na tela.
 7. Variação: com **duas pastas abertas que têm o mesmo caminho** (`notes.md`), abrir o de uma delas → a aba "References" mostra só os arquivos que apontam para esse arquivo; **clicar em um deles** → abre o da pasta certa. Um link que não acha o arquivo na própria pasta, mas acha em outra pasta aberta, conta como referência do arquivo dessa outra pasta, como o clique no link; um link com `../` conta na pasta aberta em que ele chega. Um `include::` conta só na própria pasta, a única de onde a prévia o lê.
 8. Variação: documento sem títulos mostra "No headings found in this document.".
+9. **Incluir um arquivo de outro documento** (AsciiDoc `include::`, inclusive com atributo definido no próprio documento, numa célula de tabela, numa condição de uma linha e dentro de blocos de listagem, fonte, literal, passthrough e cercados; Markdown, só `<!-- include: … -->`) → a aba "References" do arquivo incluído mostra o documento que o inclui, como mostra um link. Um `include::` num `.md`, num bloco de comentário (`////`), escapado com `\` ou seguido de texto depois dos colchetes não conta. Atributos não sensíveis a maiúsculas/minúsculas, `:!nome:`, os atributos de lugar (`docname`, `docdir`, `docfile`, `docfilesuffix`) e condições que o documento sozinho não decide contam como verdadeiros.
+10. Variação: quando **dois arquivos da lista têm o mesmo nome**, cada um mostra o caminho dentro da pasta aberta (e o nome da pasta aberta, se os caminhos também forem iguais); o leitor de tela anuncia o mesmo. Sem nome repetido, a lista mostra só o nome do arquivo.
+11. **Clicar num link para um título durante um "Refresh Workspace"** → se o índice já conhece o título, ele abre de imediato; título desconhecido é buscado depois da leitura, e quem trocou de documento antes não é levado de volta.
+12. **"Reload document"** com o arquivo mudado no disco, sem aviso do sistema → o documento recarrega e a aba "References", os símbolos e os títulos passam a seguir o novo texto. Com alterações não salvas, o app pergunta antes: cancelar mantém o texto, confirmar recarrega do disco.
 
 ## Resultado esperado
 O outline dirige a rolagem e a lista de referências mostra quem linka para o documento, conforme o último texto salvo.

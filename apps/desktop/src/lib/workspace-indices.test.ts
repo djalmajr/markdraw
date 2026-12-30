@@ -200,6 +200,19 @@ describe("a text that was saved", () => {
     expect(t.references("shared.adoc", "/one")).toEqual(["a.adoc", "b.adoc"]);
   });
 
+  it("follows the includes the preview follows, and no include:: in Markdown", async () => {
+    disk = new Map([
+      ["/w/main.adoc", ":p: .\ninclude::{p}/notes.adoc[]"],
+      ["/w/cell.adoc", "|===\nx|include::notes.adoc[]\n|==="],
+      ["/w/plain.md", "include::notes.adoc[]\n<!-- include: notes.md -->"],
+      ["/w/notes.adoc", ""], ["/w/notes.md", ""],
+    ]);
+    const app = setup();
+    await app.open(root("/w", "main.adoc", "cell.adoc", "plain.md", "notes.adoc", "notes.md"));
+    expect(app.references("notes.adoc")).toEqual(["main.adoc", "cell.adoc"]);
+    expect(app.references("notes.md")).toEqual(["plain.md"]);
+  });
+
   it("of one folder is of that folder only, also with the same paths in three", async () => {
     const folders = ["/one", "/two", "/three"];
     disk = new Map(folders.flatMap((folder) => [[`${folder}/a.md`, "[n](notes.md)"], [`${folder}/notes.md`, ""]]));
