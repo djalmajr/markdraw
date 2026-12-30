@@ -72,7 +72,6 @@ import {
   loadAIConfig,
   loadUserAIConfig,
   mutateUserAIConfig,
-  AIUserConfigInvalidError,
   applyMcpServerChange,
   type McpServerChange,
   type McpServerInput,
@@ -100,18 +99,17 @@ import {
   type McpServerStatus,
 } from "./lib/ai-mcp.ts";
 import {
-  approveDiscovered,
-  dedupeDiscovered,
+  discoveredDecision,
   discoverMcpServers,
-  discoveryToolsFor,
   getImportOpenCodeMcps,
-  isApproved,
+  isDiscoveredApproved,
   serverIdentity,
   setImportOpenCodeMcps,
   toMcpServerConfig,
-  withConfigHashes,
   type DiscoveredEntry,
 } from "./lib/mcp-discovery.ts";
+import { createMcpGestureQueue } from "./lib/mcp-gesture-queue.ts";
+import { createMcpDiscoveryController } from "./lib/mcp-discovery-controller.ts";
 import {
   buildSkillContextForPrompt,
   dedupeSkills,
@@ -544,6 +542,16 @@ export function App() {
 
   // ── Settings modal (DJA-15) ────────────────────────────────────────────
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The pending-servers notice asks for the MCP page, also while the settings
+  // are open. The dialog gives the request back as soon as it shows the page,
+  // so the next plain open goes to the last visited one.
+  const [settingsSectionRequest, setSettingsSectionRequest] = createSignal<
+    { section: "mcp" } | undefined
+  >(undefined);
+  function openSettingsMcp(): void {
+    setSettingsSectionRequest({ section: "mcp" });
+    setSettingsOpen(true);
+  }
   const [indexingTier, setIndexingTier] = createSignal<IndexingTier>(
     getStoredIndexingTier(),
   );
@@ -1297,51 +1305,26 @@ export function App() {
     }
   }
 
-  // Re-read the open roots' (+ global) MCP configs from the tools whose provider
-  // is connected, dedupe, then auto-connect the global ones and any project ones
-  // already approved. Pending project servers are surfaced (not connected) for an
-  // explicit "Approve". Latest-wins so rapid provider/root changes don't race.
-  const discoveryGuard = createGenerationGuard();
+  /** Gestures on one server run in order; different servers run in parallel. */
+  const mcpGestures = createMcpGestureQueue();
+
+  // Discovery and the answers to it live in the controller, which only
+  // starts connections — the end of one and the status read happen in
+  // refreshMcpStatuses, outside the gesture queue.
+  let discoveredController: ReturnType<typeof createMcpDiscoveryController> | undefined;
   async function refreshDiscoveredMcp(): Promise<void> {
-    const isLatest = discoveryGuard.begin();
-    const roots = Array.from(rootPaths().values());
-    const providerKinds: Record<string, string> = Object.fromEntries(
-      Object.entries(aiConfig().provider).map(([id, p]) => [id, p.kind]),
-    );
-    const tools = discoveryToolsFor({
-      connected: connectedProviders(),
-      providerKinds,
-      importOpenCode: importOpenCode(),
-    });
-    let entries: DiscoveredEntry[];
-    try {
-      const raw = await discoverMcpServers(roots, tools);
-      const existing = new Set((aiConfig().mcp ?? []).map(serverIdentity));
-      entries = await withConfigHashes(dedupeDiscovered(raw, existing));
-    } catch (e) {
-      console.warn("[mcp] discovery failed:", e);
-      return;
-    }
-    if (!isLatest()) return;
-    setDiscoveredMcp(entries);
-    // Connect what's allowed, skipping anything already live (no re-spawn). Fire
-    // in PARALLEL and don't await — each connect is bounded by a Rust-side
-    // timeout, so one misbehaving server can't stall the others or the UI. The
-    // cards render immediately from `discoveredMcp`; status fills in as connects
-    // land.
-    const live = new Set(mcpStatuses().filter((s) => s.connected).map((s) => s.id));
-    const toConnect = entries.filter(
-      (e) =>
-        (e.scope === "global" || (!!e.root && isApproved(e.root, e.configHash))) &&
-        !live.has(e.id),
-    );
-    void Promise.allSettled(
-      toConnect.map((e) =>
-        connectMcpServer(toMcpServerConfig(e)).catch((err) =>
-          console.warn(`[mcp] discovered connect failed for "${e.id}":`, err),
-        ),
-      ),
-    ).then(() => refreshMcpStatuses());
+    await discoveredController?.refresh();
+  }
+  async function approveDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.allow(id);
+    await refreshMcpStatuses();
+  }
+  async function denyDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.deny(id);
+    await refreshMcpStatuses();
+  }
+  async function revokeDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.revoke(id);
     await refreshMcpStatuses();
   }
 
@@ -1359,25 +1342,47 @@ export function App() {
     }
   }
 
-  /** Approve a pending project-scoped discovered server, then connect it. */
-  async function approveDiscoveredMcp(id: string): Promise<void> {
-    const entry = discoveredMcp().find((e) => e.id === id);
-    if (!entry?.root) return;
-    approveDiscovered(entry.root, entry.configHash);
-    try {
-      await connectMcpServer(toMcpServerConfig(entry));
-    } catch (e) {
-      console.warn(`[mcp] approve+connect failed for "${id}":`, e);
-    }
-    await refreshMcpStatuses();
-    setDiscoveredMcp((d) => [...d]); // bump so pendingApproval recomputes
-  }
-
   function toggleImportOpenCode(on: boolean): void {
     setImportOpenCode(on);
     setImportOpenCodeMcps(on);
   }
   const [rootPaths, setRootPaths] = createSignal<Map<string, string>>(new Map());
+  const PENDING_NOTICED_KEY = "markdraw-mcp-pending-noticed";
+  discoveredController = createMcpDiscoveryController({
+    discover: discoverMcpServers,
+    existingIdentities: () => new Set((aiConfig().mcp ?? []).map(serverIdentity)),
+    roots: () => Array.from(rootPaths().values()),
+    providerKinds: () =>
+      Object.fromEntries(Object.entries(aiConfig().provider).map(([id, p]) => [id, p.kind])),
+    connected: () => connectedProviders(),
+    importOpenCode: () => importOpenCode(),
+    connect: connectMcpServer,
+    disconnect: disconnectMcpServer,
+    listStatuses: listMcpServers,
+    onEntries: setDiscoveredMcp,
+    onBump: () => setDiscoveredMcp((d) => [...d]),
+    notice: (count) => {
+      showToast({
+        title: count === 1
+          ? m.settings_mcp_pending_notice_one()
+          : m.settings_mcp_pending_notice({ count }),
+        action: { label: m.settings_mcp_pending_open(), onAction: openSettingsMcp },
+        duration: 10000,
+      });
+    },
+    seenPending: {
+      load: () => {
+        try { return JSON.parse(localStorage.getItem(PENDING_NOTICED_KEY) ?? "[]") as string[]; }
+        catch { return []; }
+      },
+      save: (hashes) => {
+        try { localStorage.setItem(PENDING_NOTICED_KEY, JSON.stringify(hashes)); }
+        catch { /* the notice may repeat on the next discovery */ }
+      },
+    },
+    getEntries: () => discoveredMcp(),
+    queue: mcpGestures,
+  });
   const [mcpServerMaskSecrets, setMcpServerMaskSecrets] = createSignal(true);
   const mcpApprovals = createMcpApprovalQueue((response) => invoke("mcp_approval_respond", { response }));
   // Approvals render inside the AI panel now: a request that arrives while
@@ -1484,43 +1489,50 @@ export function App() {
     return server;
   }
 
-  /** Surface a refused ai.json write from the MCP paths, which the settings
-   *  dialog calls fire-and-forget (no error slot to render into). Returns true
-   *  when the toast already told the user; any other failure still propagates. */
-  function reportAiConfigWriteFailure(e: unknown): boolean {
-    if (!(e instanceof AIUserConfigInvalidError)) return false;
-    showToast({ title: e.message, variant: "error", duration: 8000 });
-    return true;
+  /** Surface a refused ai.json write from the MCP paths with no error slot
+   *  (remove/toggle are fire-and-forget from the card). Any failure is told
+   *  once here; the save form handles its own errors inline instead. */
+  function reportMcpWriteFailure(e: unknown, kind: "remove" | "toggle"): void {
+    const reason = e instanceof Error ? e.message : String(e);
+    showToast({
+      title: kind === "remove"
+        ? m.settings_mcp_remove_failed({ reason })
+        : m.settings_mcp_toggle_failed({ reason }),
+      variant: "error",
+      duration: 8000,
+    });
   }
 
   async function saveMcpServer({ isNew, ...input }: McpServerInput & { isNew?: boolean }): Promise<void> {
-    let server: MCPServerConfig | undefined;
-    let idTaken = false;
-    try {
+    return mcpGestures.enqueue(input.id, async () => {
+      let server: MCPServerConfig | undefined;
+      let idTaken = false;
       // A edição preserva os cabeçalhos já gravados dentro da fila, e não a
       // partir do `aiConfig()` que a UI tinha ao abrir o formulário.
+      // A write failure propagates to the form, which shows it and keeps the
+      // typed values; it is told exactly once, there.
       server = await persistMcpServers({ kind: "upsert", input }, (user) => {
         // The file can have a server that the list on the screen does not.
         idTaken = !!isNew && (user.mcp ?? []).some((s) => s.id === input.id);
         return idTaken;
       });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    if (idTaken) throw MCP_ID_TAKEN;
-    // The form waits for the write, not for the connection.
-    if (server) void connectSavedMcpServer(server);
+      if (idTaken) throw MCP_ID_TAKEN;
+      // The form waits for the write, not for the connection — but the
+      // connection still runs on this server's queue, behind this write and
+      // ahead of any later gesture on the same server.
+      if (server) void mcpGestures.enqueue(server.id, () => connectSavedMcpServer(server));
+    });
   }
 
-  async function connectSavedMcpServer(server: MCPServerConfig): Promise<void> {
-    try {
-      if (server.enabled !== false) await connectMcpServer(server);
-      else await disconnectMcpServer(server.id);
-    } catch (e) {
-      console.warn(`[mcp] connect failed for "${server.id}":`, e);
+  /** Start the connection effect only: the call registers the gesture, so
+   *  the queue moves on while the connection is still being made. */
+  function connectSavedMcpServer(server: MCPServerConfig): void {
+    if (server.enabled !== false) {
+      void connectMcpServer(server).catch((e) =>
+        console.warn(`[mcp] connect failed for "${server.id}":`, e));
+    } else {
+      void disconnectMcpServer(server.id).catch(() => {});
     }
-    await refreshMcpStatuses();
   }
 
   // Last interactive-authorize error per server id (consent denied, registration
@@ -1532,59 +1544,54 @@ export function App() {
    *  the browser), then refresh so the now-connected server shows its tools. A
    *  failed flow surfaces its reason on the card instead of failing silently. */
   async function authorizeMcpServerById(id: string): Promise<void> {
-    const server =
-      (aiConfig().mcp ?? []).find((s) => s.id === id) ??
-      (() => {
-        const discovered = discoveredMcp().find((s) => s.id === id);
-        return discovered ? toMcpServerConfig(discovered) : undefined;
-      })();
-    if (!server) return;
-    setMcpAuthErrors((m) => {
-      const next = new Map(m);
-      next.delete(id);
-      return next;
+    await mcpGestures.enqueue(id, () => {
+      const explicit = (aiConfig().mcp ?? []).find((s) => s.id === id);
+      const discovered = explicit ? undefined : discoveredMcp().find((s) => s.id === id);
+      // A discovered server with no recorded "yes" must not connect, even
+      // via the sign-in flow.
+      if (discovered && !isDiscoveredApproved(discovered)) return;
+      const server = explicit ?? (discovered ? toMcpServerConfig(discovered) : undefined);
+      if (!server) return;
+      setMcpAuthErrors((m) => {
+        const next = new Map(m);
+        next.delete(id);
+        return next;
+      });
+      // Start only: the OAuth flow can take minutes; its end is reported
+      // on the card by the catch below, outside the queue.
+      void authorizeMcpServer(server).catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e);
+        setMcpAuthErrors((m) => new Map(m).set(id, message));
+        console.warn(`[mcp] authorize failed for "${id}":`, e);
+      });
     });
-    try {
-      await authorizeMcpServer(server);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setMcpAuthErrors((m) => new Map(m).set(id, message));
-      console.warn(`[mcp] authorize failed for "${id}":`, e);
-    }
     await refreshMcpStatuses();
   }
 
   async function removeMcpServer(id: string): Promise<void> {
-    try {
-      await persistMcpServers({ kind: "remove", id });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    try {
-      await disconnectMcpServer(id);
-    } catch {
-      // not connected
-    }
+    await mcpGestures.enqueue(id, async () => {
+      try {
+        await persistMcpServers({ kind: "remove", id });
+      } catch (e) {
+        reportMcpWriteFailure(e, "remove");
+        return;
+      }
+      void disconnectMcpServer(id).catch(() => {});
+    });
     await refreshMcpStatuses();
   }
 
   async function toggleMcpServer(id: string, enabled: boolean): Promise<void> {
-    let server: MCPServerConfig | undefined;
-    try {
-      server = await persistMcpServers({ kind: "setEnabled", id, enabled });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    if (server) {
+    await mcpGestures.enqueue(id, async () => {
+      let server: MCPServerConfig | undefined;
       try {
-        if (server.enabled !== false) await connectMcpServer(server);
-        else await disconnectMcpServer(id);
+        server = await persistMcpServers({ kind: "setEnabled", id, enabled });
       } catch (e) {
-        console.warn(`[mcp] toggle failed for "${id}":`, e);
+        reportMcpWriteFailure(e, "toggle");
+        return;
       }
-    }
+      if (server) connectSavedMcpServer(server);
+    });
     await refreshMcpStatuses();
   }
 
@@ -1618,8 +1625,7 @@ export function App() {
       e.scope === "global" || (!!e.root && openRoots.has(e.root)),
     ).map((e) => {
       const st = statuses.get(e.id);
-      const pendingApproval =
-        e.scope === "project" && !!e.root && !isApproved(e.root, e.configHash);
+      const decision = discoveredDecision(e);
       return {
         id: e.id,
         name: e.name,
@@ -1636,7 +1642,8 @@ export function App() {
           tools: [...new Set(e.sources.map((s) => s.tool))],
           scope: e.scope,
         },
-        pendingApproval,
+        pendingApproval: decision === "pending",
+        decision,
       };
     });
     return [...explicit, ...discovered];
@@ -4232,6 +4239,8 @@ export function App() {
       onSelectAiModel={selectAiModel}
       onOpenSettings={() => setSettingsOpen(true)}
       settingsOpen={settingsOpen()}
+      settingsSectionRequest={settingsSectionRequest()}
+      onSettingsSectionShown={() => setSettingsSectionRequest(undefined)}
       onSettingsClose={() => setSettingsOpen(false)}
       aiProviders={aiProviders()}
       aiMaskedApiKeys={maskedApiKeys()}
@@ -4290,6 +4299,8 @@ export function App() {
       onToggleMcpServer={toggleMcpServer}
       onAuthorizeMcpServer={authorizeMcpServerById}
       onApproveMcpServer={approveDiscoveredMcp}
+      onDenyMcpServer={denyDiscoveredMcp}
+      onRevokeMcpServer={revokeDiscoveredMcp}
       importOpenCodeMcps={importOpenCode()}
       onImportOpenCodeMcpsChange={toggleImportOpenCode}
       showRecentHistory={true}

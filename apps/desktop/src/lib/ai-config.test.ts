@@ -37,6 +37,7 @@ const {
   saveAIConfig,
 } = await import("./ai-config.ts");
 const { withProviderSelection } = await import("./ai-provider-merge.ts");
+const { createMcpGestureQueue } = await import("./mcp-gesture-queue.ts");
 
 const appSource = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
 
@@ -47,7 +48,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
   const names = [
     "saveAiProvider",
     "persistMcpServers",
-    "reportAiConfigWriteFailure",
+    "reportMcpWriteFailure",
     "saveMcpServer",
     "connectSavedMcpServer",
     "removeMcpServer",
@@ -82,6 +83,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
       current = await loadAIConfig();
     },
     showToast: () => {},
+    mcpGestures: createMcpGestureQueue(),
     MCP_ID_TAKEN: "id-taken",
     refreshMcpStatuses: async () => {},
     connectMcpServer: async () => {},
@@ -490,6 +492,8 @@ describe("saveMcpServer — an id that exists (MRK-247)", () => {
       },
     });
     await save(app, input);
+    // The connection runs on the same server's queue, behind the write.
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
     expect(stored().map((s) => s.command)).toEqual(["new"]);
     expect(connected).toEqual(["a"]);
   });
