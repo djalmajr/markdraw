@@ -1,5 +1,6 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
+import { hasTextBuffer } from "@markdraw/core/utils.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
@@ -185,11 +186,11 @@ export function createNavigation(deps: NavigationDeps) {
       // folder, so it opens also when a link in the disk leads out.
       const rootPath = rootId && rootPaths().get(rootId);
       if (!rootPath) continue;
-      try {
-        await readFileContent(`${rootPath}/${candidate}`);
-      } catch {
-        continue; // File doesn't exist at that path
-      }
+      // A picture, a PDF or a drawing has no text that can be read.
+      const isThere = hasTextBuffer(candidate)
+        ? await readFileContent(`${rootPath}/${candidate}`).then(() => true, () => false)
+        : await isOnDisk(rootPath, candidate);
+      if (!isThere) continue;
       if (turn !== lastLink) return;
       const name = candidate.slice(candidate.lastIndexOf("/") + 1);
       return openTarget({ name, kind: "file", path: candidate }, rootId, fragment);

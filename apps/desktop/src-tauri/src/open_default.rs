@@ -261,10 +261,25 @@ where
     // page gave.
     match start(Path::new(&found.path)) {
         Ok(()) => make_answer(OpenDefaultResult::Opened, path),
+        // The file can go while the person answers: then it is not the program that lacks.
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            make_answer(OpenDefaultResult::NoProgram, path)
+            let is_there = Path::new(&found.path).exists();
+            let result = if is_there {
+                OpenDefaultResult::NoProgram
+            } else {
+                OpenDefaultResult::NotThere
+            };
+            make_answer(result, path)
         }
         Err(_) => make_answer(OpenDefaultResult::Failed, path),
+    }
+}
+
+/// The error of the system stays as it is: it says when there is no program.
+fn why_it_did_not_start(error: tauri_plugin_opener::Error) -> io::Error {
+    match error {
+        tauri_plugin_opener::Error::Io(error) => error,
+        error => io::Error::other(error.to_string()),
     }
 }
 
@@ -291,11 +306,7 @@ pub async fn open_in_default_app<R: tauri::Runtime>(
             use tauri_plugin_opener::OpenerExt;
             app.opener()
                 .open_path(real.to_string_lossy().into_owned(), None::<&str>)
-                .map_err(|error| match error {
-                    // It says when there is no program.
-                    tauri_plugin_opener::Error::Io(error) => error,
-                    error => io::Error::other(error.to_string()),
-                })
+                .map_err(why_it_did_not_start)
         };
         decide_and_open(&roots, base, &link, &approved, &start)
     })
@@ -681,6 +692,24 @@ mod tests {
             failed.start(p)
         });
         assert_eq!(result.result, OpenDefaultResult::Failed);
+    }
+
+    #[test]
+    fn a_file_that_goes_while_the_person_answers_is_told_as_gone() {
+        let disk = disk();
+        let answer = decide_and_open(&disk.roots(), Some(0), "docs/report.xlsx", &[], &|path| {
+            std::fs::remove_file(path).unwrap();
+            Err(io::Error::from(ErrorKind::NotFound))
+        });
+        assert_eq!(answer.result, OpenDefaultResult::NotThere);
+    }
+
+    #[test]
+    fn the_plugin_says_when_there_is_no_program() {
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            let error = tauri_plugin_opener::Error::Io(io::Error::from(kind));
+            assert_eq!(why_it_did_not_start(error).kind(), kind);
+        }
     }
 
     #[test]
