@@ -165,6 +165,8 @@ unsafe extern "system" fn on_message(
             // In its own window, tao ends the process right after this. The page is
             // asked whatever it told: a stroke of just now is told a moment later.
             write_the_last_text(app);
+            // The process ends here, before the exit that hides it in the other ways.
+            crate::hide_for_the_end(app);
             // Windows gives five seconds, of which the text took two at most. The job
             // of each server ends it anyway when the process ends (`process_tree.rs`).
             // The two endings run at the same time.
