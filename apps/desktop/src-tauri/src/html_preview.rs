@@ -32,7 +32,7 @@
 //! servable (an allowlist), and each request is path-traversal-guarded both
 //! lexically and via canonicalization.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -171,6 +171,12 @@ impl HtmlPreviewState {
 struct Inner {
     by_token: HashMap<String, PathBuf>,
     by_dir: HashMap<PathBuf, String>,
+    /// Tokens whose served page or script (also the editor's overlay) had
+    /// the word `sandbox`: a folder that itself uses an isolated frame. Only
+    /// for those is the resource-policy exception of an isolated frame
+    /// given. It stays while the app is open: a page goes on being shown after
+    /// its overlay is gone, and its frame can still ask for a file.
+    sandbox: HashSet<String>,
     /// token → (normalized rel path → live content). Nested by rel so two
     /// documents that share a token — which happens in relative-document mode,
     /// where every file in a workspace folder serves from the SAME workspace
@@ -351,6 +357,8 @@ pub fn serve<R: Runtime>(
     request: Request<Vec<u8>>,
     windows: bool,
 ) -> Response<Vec<u8>> {
+    #[cfg(test)]
+    note_request(&request);
     let state = app.state::<HtmlPreviewState>();
     let uri = request.uri();
     let Some(token) = uri.host().and_then(|host| token_of(host, windows)) else {
@@ -365,23 +373,44 @@ pub fn serve<R: Runtime>(
     // the `.css` as a JS module exporting a constructable stylesheet.
     let as_css_module = query.contains(CSS_MODULE_MARKER);
 
-    let inner = state.inner.lock().unwrap();
+    let mut inner = state.inner.lock().unwrap();
     let Some(root) = inner.by_token.get(token).cloned() else {
         return not_found();
     };
+    let corp = cross_origin_policy(&request, inner.sandbox.contains(token));
+    let is_own = is_of_its_own_page(&request, |page| {
+        crate::page_access::is_page_of_app(app, page, windows)
+    });
     // Live overlay wins for the open file (shows unsaved edits). The entry doc
     // is HTML, never a CSS module or JS, so serve it verbatim.
-    if let Some(content) = inner.overlay.get(token).and_then(|m| m.get(&rel)) {
+    if let Some(content) = inner.overlay.get(token).and_then(|m| m.get(&rel)).cloned() {
+        if is_own && uses_sandbox(&content) {
+            inner.sandbox.insert(token.to_owned());
+        }
         return ok(
-            inject_preview_chrome(content).into_bytes(),
+            corp,
+            inject_preview_chrome(&content).into_bytes(),
             content_type_for("page.html"),
         );
     }
     drop(inner);
 
     // `clean_rel` already removed traversal lexically; canonicalize is the
-    // second guard, catching symlinks that point outside the root.
+    // second guard, catching symlinks that point outside the root. First, each
+    // part below the root is read as a link itself, so a link to a network
+    // place that no open folder covers is refused before it is followed.
     let candidate = root.join(&rel);
+    let is_open = |target: &str| {
+        crate::local_files::names(target, windows)
+            .is_some_and(|target| crate::local_files::starts_in(&target, &root, windows))
+    };
+    if crate::local_files::has_unopened_network_link(
+        &candidate,
+        root.components().count(),
+        &is_open,
+    ) {
+        return not_found();
+    }
     let Ok(canon) = std::fs::canonicalize(&candidate) else {
         return not_found();
     };
@@ -391,6 +420,12 @@ pub fn serve<R: Runtime>(
     let Ok(bytes) = std::fs::read(&canon) else {
         return not_found();
     };
+    if is_own
+        && (is_html(&rel) || is_js_module(&rel))
+        && std::str::from_utf8(&bytes).is_ok_and(uses_sandbox)
+    {
+        state.inner.lock().unwrap().sandbox.insert(token.to_owned());
+    }
 
     // WKWebView rejects `import … with { type: "css" }`, so the preview acts as
     // a tiny bundler: CSS imported as a module is served as a JS module that
@@ -398,11 +433,16 @@ pub fn serve<R: Runtime>(
     // rewritten to hit that path. Binary/invalid-UTF-8 files pass through.
     if as_css_module {
         let css = String::from_utf8_lossy(&bytes);
-        return ok(css_module_js(&css).into_bytes(), content_type_for("m.js"));
+        return ok(
+            corp,
+            css_module_js(&css).into_bytes(),
+            content_type_for("m.js"),
+        );
     }
     if is_js_module(&rel) {
         if let Ok(js) = std::str::from_utf8(&bytes) {
             return ok(
+                corp,
                 rewrite_css_module_imports(js).into_bytes(),
                 content_type_for(&rel),
             );
@@ -411,12 +451,13 @@ pub fn serve<R: Runtime>(
     if is_html(&rel) {
         if let Ok(html) = std::str::from_utf8(&bytes) {
             return ok(
+                corp,
                 inject_preview_chrome(html).into_bytes(),
                 content_type_for(&rel),
             );
         }
     }
-    ok(bytes, content_type_for(&rel))
+    ok(corp, bytes, content_type_for(&rel))
 }
 
 fn is_html(rel: &str) -> bool {
@@ -711,13 +752,66 @@ fn content_type_for(rel: &str) -> &'static str {
     }
 }
 
-fn ok(bytes: Vec<u8>, content_type: &str) -> Response<Vec<u8>> {
+/// Whether the text has the word `sandbox`, in any case of letters: a page
+/// that uses an isolated frame, written in the page or made by a script.
+fn uses_sandbox(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("sandbox")
+}
+
+/// Whether the folder itself asks: a page of it, or the app, which shows it. A page of
+/// another folder can ask for any file here, and what it asks for must not say how the
+/// pages of this folder are made. Only the engines that send these headers read the
+/// policy of an answer.
+fn is_of_its_own_page(request: &Request<Vec<u8>>, is_app: impl Fn(&str) -> bool) -> bool {
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    match header("sec-fetch-site") {
+        Some("same-origin") => true,
+        Some("cross-site") => {
+            header("sec-fetch-mode") == Some("navigate") && header("referer").is_some_and(is_app)
+        }
+        _ => false,
+    }
+}
+
+/// The `Cross-Origin-Resource-Policy` of an answer: `same-origin`, so a page
+/// that knows another folder's address still loads nothing from it. The one
+/// exception is the isolated frame of a folder that itself uses one
+/// (`sandbox_seen`): a frame with `sandbox` and no `allow-same-origin` has an
+/// origin of its own, and in Chromium its loads arrive as `Sec-Fetch-Site:
+/// cross-site` with no Referer at all, while a page of another folder arrives
+/// as `same-site` with a Referer of that folder. Those loads keep
+/// `cross-origin`, so the frame keeps its own files. WebKitGTK sends neither
+/// header on a subresource, so it gets `same-origin` and the isolated frame
+/// there stays as it already is: its assets do not load. What is left: a
+/// folder that uses such a frame is still open to one of another folder —
+/// its requests look the same as its own, and the exception is the price of
+/// keeping its own files.
+fn cross_origin_policy(request: &Request<Vec<u8>>, sandbox_seen: bool) -> &'static str {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    if sandbox_seen
+        && header("sec-fetch-site") == Some("cross-site")
+        && header("sec-fetch-mode").is_some_and(|mode| mode != "navigate")
+        && header("referer").is_none()
+    {
+        "cross-origin"
+    } else {
+        "same-origin"
+    }
+}
+
+fn ok(corp: &'static str, bytes: Vec<u8>, content_type: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(200)
         .header("Content-Type", content_type)
         // The preview page is same-origin to its own assets; no app code reads
         // these, so keep them uncached during live editing.
         .header("Cache-Control", "no-store")
+        .header("Cross-Origin-Resource-Policy", corp)
         .body(bytes)
         .unwrap()
 }
@@ -728,6 +822,39 @@ fn not_found() -> Response<Vec<u8>> {
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(b"Not Found".to_vec())
         .unwrap()
+}
+
+/// Test-only record of what each engine sent with a request, so the pages
+/// tests can measure it before a rule is chosen from it.
+#[cfg(test)]
+static REQUEST_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn note_request(request: &Request<Vec<u8>>) {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("-")
+            .to_owned()
+    };
+    let line = format!(
+        "{} {} referer={} sec-fetch-site={} sec-fetch-mode={} sec-fetch-dest={} origin={}",
+        request.uri().host().unwrap_or("-"),
+        request.uri().path(),
+        header("referer"),
+        header("sec-fetch-site"),
+        header("sec-fetch-mode"),
+        header("sec-fetch-dest"),
+        header("origin"),
+    );
+    REQUEST_LOG.lock().unwrap().push(line);
+}
+
+#[cfg(test)]
+pub(crate) fn drain_request_log() -> Vec<String> {
+    std::mem::take(&mut *REQUEST_LOG.lock().unwrap())
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1228,6 +1355,195 @@ mod tests {
                 assert_eq!(ask(key), (404, "Not Found".into()), "{key}");
             }
         }
+    }
+
+    /// A link whose target is written as a network place. On Linux the place
+    /// itself is a file whose name holds the bars, so `canonicalize` would
+    /// serve it today: the link is read itself, and refused before that.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_network_place_is_refused_before_it_is_followed() {
+        let session = Session::new();
+        let token = session.open("one");
+        let root = session.folders.path().join("one");
+        // The place as the link writes it: one file whose name holds the bars.
+        let place = concat!("\\\\", "fake-server\\", "share\\", "one.txt");
+        std::fs::write(
+            PathBuf::from(format!("{}/{}", root.display(), place)),
+            "one",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(place, root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("one.txt"), root.join("local.txt")).unwrap();
+        assert_eq!(
+            session.ask(&format!("{}/link.txt", origin(&token, false)), "", false),
+            (404, "Not Found".into())
+        );
+        assert_eq!(
+            session.ask(&format!("{}/local.txt", origin(&token, false)), "", false),
+            (200, "one".into())
+        );
+    }
+
+    /// A chain of links inside the root is followed to the network place.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_is_refused_before_it_is_followed() {
+        let session = Session::new();
+        let token = session.open("one");
+        let root = session.folders.path().join("one");
+        let place = concat!("\\\\", "fake-server\\", "share\\", "one.txt");
+        // All of it is in the folder: only the check of the links refuses it.
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        let target = PathBuf::from(format!("{}/real/{}", root.display(), place));
+        std::fs::write(target, "one").unwrap();
+        std::os::unix::fs::symlink(place, root.join("real/second")).unwrap();
+        std::os::unix::fs::symlink("real/second", root.join("first")).unwrap();
+        assert_eq!(
+            session.ask(&format!("{}/first", origin(&token, false)), "", false),
+            (404, "Not Found".into())
+        );
+    }
+
+    #[test]
+    fn the_resource_policy_keeps_only_the_isolated_frame_open() {
+        let ask = |headers: &[(&str, &str)], sandbox_seen: bool| {
+            let mut request = Request::builder().uri("markdraw-preview://one/script.js");
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let request = request.body(Vec::new()).unwrap();
+            cross_origin_policy(&request, sandbox_seen)
+        };
+        // As Chromium sent them: its own folder, and the other folder.
+        assert_eq!(
+            ask(
+                &[
+                    ("sec-fetch-site", "same-origin"),
+                    ("sec-fetch-mode", "no-cors"),
+                    ("referer", "markdraw-preview://one/probe.html")
+                ],
+                true
+            ),
+            "same-origin"
+        );
+        assert_eq!(
+            ask(
+                &[
+                    ("sec-fetch-site", "same-site"),
+                    ("sec-fetch-mode", "no-cors"),
+                    ("referer", "markdraw-preview://one/")
+                ],
+                true
+            ),
+            "same-origin"
+        );
+        // The isolated frame: cross-site, no Referer, and only for a folder
+        // that itself uses one. For any other folder, always `same-origin`.
+        let isolated = &[
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "no-cors"),
+        ][..];
+        assert_eq!(ask(isolated, true), "cross-origin");
+        assert_eq!(ask(isolated, false), "same-origin");
+        // A navigation from the app, and WebKitGTK, which sends neither header.
+        assert_eq!(
+            ask(
+                &[
+                    ("sec-fetch-site", "cross-site"),
+                    ("sec-fetch-mode", "navigate"),
+                    ("referer", "http://tauri.localhost/")
+                ],
+                true
+            ),
+            "same-origin"
+        );
+        assert_eq!(ask(&[], true), "same-origin");
+    }
+
+    /// The policy of the answer to `file`, asked with these headers.
+    fn policy(session: &Session, token: &str, file: &str, headers: &[(&str, &str)]) -> String {
+        let mut request = Request::builder().uri(format!("{}/{file}", origin(token, false)));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Vec::new()).unwrap();
+        let answer = serve(session.app.handle(), request, false);
+        assert_eq!(answer.status(), 200, "{file}");
+        let policy = &answer.headers()["Cross-Origin-Resource-Policy"];
+        policy.to_str().unwrap().to_owned()
+    }
+
+    /// As Chromium sends them.
+    const FROM_ISOLATED_FRAME: &[(&str, &str)] = &[
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "no-cors"),
+    ];
+    const FROM_APP: &[(&str, &str)] = &[
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("referer", "tauri://localhost/"),
+    ];
+    const FROM_ITS_PAGE: &[(&str, &str)] = &[
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-mode", "no-cors"),
+        ("referer", "markdraw-preview://own/page.html"),
+    ];
+
+    #[test]
+    fn a_folder_that_shows_an_isolated_frame_keeps_its_files_for_it() {
+        for from in [FROM_APP, FROM_ITS_PAGE] {
+            let session = Session::new();
+            let token = session.open("one");
+            let page = session.folders.path().join("one/sandbox.html");
+            std::fs::write(page, "<iframe sandbox='allow-scripts'></iframe>").unwrap();
+            assert_eq!(policy(&session, &token, "one.txt", &[]), "same-origin");
+            let isolated = || policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
+            assert_eq!(isolated(), "same-origin");
+            policy(&session, &token, "sandbox.html", from);
+            assert_eq!(isolated(), "cross-origin");
+        }
+    }
+
+    /// The word in a file says nothing when it is somebody else who asks for the file.
+    #[test]
+    fn a_page_of_another_folder_does_not_open_this_one() {
+        let session = Session::new();
+        let token = session.open("one");
+        let page = session.folders.path().join("one/about.html");
+        std::fs::write(page, "<p>About sandboxing</p>").unwrap();
+        let other = "markdraw-preview://two/page.html";
+        for from in [
+            &[("sec-fetch-site", "same-site"), ("sec-fetch-mode", "no-cors"), ("referer", other)][..],
+            &[("sec-fetch-site", "same-site"), ("sec-fetch-mode", "navigate"), ("referer", other)],
+            &[("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "navigate"), ("referer", other)],
+            // An isolated frame of the other page, which sends no referer.
+            &[("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "navigate")],
+            FROM_ISOLATED_FRAME,
+            &[],
+        ] {
+            policy(&session, &token, "about.html", from);
+            let isolated = policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
+            assert_eq!(isolated, "same-origin", "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_with_an_isolated_frame_keeps_its_files_after_the_text_is_saved() {
+        let session = Session::new();
+        let token = session.open("one");
+        let isolated = || policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
+        html_preview_set_overlay(
+            session.app.state(),
+            token.clone(),
+            "typed.html".into(),
+            "<iframe SANDBOX='allow-scripts'></iframe>".into(),
+        );
+        assert_eq!(isolated(), "same-origin");
+        policy(&session, &token, "typed.html", FROM_APP);
+        assert_eq!(isolated(), "cross-origin");
+        html_preview_clear_overlay(session.app.state(), token.clone(), "typed.html".into());
+        assert_eq!(isolated(), "cross-origin");
     }
 
     #[test]

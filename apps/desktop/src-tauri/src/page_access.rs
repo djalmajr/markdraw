@@ -103,6 +103,15 @@ fn is_app(url: &Url, windows: bool, dev_server: Option<&Url>) -> bool {
         || dev_server.is_some_and(|server| place(url) == place(server))
 }
 
+/// Whether `address` is a page of the app that is running.
+pub(crate) fn is_page_of_app<R: Runtime>(
+    app: &impl Manager<R>,
+    address: &str,
+    windows: bool,
+) -> bool {
+    Url::parse(address).is_ok_and(|url| is_app(&url, windows, dev_server(app).as_ref()))
+}
+
 fn dev_server<R: Runtime>(app: &impl Manager<R>) -> Option<Url> {
     tauri::is_dev()
         .then(|| app.config().build.dev_url.clone())
