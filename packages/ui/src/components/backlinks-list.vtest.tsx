@@ -50,6 +50,53 @@ describe("BacklinksList", () => {
     expect(onSelect).toHaveBeenCalledWith(entry);
   });
 
+  it("shows the path inside the folder when two rows share a name", () => {
+    // Mutation: always showing the basename makes two files with the
+    // same name look equal, and the person opens the wrong one.
+    const { baseElement } = render(() => (
+      <BacklinksList
+        entries={[
+          { path: "docs/a.md", label: "a.md", rootId: "/w" },
+          { path: "other/a.md", label: "a.md", rootId: "/w" },
+        ]}
+        onSelect={() => {}}
+      />
+    ));
+    const buttons = baseElement.querySelectorAll<HTMLButtonElement>(".backlinks-link");
+    expect([...buttons].map((button) => button.textContent)).toEqual(["docs/a.md", "other/a.md"]);
+    expect(buttons[0]!.getAttribute("aria-label")).toBe("docs/a.md");
+    expect(buttons[1]!.getAttribute("aria-label")).toBe("other/a.md");
+  });
+
+  it("shows the open folder too when the paths are equal as well", () => {
+    const { baseElement } = render(() => (
+      <BacklinksList
+        entries={[
+          { path: "notes.md", label: "notes.md", rootId: "/work/one" },
+          { path: "notes.md", label: "notes.md", rootId: "/work/two" },
+          { path: "notes.md", label: "notes.md", rootId: "/work/three" },
+        ]}
+        onSelect={() => {}}
+      />
+    ));
+    expect([...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent))
+      .toEqual(["one/notes.md", "two/notes.md", "three/notes.md"]);
+  });
+
+  it("keeps the basename when no name repeats", () => {
+    const { baseElement } = render(() => (
+      <BacklinksList
+        entries={[
+          { path: "docs/a.md", label: "a.md", rootId: "/w" },
+          { path: "b.md", label: "b.md", rootId: "/w" },
+        ]}
+        onSelect={() => {}}
+      />
+    ));
+    expect([...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent))
+      .toEqual(["a.md", "b.md"]);
+  });
+
   it("uses the path as a tooltip title so long lists stay disambiguated", () => {
     // Mutation: omitting the `title` attribute hides the full path
     // when two files share a basename — a common case when the

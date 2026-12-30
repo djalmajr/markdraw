@@ -235,6 +235,10 @@ interface AppShellProps {
   /** Desktop-only: reveal a file/folder in the OS file manager (Finder /
    *  Explorer / file manager). Omitted on web/extension. */
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
+  /** Desktop-only: open a file in the program of the system. The tree
+   *  menu and the unsupported notice offer it; a preview link to such a
+   *  file asks with the path resolved from the document. */
+  onOpenInDefaultApp?: (request: { path: string; rootId?: string }) => void | Promise<void>;
   /**
    * Rename a file or directory. Only platforms with write access (desktop)
    * pass this; if absent, the file tree hides the Rename menu item.
@@ -1117,6 +1121,9 @@ export function AppShell(props: AppShellProps) {
                 onCloseAllWorkspaces={props.onCloseAllWorkspaces}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
+                onOpenInDefaultApp={props.onOpenInDefaultApp
+                  ? (entry, rootId) => props.onOpenInDefaultApp!({ path: entry.path, rootId })
+                  : undefined}
                 onRename={props.onRename}
                 onDelete={props.onDelete}
                 onCreate={props.onCreate}
@@ -1246,6 +1253,10 @@ export function AppShell(props: AppShellProps) {
                         onNavigate={props.onNavigate}
                         onUnresolvedFragment={props.onUnresolvedFragment}
                         onOpenExternal={props.onOpenExternal}
+                        onOpenInDefaultApp={props.onOpenInDefaultApp
+                          ? (path, rootId) => props.onOpenInDefaultApp!({ path, rootId })
+                          : undefined}
+                        onRevealInFileManager={props.onRevealInFileManager}
                         onShowShortcutsHelp={props.onShortcutsHelpOpen}
                         onActivate={() => s.paneManager.setActivePane(i())}
                       />

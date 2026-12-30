@@ -101,6 +101,19 @@ pub(crate) fn open_link(url: &str) -> Option<std::io::Result<()>> {
     }
 }
 
+/// Open a file with the program the system chose for it, giving that program
+/// the person's environment. `None` outside the AppImage: there is nothing to
+/// take out, and the opener plugin does it, as for a link.
+pub(crate) fn open_file(path: &std::path::Path) -> Option<std::io::Result<()>> {
+    #[cfg(target_os = "linux")]
+    return in_appimage().then(|| linux::open_file(path));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn in_appimage() -> bool {
     linux::package().is_some()
@@ -292,6 +305,17 @@ mod linux {
     /// skipped before starting it — the standard library panics when a start
     /// fails and whoever started the app ignores `SIGCHLD`.
     pub(super) fn open_link(url: &str) -> std::io::Result<()> {
+        open_arg(url)
+    }
+
+    /// Open a file with the default program, as a link. The argument is
+    /// the path that was checked, passed as one argument, never through
+    /// a shell.
+    pub(super) fn open_file(path: &Path) -> std::io::Result<()> {
+        open_arg(&path.to_string_lossy())
+    }
+
+    fn open_arg(argument: &str) -> std::io::Result<()> {
         let Some(path) = var_os("PATH") else {
             return Err(std::io::ErrorKind::NotFound.into());
         };
@@ -304,7 +328,7 @@ mod linux {
                 if !crate::cli_agent::is_executable(&candidate) {
                     continue;
                 }
-                result = start_detached(command(candidate).args(args).arg(url));
+                result = start_detached(command(candidate).args(args).arg(argument));
                 if result.is_ok() {
                     break 'openers;
                 }
@@ -870,6 +894,33 @@ mod tests {
         assert_eq!((child, error.raw_os_error()), (-1, Some(libc::ECHILD)));
     }
 
+    #[test]
+    #[ignore = "runs as the app of the tests below"]
+    fn open_a_file() {
+        open_file(Path::new("/home/me/report.xlsx"))
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_file_opens_once_through_the_good_opener_with_the_person_environment() {
+        let app = FakeApp::packaged().finding_programs();
+        let program = app.program("xdg-open", "");
+        app.run("child_env::tests::open_a_file", &program);
+        let (args, _) = app.report(&program);
+        assert_eq!(args, ["/home/me/report.xlsx"]);
+        app.assert_person_environment(&program);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_file_is_none_outside_the_package() {
+        if in_appimage() {
+            return;
+        }
+        assert!(open_file(Path::new("/home/me/report.xlsx")).is_none());
+    }
+
     /// Open a link in the app and return what the program `opened` got. The
     /// others in `present` are there too and must not run.
     fn link_opened_by(app: FakeApp, opened: &str, present: &[&str]) -> Vec<String> {
@@ -1321,6 +1372,8 @@ pub(crate) mod every_program {
                 "child_env.rs: Command::new",
                 // Wrapped in the AppImage.
                 "lib.rs: tauri_plugin_opener::init",
+                // Outside the AppImage only, after `child_env::open_file`.
+                "open_default.rs: opener()",
             ],
             "start the program with child_env::command, or the link with child_env::open_link"
         );

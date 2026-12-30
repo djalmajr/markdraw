@@ -404,7 +404,6 @@ describe("watcher recovery and rename regressions", () => {
       expect(reads).toHaveLength(2);
       // The older read answers after the rename with a sibling created beside the folder.
       reads[0]!.resolve([dir, beta, sibling]);
-      await older;
       await vi.advanceTimersByTimeAsync(1);
       const movedId = pane.tabs.activeTabId()!;
       expect(movedId).not.toBe(docId);
@@ -419,7 +418,7 @@ describe("watcher recovery and rename regressions", () => {
       expect(calls("write_file")).toEqual([{ path: `${workspace}/${renamed.path}`, content: "Unsaved" }]);
     } finally {
       reads[1]?.resolve([{ kind: "directory", name: "manual", path: "manual", children: [renamed] }, beta, sibling]);
-      await pending;
+      await Promise.all([pending, older]);
     }
     // Once the tree has read the new name, the lookup no longer needs the fallback.
     await actions.activateTab(pane, betaId);
@@ -937,7 +936,8 @@ describe("superseded tree reads and the pending tab identity", () => {
     expect(responses).toHaveLength(2);
     const movedId = pane.tabs.activeTabId()!;
     expect(pane.tabs.getActiveTab()?.filePath).toBe(after.path);
-    const olderArrives = async () => { responses[0]!.resolve([oldDir, beta, sibling]); await older; flush(); };
+    // Its answer waits for the one of the newer read.
+    const olderArrives = async () => { responses[0]!.resolve([oldDir, beta, sibling]); await vi.advanceTimersByTimeAsync(1); flush(); };
     const newerArrives = async () => { responses[1]!.resolve([newDir, beta, sibling]); await rename; flush(); };
     const switchBack = async () => {
       await actions.activateTab(pane, betaId);
@@ -1013,7 +1013,7 @@ describe("superseded tree reads and the pending tab identity", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(f.responses).toHaveLength(4);
     f.responses[2]!.resolve([{ kind: "directory", name: "manual", path: "manual", children: [f.after] }]);
-    await all;
+    await vi.advanceTimersByTimeAsync(1);
     flush();
     expect(f.observed()).toMatchObject({ selected: "guides/alpha.md", root: workspace });
     expect(f.observed().oldInTree).toBe(true);
@@ -1022,7 +1022,7 @@ describe("superseded tree reads and the pending tab identity", () => {
     f.responses[3]!.resolve([{
       kind: "directory", name: "guides", path: "guides", children: [{ ...f.after, path: "guides/alpha.md" }],
     }]);
-    await again;
+    await Promise.all([again, all]);
   });
 
   it("ends the pending identity once the confirming tree is published", async () => {
@@ -1096,13 +1096,13 @@ describe("superseded tree reads around move and close", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(f.reads.get(workspace)).toHaveLength(2);
     f.reads.get(workspace)![0]!.resolve([docs, beta]);
-    await older;
+    await vi.advanceTimersByTimeAsync(1);
     flush();
     expect(f.pane.selectedFile()?.path).toBe("manual/alpha.md");
     expect(f.state.findEntryByPath(guide.path, workspace)).not.toBeNull();
     const moved = { ...guide, path: "manual/alpha.md" };
     f.reads.get(workspace)![1]!.resolve([{ kind: "directory", name: "manual", path: "manual", children: [moved] }, beta]);
-    await move;
+    await Promise.all([move, older]);
     flush();
     expect(f.state.findEntryByPath(guide.path, workspace)).toBeNull();
     expect(f.pane.selectedFile()?.path).toBe("manual/alpha.md");

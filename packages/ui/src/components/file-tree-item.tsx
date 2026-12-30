@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettled, createEffect, flush, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
+import { fileKind, fileManagerLabel, isChatReadableFile } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import IconChevronRight from "~icons/lucide/chevron-right";
@@ -104,6 +104,10 @@ interface FileTreeItemProps {
    *  Explorer / file manager). Desktop-only; omitted on web/extension,
    *  where the menu entry is hidden. */
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
+  /** Desktop-only: open a file in the program of the system. The rule
+   *  that decides it lives in the host; omitted elsewhere, where the
+   *  entry is hidden. */
+  onOpenInDefaultApp?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
   onDelete?: (entry: FSEntry, rootId: string) => Promise<void>;
   onSelect: (entry: FSEntry) => void;
@@ -416,11 +420,11 @@ export function FileTreeItem(props: FileTreeItemProps) {
   // where `navigator.userAgent` reliably identifies the host OS.
   function revealLabel(): string {
     useLocale();
-    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-    const kind = fileManagerKind(ua);
-    if (kind === "finder") return m.tree_reveal_finder();
-    if (kind === "explorer") return m.tree_reveal_explorer();
-    return m.tree_reveal_file_manager();
+    return fileManagerLabel(typeof navigator !== "undefined" ? navigator.userAgent : "", {
+      finder: m.tree_reveal_finder(),
+      explorer: m.tree_reveal_explorer(),
+      "file-manager": m.tree_reveal_file_manager(),
+    });
   }
 
   function startRename() {
@@ -471,6 +475,16 @@ export function FileTreeItem(props: FileTreeItemProps) {
         label: m.tree_open_in_new_tab,
         onSelect: () => props.onOpenInNewTab?.(props.entry),
         shortcut: <MiddleClickGlyph />,
+        itemClass: "justify-between gap-3",
+      });
+    }
+    // Any file: the host's rule decides, and explains a refusal.
+    if (!isDirectory() && props.onOpenInDefaultApp) {
+      list.push({
+        id: "open-in-default-app",
+        icon: <IconExternalLink width={14} height={14} />,
+        label: m.open_default_app,
+        onSelect: () => { void Promise.resolve(props.onOpenInDefaultApp?.(props.entry, props.rootId)).catch(() => {}); },
         itemClass: "justify-between gap-3",
       });
     }

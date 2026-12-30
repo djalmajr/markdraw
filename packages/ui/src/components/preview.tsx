@@ -852,10 +852,11 @@ export function setupTocScrollTracking(container: HTMLElement, tocEl?: HTMLEleme
   };
 }
 
-import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
+import { fileKind, isAdocFile } from "@markdraw/core/utils.ts";
 
 /**
- * Check if a link href points to a supported document file.
+ * Check if a link href points to a file that Markdraw shows: a document, a page,
+ * an image, a PDF or a drawing.
  * Handles:
  * - Direct references: other.adoc, docs/readme.md
  * - AsciiDoc xref with .html extension: other.html (converted from .adoc by asciidoctor)
@@ -863,9 +864,8 @@ import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
  */
 function isSupportedHref(href: string): boolean {
   const path = href.split("#")[0]!;
-  if (isSupportedFile(path)) return true;
-  // AsciiDoc xref converts .adoc to .html — treat .html links as navigable
-  if (path.toLowerCase().endsWith(".html")) return true;
+  // AsciiDoc xref converts .adoc to .html, and a page is shown too.
+  if (fileKind(path) !== "other") return true;
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
@@ -1011,6 +1011,10 @@ interface PreviewProps {
   onUnresolvedFragment?: (id: string) => void;
   /** Open an external URL (http/https) in the system browser. Desktop-only. */
   onOpenExternal?: (url: string) => void;
+  /** Open a link to a file Markdraw does not show in the program of the
+   *  system, with the path resolved from the current file. Desktop-only:
+   *  without it, such a link does nothing. */
+  onOpenInDefaultApp?: (path: string) => void;
   /**
    * Resolve an `<img>` src that appears in the document into a URL the
    * webview can fetch (e.g. via Tauri's asset protocol). Should return
@@ -1626,13 +1630,28 @@ export function Preview(props: PreviewProps) {
         const hash = href.indexOf("#");
         props.onNavigate(hash < 0 ? href : href.slice(0, hash), normalizeHref(href).fragment);
       }
+      // A file:// address to a file Markdraw does not show opens in the
+      // program of the system; the host asks before it leaves the folders.
+      if (/^file:\/\//i.test(href) && !isSupportedHref(href.replace(/^file:\/\//i, ""))) {
+        const hash = href.indexOf("#");
+        props.onOpenInDefaultApp?.(hash < 0 ? href : href.slice(0, hash));
+      }
       // All other schemes (ftp, tel, slack, etc.) → blocked silently
       return;
     }
 
-    // Check if it's a supported file link (.adoc, .md, .html, etc.)
+    // A link to a file Markdraw does not show (a spreadsheet, a film, …)
+    // opens in the program of the system,
+    // and the document stays on the screen. The host decides.
     if (!isSupportedHref(href)) {
       e.preventDefault();
+      e.stopPropagation();
+      // Decoded once, here: a plain path is never decoded again in Rust.
+      // A `file://` address goes whole, and Rust decodes only that one.
+      const { path: writtenPath } = normalizeHref(href);
+      const normalizedPath = decoded(writtenPath);
+      const currentPath = props.currentFilePath;
+      props.onOpenInDefaultApp?.(currentPath ? resolveRelativePath(currentPath, normalizedPath) : normalizedPath);
       return;
     }
 

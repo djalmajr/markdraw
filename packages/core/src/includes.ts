@@ -6,7 +6,7 @@
  */
 import "./heading-ids.ts";
 import { Document, load, Reader } from "@asciidoctor/core";
-import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
+import { includeName, registerDocumentXrefs } from "./asciidoc-names.ts";
 import { asWord, type IncludeNotice, IncludeNotices, placeNotices } from "./include-notice.ts";
 import { dirOf, resolveIncludePath } from "./include-path.ts";
 import { type FileLines, linesOf, selectLines } from "./include-select.ts";
@@ -237,7 +237,7 @@ class IncludeCount {
 const MAIN = "<stdin>";
 
 /** `IncludeDirectiveRx` of Asciidoctor, without the escaped one. */
-const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
+export const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
 /** A condition with its text in the same line. */
 const CONDITION = /^ifn?def::\S*?\[(.*)\]$/;
 
@@ -250,7 +250,7 @@ function addressIn(line: string | undefined): string | undefined {
 
 /** Where a cell of a table can have an include: after what is no word, or a tab. One
  *  that is escaped at the start of a line loses its `\` before the cell is read. */
-const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
+export const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
 
 /** A line that starts or ends a table, or a block in which nothing is read. */
 const FENCE = /^(?:[|,:!]={3,}|-{4,}|\.{4,}|\/{4,}|\+{4,}|```.*)$/;
@@ -277,17 +277,9 @@ class Blocks {
   }
 }
 
-/** `preprocessXrefs`, which would also change an address that has a reference in
- *  it: `include::a<<b.adoc>>.adoc[]`. `word`: one that the text does not have. */
-function withXrefs(content: string, word: string): string {
-  if (!content.includes("include::")) return preprocessXrefs(content);
-  const lines = content.split("\n").map((line) =>
-    // A line can have more than one, each in its cell.
-    line.replace(/include::(?:(?!include::)[^[])*(?=\[)/g, (directive, start: number) =>
-      // In the text of a paragraph it is no directive. A tab can be between two cells.
-      /[\p{L}\p{N}] *$/u.test(line.slice(Math.max(0, start - 20), start)) ? directive : directive.replace(/<|xref(?=:)/g, `$&${word}`)));
-  return preprocessXrefs(lines.join("\n")).replaceAll(word, "");
-}
+// No rewrite of the text before Asciidoctor reads it: `<<...>>` of a document
+// is an inline macro of Asciidoctor (asciidoc-names.ts), and `xref:`, `link:`
+// and the examples in blocks go on with the library.
 
 // A table with `:` between its cells would break the mark that is a macro, so there it
 // is a word. The lines of a table come from here, in every place where one can be.
@@ -314,7 +306,7 @@ const parse = (Document.prototype as any).parse;
 (Document.prototype as any).parse = function (this: any, data: any) {
   const clean = this.parentDocument && cleanerOf(this);
   if (clean) {
-    for (const name of PLACE) this.attributes[name] = this.parentDocument.attributes[name];
+    for (const name of [...PLACE, "docdir-plain"]) this.attributes[name] = this.parentDocument.attributes[name];
     const blocks = new Blocks();
     const lines: string[] = this.reader._lines;
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -347,7 +339,7 @@ export async function convertWithIncludes(
   collected: CollectedIncludes,
 ): Promise<AdocResult> {
   const { count, notices, place } = registerIncludes(registry, filePath, content, collected);
-  const doc: any = await load(withXrefs(content, notices.word), {
+  const doc: any = await load(content, {
     extension_registry: registry,
     standalone: false,
     safe: "unsafe",
@@ -363,7 +355,49 @@ export async function convertWithIncludes(
     },
   });
   if (count.wanted.size > 0) return { html: "", size: content.length + count.bytes, wanted: [...count.wanted] };
-  return { html: place(restoreXrefNames(await doc.convert())) };
+  return { html: place(await doc.convert()) };
+}
+
+/**
+ * Takes the private mark of `docdir` out of the final HTML. In an address
+ * (`href`, `src`) the rest is relative to the open folder, as an include with
+ * the same address is; in a listing, a literal block or inline code it goes
+ * back to what the author wrote, `{docdir}`; in the text of the document and
+ * in the text of a link it is the folder of the document, as it was before.
+ */
+function unmark(html: string, mark: string, dir: string): string {
+  if (!html.includes(mark)) return html;
+  const quoted = mark.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Only at the start of an address is the rest relative to the open folder:
+  // the mark alone is the folder, and in the middle of an address it is the
+  // folder of before.
+  const bareAddress = new RegExp(`((?:href|src)=")${quoted}(?=")`, "g");
+  const startAddress = new RegExp(`((?:href|src)=")${quoted}/`, "g");
+  const parts = html.split(/(<[^>]+>)/g);
+  let blocks = 0;
+  // The address of the link that is open, when it was made relative.
+  let short: string | null = null;
+  const shortLink = new RegExp(`^<a\\b[^>]*\\shref="${quoted}/([^"]*)"`, "i");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part.startsWith("<")) {
+      if (/^<(?:pre|code)\b/i.test(part)) blocks++;
+      else if (/^<\/(?:pre|code)\b/i.test(part)) blocks = Math.max(0, blocks - 1);
+      if (/^<\/?a\b/i.test(part)) short = shortLink.exec(part)?.[1] ?? null;
+      parts[i] = part
+        .replace(bareAddress, `$1${dir ? `/${dir}` : ""}`)
+        .replace(startAddress, "$1")
+        .replaceAll(mark, dir ? `/${dir}` : "");
+      continue;
+    }
+    if (blocks > 0) parts[i] = part.replaceAll(`${mark}/`, "{docdir}/").replaceAll(mark, "{docdir}");
+    // Only a link whose text is its own address shows the short one; in any
+    // other text (a title, a caption, another file) it is the folder.
+    else if (short !== null && part.trim() === `${mark}/${short}`) {
+      parts[i] = part.replace(`${mark}/`, "");
+    } else parts[i] = part.replaceAll(mark, dir ? `/${dir}` : "");
+  }
+  return parts.join("");
 }
 
 /** The attributes that tell where the document is. */
@@ -371,7 +405,7 @@ const PLACE = ["docdir", "docfile", "docfilesuffix", "docname", "user-home"] as 
 
 /** The value of each one. A `/` at the start is the open folder, as in the address of
  *  an include: nothing here is of the computer. */
-function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
+export function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
   const dir = dirOf(filePath);
   const name = filePath.slice(dir ? dir.length + 1 : 0);
   const suffix = /.(\.[^.]*)$/.exec(name)?.[1] ?? "";
@@ -385,6 +419,15 @@ function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
   };
 }
 
+/** The same for the converter: `docdir` is a private mark, the word of the notices.
+ *  No text of the document has it, so a link that starts with it is of the open
+ *  folder. `unmark` takes it out of the HTML; the ids of the titles are made before
+ *  that, from `docdir-plain`. */
+function markedPlaceOf(filePath: string, mark: string): Record<string, string> {
+  const place = placeOf(filePath);
+  return { ...place, docdir: mark, "docdir-plain": place.docdir };
+}
+
 /**
  * Puts the includes of one AsciiDoc document in `registry`. Asciidoctor asks for
  * each one when it gets to its line, so the files are read before. `place` puts the
@@ -396,6 +439,7 @@ function registerIncludes(
   content: string,
   collected: CollectedIncludes,
 ): { count: IncludeCount; notices: IncludeNotices; place: (html: string) => string } {
+  registerDocumentXrefs(registry);
   const count = new IncludeCount(collected);
   const notices = new IncludeNotices([content, ...collected.files.values()]);
   const parts = new Map<string, FileLines>();
@@ -478,7 +522,7 @@ function registerIncludes(
     this.process((doc: any, reader: any) => {
       cleaners.set(doc, (line) => line.replace(origin, ""));
       // The document cannot change them, as in the library.
-      for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, placeOf(filePath));
+      for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, markedPlaceOf(filePath, notices.word));
       return reader;
     });
   });
@@ -492,8 +536,16 @@ function registerIncludes(
     this.process((doc: any, reader: any, marked: string, attributes: Record<string, unknown>) => {
       if (count.stopped) return;
       const pathOf = (path: string) => (path === MAIN ? filePath : path);
-      const target = marked.replace(origin, "");
+      let target = marked.replace(origin, "");
       const source = target === marked ? pathOf(reader.path) : origins[Number(marked.slice(notices.word.length + 1, -target.length - 1))]!;
+      // `{docdir}` in the address of an include is the open folder, and here
+      // it is the mark: the rest is relative to the folder of the document.
+      if (target.startsWith(`${notices.word}/`)) {
+        const dir = dirOf(filePath);
+        target = `/${dir ? `${dir}/` : ""}${target.slice(notices.word.length + 1)}`;
+      } else if (target === notices.word) {
+        target = `/${dirOf(filePath)}`;
+      }
       const parents = reader.includeStack.map((entry: unknown[]) => pathOf(entry[3] as string));
       let level: number = reader.includeStack.length;
       // A cell of a table can be a document of its own.
@@ -554,7 +606,7 @@ function registerIncludes(
   });
 
   const place = (html: string) =>
-    placeNotices(origins.length > 0 ? html.replace(origin, "") : html, notices.word, notices.list, count.stopped);
+    unmark(placeNotices(origins.length > 0 ? html.replace(origin, "") : html, notices.word, notices.list, count.stopped), notices.word, dirOf(filePath));
   return { count, notices, place };
 }
 

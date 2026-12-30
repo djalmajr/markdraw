@@ -719,6 +719,27 @@ describe("createNavigation.handleNavigate — a link to a folder", () => {
     expect(openedOf(made)).toEqual(["root:b.md"]);
   });
 
+  it("a picture, a PDF or a drawing that the tree does not list opens, with no read of its bytes as text", async () => {
+    for (const path of ["assets/big.png", "assets/plan.pdf", "assets/map.excalidraw"]) {
+      const made = makeNavigation({ root: [] });
+      const there = file(`/work/root/${path}`, { inside: true, failed: false, place: { root: 0, path } });
+      destinations = [there, there];
+      fsCalls.length = 0;
+      await made.navigation.handleNavigate(path);
+      expect([openedOf(made), fsCalls, toasts]).toEqual([[`root:${path}`], [], []]);
+      destinations = [file(`/work/root/${path}`, { exists: false }), file(`/work/root/${path}`, { exists: false })];
+      await made.navigation.handleNavigate(path);
+      expect([made.opened.length, toasts.map(({ title }) => title)]).toEqual([1, ["File not found"]]);
+      toasts.length = 0;
+    }
+  });
+
+  it("an address with localhost is the same file of this computer", async () => {
+    const made = makeNavigation({ root: ["sub/a b.png"] });
+    await made.navigation.handleNavigate("file://localhost/work/root/sub/a%20b.png");
+    expect([openedOf(made), toasts]).toEqual([["root:sub/a b.png"], []]);
+  });
+
   it("a path that starts with / is of the folder of the document when nothing has that whole path", async () => {
     const made = makeNavigation({ root: ["docs/a.md"] });
     destinations = [file("/docs/a.md", { exists: false }), file("/docs/a.md")];

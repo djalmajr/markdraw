@@ -6,6 +6,8 @@ import {
   escapeHtml,
   fileKind,
   fileManagerKind,
+  fileManagerLabel,
+  visiblePath,
   hasTextBuffer,
   HTML_EXTENSIONS,
   IGNORED_DIRS,
@@ -190,6 +192,22 @@ describe("fileManagerKind", () => {
   it("falls back to a generic file manager on Linux/other", () => {
     expect(fileManagerKind("Mozilla/5.0 (X11; Linux x86_64)")).toBe("file-manager");
     expect(fileManagerKind("")).toBe("file-manager");
+  });
+});
+
+describe("fileManagerLabel", () => {
+  const labels = { finder: "Reveal in Finder", explorer: "Show in Explorer", "file-manager": "Open in File Manager" };
+  it("gives the label of the system, through fileManagerKind", () => {
+    expect(fileManagerLabel("Mozilla/5.0 (Macintosh)", labels)).toBe("Reveal in Finder");
+    expect(fileManagerLabel("Mozilla/5.0 (Windows NT)", labels)).toBe("Show in Explorer");
+    expect(fileManagerLabel("Mozilla/5.0 (X11; Linux)", labels)).toBe("Open in File Manager");
+  });
+});
+
+describe("visiblePath", () => {
+  it("writes what cannot be seen as its code", () => {
+    expect(visiblePath("/a/\u202Edm.txt")).toBe("/a/\\u{202E}dm.txt");
+    expect(visiblePath("plain/report.xlsx")).toBe("plain/report.xlsx");
   });
 });
 

@@ -115,6 +115,9 @@ mod process_tree;
 // Where a link of a reply of the assistant leads, before it opens.
 mod reply_link;
 use reply_link::reply_link_destination;
+// A file the app does not show, opened in the program of the system.
+mod open_default;
+use open_default::open_in_default_app;
 mod crash_recovery;
 mod safe_write;
 // The waits of the main thread while the app ends.
@@ -3163,6 +3166,7 @@ pub fn run() {
             read_files_relative,
             read_file_bytes_confined,
             reply_link_destination,
+            open_in_default_app,
             find_in_files,
             get_startup_args,
             files_sent_to_open,

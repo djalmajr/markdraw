@@ -1,5 +1,6 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
+import { hasTextBuffer } from "@markdraw/core/utils.ts";
 import { isUnderUnread, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
@@ -65,18 +66,8 @@ async function replyLinkDestination(link: {
   return await invoke<ReplyLinkDestination | null>("reply_link_destination", link);
 }
 
-/** What a path can hide: control and direction characters, the ones with no
- *  shape, and spaces that a line of text would swallow. */
-const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}|(?<= ) | $/gu;
-const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
-
-/** A path to show to the person: what cannot be seen is written as its code, and
- *  a name written from right to left does not move the names around it. */
-export function visiblePath(path: string): string {
-  const shown = path.replace(UNSEEN, (char) => `\\u{${char.codePointAt(0)!.toString(16).toUpperCase()}}`);
-  // A mark of direction at each side of a separator keeps the order of the names.
-  return RIGHT_TO_LEFT.test(shown) ? shown.replace(/[\\/]/g, "\u200E$&\u200E") : shown;
-}
+import { visiblePath } from "@markdraw/core/utils.ts";
+export { visiblePath };
 
 type Question = (found: ReplyLinkDestination) => { title: string; description: string; confirmLabel: string };
 
@@ -201,11 +192,11 @@ export function createNavigation(deps: NavigationDeps) {
       // folder, so it opens also when a link in the disk leads out.
       const rootPath = rootId && rootPaths().get(rootId);
       if (!rootPath) continue;
-      try {
-        await readFileContent(`${rootPath}/${candidate}`);
-      } catch {
-        continue; // File doesn't exist at that path
-      }
+      // A picture, a PDF or a drawing has no text that can be read.
+      const isThere = hasTextBuffer(candidate)
+        ? await readFileContent(`${rootPath}/${candidate}`).then(() => true, () => false)
+        : await isOnDisk(rootPath, candidate);
+      if (!isThere) continue;
       if (turn !== lastLink) return;
       const name = candidate.slice(candidate.lastIndexOf("/") + 1);
       return openTarget({ name, kind: "file", path: candidate }, rootId, fragment);

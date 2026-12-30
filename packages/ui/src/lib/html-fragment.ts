@@ -211,12 +211,35 @@ export function decoded(id: string): string {
   }
 }
 
+/** The outline is the words of the title, not what stands in its place: an
+ *  include that shows no text leaves an empty notice in the heading, and in
+ *  the outline it would be an empty box. The heading itself keeps the notice. */
+function cleanToc(nodes: DocumentFragment): void {
+  for (const toc of Array.from(nodes.querySelectorAll("#toc"))) {
+    const links = Array.from(toc.querySelectorAll("a"));
+    for (const link of links) {
+      const hadNotice = link.querySelector(".include-notice") !== null;
+      for (const notice of Array.from(link.querySelectorAll(".include-notice"))) notice.remove();
+      if (!hadNotice) continue;
+      const texts = [link, ...Array.from(link.querySelectorAll("*"))].flatMap((el) => Array.from(el.childNodes)).filter(
+        (node): node is Text => node.nodeType === 3,
+      );
+      for (const text of texts) text.nodeValue = text.nodeValue!.replace(/\s+/g, " ");
+      if (texts[0]) texts[0]!.nodeValue = texts[0]!.nodeValue!.replace(/^\s+/, "");
+      if (texts.length > 0) texts[texts.length - 1]!.nodeValue = texts[texts.length - 1]!.nodeValue!.replace(/\s+$/, "");
+    }
+  }
+}
+
 function clean(text: string, config: typeof CONFIG, isDrawing = false): DocumentFragment {
   const purifier = getPurifier();
   // In a browser that it does not support, the library gives the text as it came.
   const nodes = purifier.isSupported ? purifier.sanitize(text, config) : null;
   if (nodes) {
-    if (!isDrawing) keepOwnClasses(Array.from(nodes.querySelectorAll("[class]")));
+    if (!isDrawing) {
+      keepOwnClasses(Array.from(nodes.querySelectorAll("[class]")));
+      cleanToc(nodes);
+    }
     keepInside(nodes, isDrawing);
     dropLocalFiles(nodes);
   }

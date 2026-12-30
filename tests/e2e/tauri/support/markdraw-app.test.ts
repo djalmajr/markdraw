@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { ConfigurationError, EngineError } from "e2e/engine";
 import { resolveTauriOptions, tauri } from "e2e-tauri";
-import { markdrawApp, openWorkspace, starterFor } from "./markdraw-app.ts";
+import { markdrawApp, openWorkspace, OPENED_FILES, starterFor } from "./markdraw-app.ts";
 
 /**
  * The real engine against a fake bridge. The bridge runs every script it
@@ -308,7 +308,13 @@ describe("markdrawApp", () => {
     expect(markdrawApp.launch).toEqual({
       command: "bash",
       args: ["scripts/run-e2e.sh"],
-      env: { E2E_HOLD: "1", MARKDRAW_KEYRING_STORE: "memory" },
+      env: {
+        E2E_HOLD: "1",
+        MARKDRAW_KEYRING_STORE: "memory",
+        // The opener that starts no program of the person comes before the real one.
+        MARKDRAW_E2E_OPENED: OPENED_FILES,
+        PATH: `${join(import.meta.dir, "programs")}${delimiter}${process.env.PATH}`,
+      },
       readyMarker: "E2E_HOLD=1:",
       ports: [2446],
     });
