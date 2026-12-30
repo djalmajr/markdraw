@@ -666,6 +666,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   const isVisible = () => props.visiblePaths().has(props.entry.path);
+  /** The filter opens every folder that was read. */
+  const isOpen = () => expanded() || (props.forceExpand === true && !props.entry.unread);
   const menuEnabled = () => props.showItemMenu !== false;
   const rowClass = () =>
     `tree-item ${isSelected() ? "selected" : ""} ${isDirectory() ? "directory" : "file"} ${isFocused() ? "focused" : ""} ${isCut() ? "cut-pending" : ""} ${isCopy() ? "copy-pending" : ""}`;
@@ -856,6 +858,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
     >
       <div
         class={rowClass()}
+        // The drag gives the row the role of a button: a screen reader stops here.
+        aria-expanded={isDirectory() ? (isOpen() ? "true" : "false") : undefined}
         data-expanded={isDirectory() ? String(expanded()) : undefined}
         data-kind={props.entry.kind}
         data-path={props.entry.path}
@@ -933,7 +937,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
           <NameRefusalNote field={nameFieldOf(request)} id={refusalId} indent={indent()} />
         )}
       </Show>
-      <Show when={isDirectory() && (expanded() || props.forceExpand)}>
+      <Show when={isDirectory() && isOpen()}>
         <Show when={createRequest()} keyed>
           {(request) => (
             <NewEntryRow

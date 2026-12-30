@@ -81,3 +81,7 @@ Ler vários documentos num mesmo workspace.
 
 ## Resultado esperado
 Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.
+
+## Pastas grandes: lidas quando abertas
+
+Uma pasta pesada (`.git`, uma pasta ignorada pelo git, uma pasta de dependências ou uma pasta oculta com mais de 2.000 entradas) aparece fechada na árvore, sem o conteúdo lido. Abrir a pasta pelo chevron lê só o primeiro nível; fechar a pasta devolve o conteúdo à memória e ela volta a aparecer fechada. Uma aba aberta dentro de uma pasta não lida continua aberta: a árvore não lida não é prova de que o arquivo sumiu. "Expand All" e o filtro não entram em pastas não lidas; o filtro mostra a pasta não lida só pelo próprio nome.

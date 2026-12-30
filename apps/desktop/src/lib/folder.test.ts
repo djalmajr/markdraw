@@ -31,6 +31,7 @@ let rejectReadTree: ((error: unknown) => void) | undefined;
 // Per-path override of the parked `readTree`: lets a test hold, fail or answer
 // each root separately (restore reads several roots, some twice).
 let readTreeFor: ((path: string) => Promise<unknown[]> | undefined) | undefined;
+let readTreeCalls: Array<{ path: string; opened: readonly string[] }> = [];
 // What a read of the root path itself answers (`readFileContent(root)`): a
 // directory that exists fails with "is a directory", one that is gone with
 // not-found. Only the second confirms an absence.
@@ -73,11 +74,13 @@ mock.module("./fs.ts", () => ({
       resolveTrash = () => resolve();
     });
   },
-  readTree: (path: string) =>
-    readTreeFor?.(path) ?? new Promise<unknown[]>((resolve, reject) => {
+  readTree: (path: string, _hidden = false, _respect = false, opened: readonly string[] = []) => {
+    readTreeCalls.push({ path, opened: [...opened] });
+    return readTreeFor?.(path) ?? new Promise<unknown[]>((resolve, reject) => {
       resolveReadTree = (entries) => resolve(entries);
       rejectReadTree = (error) => reject(error);
-    }),
+    });
+  },
   readFileByPath: async () => null,
   readFilesRelative: async () => new Map<string, string>(),
   readFileContent: async (path: string) => {
@@ -216,6 +219,7 @@ beforeEach(() => {
   resolveReadTree = undefined;
   rejectReadTree = undefined;
   readTreeFor = undefined;
+  readTreeCalls = [];
   readFileFor = undefined;
   goneRoots = new Set();
   rootQueries = [];
@@ -393,6 +397,51 @@ describe("createFolder.refreshRoot — pin per-doc target before await (DJA-41)"
     expect([pane0.html(), pane1.html()]).toEqual(["", "<p>kept</p>"]);
     flush();
     expect(pane1.selectedFile()?.path).toBe("kept.md"); // intact
+  });
+
+  it("under an unread folder, a file the disk has stays on the screen", async () => {
+    const paneManager = setupTwoPanes();
+    const pane0 = paneManager.panes()[0]!;
+    pane0.setSelectedRootId("root1");
+    pane0.setSelectedFile({ name: "inside.md", path: "huge/inside.md", kind: "file" });
+    const state = makeState(paneManager);
+    const folder = createFolder({
+      rootPaths: () => new Map([["root1", "/work/root1"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+    });
+    flush();
+    const refreshPromise = folder.refreshRoot("root1");
+    const spy = spyOn(tauriIpc, "invoke").mockImplementation((async () => ({ exists: true, folder: false, looked: true })) as never);
+    // The tree did not read `huge`: the file is not in it.
+    resolveReadTree!([{ name: "huge", path: "huge", kind: "directory", unread: true }]);
+    await refreshPromise;
+    spy.mockRestore();
+    flush();
+    expect(pane0.selectedFile()?.path).toBe("huge/inside.md");
+  });
+
+  it("under an unread folder, a file the disk says is gone leaves the screen", async () => {
+    const paneManager = setupTwoPanes();
+    const pane0 = paneManager.panes()[0]!;
+    pane0.setSelectedRootId("root1");
+    pane0.setSelectedFile({ name: "inside.md", path: "huge/inside.md", kind: "file" });
+    const state = makeState(paneManager);
+    const folder = createFolder({
+      rootPaths: () => new Map([["root1", "/work/root1"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+    });
+    flush();
+    const refreshPromise = folder.refreshRoot("root1");
+    const spy = spyOn(tauriIpc, "invoke").mockImplementation((async () => ({ exists: false, folder: false, looked: true })) as never);
+    resolveReadTree!([{ name: "huge", path: "huge", kind: "directory", unread: true }]);
+    await refreshPromise;
+    spy.mockRestore();
+    flush();
+    expect(pane0.selectedFile()).toBeNull();
   });
 });
 
@@ -1088,6 +1137,117 @@ describe("createFolder MCP workspace labels", () => {
     resolveReadTree?.([]);
     expect(await opening).toBe(true);
     expect(mcpRootsCalls.at(-1)).toEqual([{ path: "/notes/Plans", name: "Plans" }]);
+  });
+
+  it("sends the expansion store's open paths on every read: one truth", async () => {
+    // The tree sets the expansion first, then calls the host: the read
+    // below must already see the folder. A reload keeps it read.
+    let openPaths: string[] = [];
+    const state = makeState(createPaneManager());
+    const folder = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+      openedFolders: () => openPaths,
+    });
+    readTreeFor = async () => [];
+    await folder.refreshRoot("/notes");
+    expect(readTreeCalls.at(-1)).toEqual({ path: "/notes", opened: [] });
+    openPaths = ["huge"];
+    await folder.openUnreadFolder("/notes", "huge");
+    expect(readTreeCalls.at(-1)).toEqual({ path: "/notes", opened: ["huge"] });
+    // A reload keeps the folder read: the same list goes out again.
+    await folder.refreshRoot("/notes");
+    expect(readTreeCalls.at(-1)).toEqual({ path: "/notes", opened: ["huge"] });
+  });
+
+  it("closing an onDemand folder is page-only: unread again, no disk read", async () => {
+    let published: unknown[] = [];
+    const state = makeState(createPaneManager());
+    state.rootsList = () => [{
+      id: "/notes",
+      name: "notes",
+      collapsed: false,
+      entries: [
+        {
+          name: "huge",
+          path: "huge",
+          kind: "directory",
+          children: [{ name: "inner.md", path: "huge/inner.md", kind: "file" }],
+          unread: false,
+          onDemand: true,
+        },
+        { name: "plain.md", path: "plain.md", kind: "file" },
+      ],
+    }];
+    state.updateRootEntries = (_rootId, entries) => { published = entries as unknown[]; };
+    const folder = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+    });
+    readTreeFor = async () => [];
+    const callsBefore = readTreeCalls.length;
+    folder.collapseOnDemand("/notes", "huge");
+    expect(readTreeCalls).toHaveLength(callsBefore);
+    const huge = (published as Array<{ name: string; unread?: boolean; onDemand?: boolean; children?: unknown[] }>)[0]!;
+    expect(huge).toMatchObject({ name: "huge", unread: true });
+    expect(huge.onDemand).toBeUndefined();
+    expect(huge.children).toBeUndefined();
+  });
+
+  it("closing a common folder changes nothing, and the read on its way still counts", async () => {
+    const seen: unknown[][] = [];
+    const state = makeState(createPaneManager());
+    state.rootsList = () => [{
+      id: "/notes", name: "notes", collapsed: false,
+      entries: [{ name: "sub", path: "sub", kind: "directory", children: [
+        { name: "huge", path: "sub/huge", kind: "directory", children: [], onDemand: true },
+      ] }],
+    }];
+    state.updateRootEntries = (_rootId, entries) => { seen.push(entries as unknown[]); };
+    const folder = createFolder({ rootPaths: () => new Map([["/notes", "/notes"]]), setRootPaths: () => {}, state, watcher });
+    const disk = Promise.withResolvers<unknown[]>();
+    readTreeFor = () => disk.promise;
+    const reading = folder.refreshRoot("/notes");
+    folder.collapseOnDemand("/notes", "sub");
+    expect(seen).toEqual([]);
+    disk.resolve([{ name: "new.md", path: "new.md", kind: "file" }]);
+    expect(await reading).toBe(true);
+    expect(seen.at(-1)).toEqual([{ name: "new.md", path: "new.md", kind: "file" }]);
+    // "Collapse all" closes them all, at every level.
+    folder.collapseOnDemand("/notes", "");
+    expect(seen.at(-1)).toMatchObject([{ path: "sub", children: [{ path: "sub/huge", unread: true }] }]);
+  });
+
+  it("the last read wins: an older answer never publishes over a newer one", async () => {
+    const deferreds: Array<ReturnType<typeof Promise.withResolvers<unknown[]>>> = [];
+    readTreeFor = () => {
+      const held = Promise.withResolvers<unknown[]>();
+      deferreds.push(held);
+      return held.promise;
+    };
+    const updates: string[] = [];
+    const state = makeState(createPaneManager());
+    state.updateRootEntries = (rootId, entries) => { updates.push(`${rootId}:${entries.map((e) => e.name).join(",")}`); };
+    const folder = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+    });
+    const first = folder.refreshRoot("/notes");
+    const second = folder.refreshRoot("/notes");
+    // The newer answer lands first.
+    deferreds[1]!.resolve([{ name: "new.md", path: "new.md", kind: "file" }]);
+    expect(await second).toBe(true);
+    // The older answer lands last: discarded, and the overtaken call
+    // answers as the winner does.
+    deferreds[0]!.resolve([{ name: "old.md", path: "old.md", kind: "file" }]);
+    expect(await first).toBe(true);
+    expect(updates).toEqual(["/notes:new.md"]);
   });
 });
 

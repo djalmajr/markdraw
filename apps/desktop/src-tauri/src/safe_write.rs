@@ -1194,7 +1194,16 @@ mod tests {
         ] {
             fs::write(dir.path().join(name), "old").unwrap();
         }
-        let tree = crate::read_dir_recursive(dir.path(), dir.path(), true, None).unwrap();
+        let tree = crate::read_dir_recursive(
+            dir.path(),
+            dir.path(),
+            &crate::ReadDirOptions {
+                include_hidden_entries: true,
+                respect_gitignore: false,
+                opened: &[],
+            },
+        )
+        .unwrap();
         let tree: Vec<_> = tree.into_iter().map(|e| e.name).collect();
         assert_eq!(tree, [".hidden.md", "doc.md"]);
         let found = crate::find_in_files_impl(dir.path(), "old", true, true).unwrap();

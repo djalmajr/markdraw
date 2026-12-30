@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use markdraw_lib::read_dir_recursive;
+use markdraw_lib::{read_dir_recursive, ReadDirOptions};
 use tempfile::TempDir;
 
 // ─── Tree builders ──────────────────────────────────────────────────────────
@@ -167,7 +167,20 @@ fn bench_flat(c: &mut Criterion) {
         group.bench_with_input(
             BenchmarkId::from_parameter(fx.file_count),
             &fx.path,
-            |b, path| b.iter(|| read_dir_recursive(path, path, false, None).unwrap()),
+            |b, path| {
+                b.iter(|| {
+                    read_dir_recursive(
+                        path,
+                        path,
+                        &ReadDirOptions {
+                            include_hidden_entries: false,
+                            respect_gitignore: false,
+                            opened: &[],
+                        },
+                    )
+                    .unwrap()
+                })
+            }
         );
     }
     group.finish();
@@ -182,7 +195,18 @@ fn bench_shapes(c: &mut Criterion) {
     ] {
         group.throughput(Throughput::Elements(fx.file_count));
         group.bench_with_input(BenchmarkId::from_parameter(name), &fx.path, |b, path| {
-            b.iter(|| read_dir_recursive(path, path, false, None).unwrap())
+            b.iter(|| {
+                read_dir_recursive(
+                    path,
+                    path,
+                    &ReadDirOptions {
+                        include_hidden_entries: false,
+                        respect_gitignore: false,
+                        opened: &[],
+                    },
+                )
+                .unwrap()
+            })
         });
     }
     group.finish();
@@ -193,10 +217,32 @@ fn bench_filters(c: &mut Criterion) {
     let fx = &*MONOREPO;
     group.throughput(Throughput::Elements(fx.file_count));
     group.bench_function("monorepo_hidden_off", |b| {
-        b.iter(|| read_dir_recursive(&fx.path, &fx.path, false, None).unwrap())
+        b.iter(|| {
+            read_dir_recursive(
+                &fx.path,
+                &fx.path,
+                &ReadDirOptions {
+                    include_hidden_entries: false,
+                    respect_gitignore: false,
+                    opened: &[],
+                },
+            )
+            .unwrap()
+        })
     });
     group.bench_function("monorepo_hidden_on", |b| {
-        b.iter(|| read_dir_recursive(&fx.path, &fx.path, true, None).unwrap())
+        b.iter(|| {
+            read_dir_recursive(
+                &fx.path,
+                &fx.path,
+                &ReadDirOptions {
+                    include_hidden_entries: true,
+                    respect_gitignore: false,
+                    opened: &[],
+                },
+            )
+            .unwrap()
+        })
     });
     group.finish();
 }

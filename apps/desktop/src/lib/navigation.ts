@@ -1,6 +1,6 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
-import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { isUnderUnread, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
@@ -141,6 +141,13 @@ export function createNavigation(deps: NavigationDeps) {
       if (entry?.kind === "file") {
         state.setPendingFragment(fragment, ownerPaneId);
         await openTarget(entry, targetPath.rootId, fragment);
+      } else if (isUnderUnread(state.rootsList().find((r) => r.id === targetPath.rootId)?.entries ?? [], targetPath.path)
+        && rootPaths().get(targetPath.rootId)
+        && (await isOnDisk(rootPaths().get(targetPath.rootId)!, targetPath.path)) !== false) {
+        // Under an unread folder the tree has not read the way: the disk
+        // says whether the file is there, not the missing entry.
+        state.setPendingFragment(fragment, ownerPaneId);
+        await openTarget({ kind: "file", name: targetPath.path.split("/").pop()!, path: targetPath.path }, targetPath.rootId, fragment);
       } else {
         showToast({ title: "File not found", description: targetPath.path, duration: 4000 });
       }

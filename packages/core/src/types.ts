@@ -6,6 +6,12 @@ export interface FSEntry {
   handle?: FileSystemFileHandle | FileSystemDirectoryHandle;
   /** File object available in fallback mode (input webkitdirectory) */
   file?: File;
+  /** A directory whose contents were not read (`children` is absent, never
+   *  an empty list): the page must not take it for an empty folder. */
+  unread?: boolean;
+  /** Read only because it was in `opened`: closing it is a page-only
+   *  change (back to `unread`, no disk read). */
+  onDemand?: boolean;
   children?: FSEntry[];
 }
 

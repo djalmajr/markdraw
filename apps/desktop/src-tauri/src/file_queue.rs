@@ -1049,7 +1049,16 @@ mod tests {
         let dir = tempdir().unwrap();
         let (new, old) = plant_pair(dir.path(), "notes.md");
         // The listing notes the pair, as the app does when the folder opens.
-        crate::read_dir_recursive(dir.path(), dir.path(), false, None).unwrap();
+        crate::read_dir_recursive(
+            dir.path(),
+            dir.path(),
+            &crate::ReadDirOptions {
+                include_hidden_entries: false,
+                respect_gitignore: false,
+                opened: &[],
+            },
+        )
+        .unwrap();
         let document = dir.path().join("notes.md");
         let held = hold(&document);
         let answer = recover(&page, &new, &old, &document);

@@ -148,13 +148,27 @@ mod window_caps;
 // `.cargo/config.toml` for the full status note.
 pub mod pure_helpers;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Debug)]
 pub struct DirEntry {
     pub name: String,
     pub kind: String,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<DirEntry>>,
+    /// A folder whose contents were not read: `children` is `None` and the
+    /// page must not take it for an empty folder. A folder that was read
+    /// always carries `children`, also when it is empty.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    /// A folder read only because it was in `opened`: its `children`
+    /// came from the first level, not from a walk. Closing it is a
+    /// page-only change (it goes back to `unread`, no disk read).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_demand: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Serialize, Clone)]
@@ -196,26 +210,108 @@ pub const HIDDEN_TOOL_DIRS: &[&str] = &[
     ".nyc_output",
 ];
 
-/// Builds an `ignore::gitignore::Gitignore` matcher rooted at `base`.
-/// The matcher reads `<base>/.gitignore` (the `ignore` crate also
-/// honours nested `.gitignore` files automatically when paths under
-/// `base` are queried). When no `.gitignore` file exists or the
-/// matcher fails to build, returns the empty matcher — querying it
-/// is always a no-op, which keeps callers branch-free.
-pub fn build_gitignore_matcher(base: &Path) -> ignore::gitignore::Gitignore {
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(base);
-    let gitignore_path = base.join(".gitignore");
-    if gitignore_path.exists() {
-        // `add` only returns an Option<Error> — we discard parse
-        // errors in malformed files rather than failing the whole
-        // `read_dir`. Worst case is the file tree shows entries the
-        // user expected to be hidden, which they can recover from
-        // by fixing the .gitignore.
-        let _ = builder.add(gitignore_path);
+/// One `.gitignore`-style file, matched against paths under `base`. The
+/// `ignore` crate does not load nested files for a single matcher, so the
+/// walk keeps a stack of these — one per folder on the way in — and the
+/// deepest layer that decides a path wins, as in git.
+fn gitignore_from_file(base: &Path, file: &Path) -> Option<ignore::gitignore::Gitignore> {
+    if !file.is_file() {
+        return None;
     }
-    builder
-        .build()
-        .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty())
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(base);
+    // `add` only returns an Option<Error> — we discard parse errors in
+    // malformed files rather than failing the whole `read_dir`. Worst
+    // case is the file tree shows entries the user expected to be hidden.
+    let _ = builder.add(file);
+    builder.build().ok()
+}
+
+/// The common dir of the repository at `dir` (its `.git/info/exclude`
+/// lives there), or `None` when `dir` is not a repository. A worktree's
+/// `.git` is a file pointing at its private git dir; the common dir is
+/// named by that dir's `commondir` file when there is one.
+fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    let meta = std::fs::symlink_metadata(&dot).ok()?;
+    if meta.is_dir() {
+        return Some(dot);
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = if Path::new(target).is_absolute() {
+        PathBuf::from(target)
+    } else {
+        dir.join(target)
+    };
+    if let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) {
+        let common = common.trim();
+        return Some(if Path::new(common).is_absolute() {
+            PathBuf::from(common)
+        } else {
+            gitdir.join(common)
+        });
+    }
+    Some(gitdir)
+}
+
+/// One link of the `.gitignore` stack: the files of one folder, and a
+/// reference to the stack above it. A folder shares its parent's stack
+/// instead of copying every ancestor's matcher, so a deep tree costs
+/// one reference per level, not a copy of the whole chain.
+struct GitignoreLayer {
+    /// The folder's own files, shallowest first (`.git/info/exclude`
+    /// then `.gitignore` for a repository).
+    own: Vec<std::rc::Rc<ignore::gitignore::Gitignore>>,
+    parent: Option<std::rc::Rc<GitignoreLayer>>,
+}
+type GitignoreStack = std::rc::Rc<GitignoreLayer>;
+
+/// The stack for a folder that is entered: a repository starts again
+/// (the rules of folders outside it do not enter it), with its
+/// `.git/info/exclude` first and its own `.gitignore` after it; any
+/// other folder keeps the stack above it and adds its own file.
+fn gitignore_layers(dir: &Path, parent: Option<GitignoreStack>) -> GitignoreStack {
+    let mut own = Vec::new();
+    if let Some(common) = git_common_dir(dir) {
+        if let Some(exclude) = gitignore_from_file(dir, &common.join("info").join("exclude")) {
+            own.push(std::rc::Rc::new(exclude));
+        }
+        if let Some(own_file) = gitignore_from_file(dir, &dir.join(".gitignore")) {
+            own.push(std::rc::Rc::new(own_file));
+        }
+        return std::rc::Rc::new(GitignoreLayer { own, parent: None });
+    }
+    if let Some(own_file) = gitignore_from_file(dir, &dir.join(".gitignore")) {
+        own.push(std::rc::Rc::new(own_file));
+    }
+    if own.is_empty() {
+        if let Some(parent) = parent {
+            return parent;
+        }
+    }
+    std::rc::Rc::new(GitignoreLayer { own, parent })
+}
+
+/// Whether the stack ignores `path`: the deepest layer that decides it
+/// wins; a `!` in a deeper file takes back what an outer rule ignored.
+fn is_gitignored(stack: &GitignoreStack, path: &Path, is_dir: bool) -> bool {
+    let mut layer = Some(stack.clone());
+    while let Some(current) = layer {
+        for own in current.own.iter().rev() {
+            let matched = own.matched(path, is_dir);
+            if matched.is_ignore() {
+                return true;
+            }
+            if matched.is_whitelist() {
+                return false;
+            }
+        }
+        layer = current.parent.clone();
+    }
+    false
 }
 
 /// Whether the system refuses to list `dir` for lack of permission.
@@ -223,11 +319,242 @@ fn is_closed_to_us(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
-pub fn read_dir_recursive(
+pub struct ReadDirOptions<'a> {
+    pub include_hidden_entries: bool,
+    pub respect_gitignore: bool,
+    /// Workspace-relative paths of folders the person has opened: each one
+    /// that would come unread comes with its first level instead.
+    pub opened: &'a [String],
+}
+
+/// More than this many entries inside a hidden folder, and the folder
+/// comes unread instead of walked.
+const HIDDEN_ENTRY_LIMIT: usize = 2_000;
+
+/// Whether `dir` holds more than `limit` entries in its whole subtree.
+/// Stops as soon as the count passes the limit, so a huge hidden folder
+/// costs at most `limit + 1` entry reads. Symlinks are not followed.
+fn exceeds_entry_limit(dir: &Path, limit: usize) -> bool {
+    let mut count = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            count += 1;
+            if count > limit {
+                return true;
+            }
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
+fn unread_dir(name: String, path: String) -> DirEntry {
+    DirEntry {
+        name,
+        kind: "directory".into(),
+        path,
+        children: None,
+        unread: true,
+        on_demand: false,
+    }
+}
+
+fn file_entry(name: String, path: String) -> DirEntry {
+    DirEntry {
+        name,
+        kind: "file".into(),
+        path,
+        children: None,
+        unread: false,
+        on_demand: false,
+    }
+}
+
+fn on_demand_dir(name: String, path: String, children: Vec<DirEntry>) -> DirEntry {
+    DirEntry {
+        name,
+        kind: "directory".into(),
+        path,
+        children: Some(children),
+        unread: false,
+        on_demand: true,
+    }
+}
+
+fn read_dir_entry(name: String, path: String, children: Vec<DirEntry>) -> DirEntry {
+    DirEntry {
+        name,
+        kind: "directory".into(),
+        path,
+        children: Some(children),
+        unread: false,
+        on_demand: false,
+    }
+}
+
+/// The first level of an opened unread folder: its files, and every
+/// subfolder as unread — inside an ignored folder no subfolder is read
+/// either, unless it is opened too (any depth, each level read when it
+/// is opened). No gitignore filtering: the person opened this folder.
+/// Entries read here are `on_demand`: closing them is page-only.
+fn read_one_level(
     dir: &Path,
     base: &Path,
     include_hidden_entries: bool,
-    ignore_matcher: Option<&ignore::gitignore::Gitignore>,
+    opened: &std::collections::HashSet<&str>,
+) -> Result<Vec<DirEntry>, String> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if safe_write::is_temporary(&entry.file_name()) {
+            crash_recovery::note(dir, &entry.file_name());
+            continue;
+        }
+        if name.starts_with('.') && !include_hidden_entries {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        let entry_path = entry.path();
+        let rel_path = entry_path
+            .strip_prefix(base)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if file_type.is_dir() {
+            if opened.contains(rel_path.as_str()) {
+                let children = match read_one_level(
+                    &entry_path,
+                    base,
+                    include_hidden_entries,
+                    opened,
+                ) {
+                    Ok(children) => children,
+                    // An opened folder the system refuses comes read and
+                    // empty, as the others do — not unread for ever.
+                    Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
+                    Err(error) => return Err(error),
+                };
+                entries.push(on_demand_dir(name, rel_path, children));
+            } else {
+                entries.push(unread_dir(name, rel_path));
+            }
+        } else if file_type.is_file() {
+            entries.push(file_entry(name, rel_path));
+        }
+    }
+    sort_entries(&mut entries);
+    Ok(entries)
+}
+
+fn sort_entries(entries: &mut [DirEntry]) {
+    entries.sort_by(|a, b| {
+        if a.kind != b.kind {
+            if a.kind == "directory" {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        } else {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+        }
+    });
+}
+
+pub fn read_dir_recursive(
+    dir: &Path,
+    base: &Path,
+    options: &ReadDirOptions,
+) -> Result<Vec<DirEntry>, String> {
+    // The rules are read in both states of the option: it says only
+    // whether an ignored entry is hidden or shown closed (unread).
+    // The opened set is one HashSet for the whole read: after "Expand
+    // all" it holds thousands of paths, and each entry looks in it.
+    let opened: std::collections::HashSet<&str> =
+        options.opened.iter().map(String::as_str).collect();
+    let stack = gitignore_layers(dir, None);
+    read_dir_walk(dir, base, options, &stack, &opened)
+}
+
+/// What a folder in the walk does: decided once, then acted on once.
+#[derive(PartialEq, Eq, Debug)]
+enum FolderAction {
+    /// Not in the tree at all.
+    Hidden,
+    /// Shown closed: `unread`, no children.
+    Closed,
+    /// In `opened`: first level only, `on_demand`.
+    OneLevel,
+    /// Walked in full.
+    Walk,
+}
+
+/// Decide for one folder. Hide means hide, also when it is in `opened`:
+/// with "Respect .gitignore" on an ignored folder never shows, and a
+/// folder of `ALWAYS_IGNORED_DIRS` never shows either.
+fn decide_folder(
+    name: &str,
+    entry_path: &Path,
+    rel_path: &str,
+    options: &ReadDirOptions,
+    stack: &GitignoreStack,
+    opened: &std::collections::HashSet<&str>,
+) -> FolderAction {
+    if ALWAYS_IGNORED_DIRS.contains(&name) && options.respect_gitignore {
+        return FolderAction::Hidden;
+    }
+    if !options.include_hidden_entries && HIDDEN_TOOL_DIRS.contains(&name) {
+        return FolderAction::Hidden;
+    }
+    if name == ".git" {
+        return if opened.contains(rel_path) {
+            FolderAction::OneLevel
+        } else {
+            FolderAction::Closed
+        };
+    }
+    if is_gitignored(stack, entry_path, true) {
+        if options.respect_gitignore {
+            return FolderAction::Hidden;
+        }
+        return if opened.contains(rel_path) {
+            FolderAction::OneLevel
+        } else {
+            FolderAction::Closed
+        };
+    }
+    if ALWAYS_IGNORED_DIRS.contains(&name) {
+        return if opened.contains(rel_path) {
+            FolderAction::OneLevel
+        } else {
+            FolderAction::Closed
+        };
+    }
+    if options.include_hidden_entries
+        && name.starts_with('.')
+        && exceeds_entry_limit(entry_path, HIDDEN_ENTRY_LIMIT)
+    {
+        return if opened.contains(rel_path) {
+            FolderAction::OneLevel
+        } else {
+            FolderAction::Closed
+        };
+    }
+    FolderAction::Walk
+}
+
+fn read_dir_walk(
+    dir: &Path,
+    base: &Path,
+    options: &ReadDirOptions,
+    stack: &GitignoreStack,
+    opened: &std::collections::HashSet<&str>,
 ) -> Result<Vec<DirEntry>, String> {
     let mut entries = Vec::new();
     let read = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
@@ -245,7 +572,7 @@ pub fn read_dir_recursive(
         }
 
         // Hidden files (dotfiles) — skipped unless the user wants to see them.
-        if name.starts_with('.') && !include_hidden_entries {
+        if name.starts_with('.') && !options.include_hidden_entries {
             continue;
         }
 
@@ -258,65 +585,47 @@ pub fn read_dir_recursive(
             .replace('\\', "/");
 
         if file_type.is_dir() {
-            // Bulky build/cache/deps dirs: ALWAYS skipped — these would freeze
-            // the UI if walked, and aren't useful in a markdown editor.
-            if ALWAYS_IGNORED_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            // Tool dotfile dirs (.git, .vscode, …): skipped unless show hidden.
-            if !include_hidden_entries && HIDDEN_TOOL_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            // Gitignore — applied AFTER the hard-coded skip lists so the
-            // worst-case freeze guards keep firing even when the user
-            // toggled the gitignore filter off.
-            if let Some(matcher) = ignore_matcher {
-                if matcher.matched(&entry_path, true).is_ignore() {
-                    continue;
+            match decide_folder(&name, &entry_path, &rel_path, options, stack, opened) {
+                FolderAction::Hidden => continue,
+                FolderAction::Closed => entries.push(unread_dir(name, rel_path)),
+                FolderAction::OneLevel => {
+                    // An opened folder the system refuses comes read and
+                    // empty, as the others do — not unread for ever.
+                    let children = match read_one_level(
+                        &entry_path,
+                        base,
+                        options.include_hidden_entries,
+                        opened,
+                    ) {
+                        Ok(children) => children,
+                        Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
+                        Err(error) => return Err(error),
+                    };
+                    entries.push(on_demand_dir(name, rel_path, children));
+                }
+                FolderAction::Walk => {
+                    let child_stack = gitignore_layers(&entry_path, Some(stack.clone()));
+                    let children =
+                        match read_dir_walk(&entry_path, base, options, &child_stack, opened) {
+                            Ok(children) => children,
+                            // One folder that the system does not let the person read
+                            // comes with nothing in it; it does not take the others along.
+                            Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
+                            Err(error) => return Err(error),
+                        };
+                    entries.push(read_dir_entry(name, rel_path, children));
                 }
             }
-            let children =
-                match read_dir_recursive(&entry_path, base, include_hidden_entries, ignore_matcher)
-                {
-                    Ok(children) => children,
-                    // One folder that the system does not let the person read
-                    // comes with nothing in it; it does not take the others along.
-                    Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
-                    Err(error) => return Err(error),
-                };
-            entries.push(DirEntry {
-                name,
-                kind: "directory".into(),
-                path: rel_path,
-                children: Some(children),
-            });
         } else if file_type.is_file() {
-            if let Some(matcher) = ignore_matcher {
-                if matcher.matched(&entry_path, false).is_ignore() {
-                    continue;
-                }
+            // Ignored files hide only with the option on; off, they show.
+            if options.respect_gitignore && is_gitignored(stack, &entry_path, false) {
+                continue;
             }
-            entries.push(DirEntry {
-                name,
-                kind: "file".into(),
-                path: rel_path,
-                children: None,
-            });
+            entries.push(file_entry(name, rel_path));
         }
     }
 
-    entries.sort_by(|a, b| {
-        if a.kind != b.kind {
-            if a.kind == "directory" {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
-            }
-        } else {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase())
-        }
-    });
-
+    sort_entries(&mut entries);
     Ok(entries)
 }
 
@@ -413,19 +722,16 @@ async fn read_dir(
     path: String,
     include_hidden_entries: Option<bool>,
     respect_gitignore: Option<bool>,
+    opened: Option<Vec<String>>,
 ) -> Result<Vec<DirEntry>, String> {
     let path = PathBuf::from(&path);
-    let matcher = if respect_gitignore.unwrap_or(false) {
-        Some(build_gitignore_matcher(&path))
-    } else {
-        None
+    let opened = opened.unwrap_or_default();
+    let options = ReadDirOptions {
+        include_hidden_entries: include_hidden_entries.unwrap_or(false),
+        respect_gitignore: respect_gitignore.unwrap_or(false),
+        opened: &opened,
     };
-    read_dir_recursive(
-        &path,
-        &path,
-        include_hidden_entries.unwrap_or(false),
-        matcher.as_ref(),
-    )
+    read_dir_recursive(&path, &path, &options)
 }
 
 #[tauri::command]
@@ -3148,6 +3454,22 @@ mod tests {
         entries.iter().map(|e| e.name.as_str()).collect()
     }
 
+    fn opts(hidden: bool, respect: bool) -> ReadDirOptions<'static> {
+        ReadDirOptions {
+            include_hidden_entries: hidden,
+            respect_gitignore: respect,
+            opened: &[],
+        }
+    }
+
+    fn opts_opened<'a>(hidden: bool, respect: bool, opened: &'a [String]) -> ReadDirOptions<'a> {
+        ReadDirOptions {
+            include_hidden_entries: hidden,
+            respect_gitignore: respect,
+            opened,
+        }
+    }
+
     #[test]
     fn create_file_makes_an_empty_file() {
         let dir = tempdir().unwrap();
@@ -3928,7 +4250,7 @@ mod tests {
         fs::create_dir(root.join("zfolder")).unwrap();
         fs::create_dir(root.join("alpha-folder")).unwrap();
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         assert_eq!(
             names(&entries),
             vec!["alpha-folder", "zfolder", "apple.md", "zebra.md"]
@@ -3950,15 +4272,15 @@ mod tests {
         touch(&root.join(".secret"));
         touch(&root.join("README.md"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         assert_eq!(names(&entries), vec!["README.md"]);
 
-        let entries = read_dir_recursive(root, root, true, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
         assert_eq!(names(&entries), vec![".secret", "README.md"]);
     }
 
     #[test]
-    fn read_dir_always_skips_bulky_dirs_even_with_hidden_on() {
+    fn read_dir_bulky_dirs_come_unread_when_respect_is_off() {
         let dir = tempdir().unwrap();
         let root = dir.path();
         for ignored in ALWAYS_IGNORED_DIRS {
@@ -3967,7 +4289,19 @@ mod tests {
         }
         touch(&root.join("README.md"));
 
-        let entries = read_dir_recursive(root, root, true, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        // Shown closed (unread), never walked: each carries no children.
+        assert_eq!(entries.len(), ALWAYS_IGNORED_DIRS.len() + 1);
+        for entry in entries.iter().filter(|e| e.kind == "directory") {
+            assert!(
+                entry.unread && entry.children.is_none(),
+                "bulky dir {0} should be unread: {entry:?}",
+                entry.name
+            );
+        }
+        assert!(names(&entries).contains(&"README.md"));
+        // With gitignore respected they stay hidden, as before.
+        let entries = read_dir_recursive(root, root, &opts(true, true)).unwrap();
         assert_eq!(names(&entries), vec!["README.md"]);
     }
 
@@ -3979,14 +4313,24 @@ mod tests {
         fs::create_dir(root.join(".vscode")).unwrap();
         touch(&root.join("README.md"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         assert_eq!(names(&entries), vec!["README.md"]);
 
-        let entries = read_dir_recursive(root, root, true, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
         let entry_names = names(&entries);
         assert!(entry_names.contains(&".git"));
         assert!(entry_names.contains(&".vscode"));
         assert!(entry_names.contains(&"README.md"));
+        let git = entries.iter().find(|e| e.name == ".git").unwrap();
+        assert!(
+            git.unread && git.children.is_none(),
+            ".git always comes unread: {git:?}"
+        );
+        let vscode = entries.iter().find(|e| e.name == ".vscode").unwrap();
+        assert!(
+            !vscode.unread && vscode.children.is_some(),
+            ".vscode is read when hidden is on: {vscode:?}"
+        );
     }
 
     #[test]
@@ -3996,7 +4340,7 @@ mod tests {
         fs::create_dir(root.join("docs")).unwrap();
         touch(&root.join("docs").join("guide.adoc"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         let docs = entries.iter().find(|e| e.name == "docs").unwrap();
         let children = docs.children.as_ref().unwrap();
         assert_eq!(children.len(), 1);
@@ -4013,7 +4357,7 @@ mod tests {
         fs::create_dir_all(&deep).unwrap();
         touch(&deep.join("leaf.md"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         let a = entries.iter().find(|e| e.name == "a").unwrap();
         let b = a
             .children
@@ -4048,8 +4392,7 @@ mod tests {
         touch(&root.join("debug.log"));
         touch(&root.join("README.md"));
 
-        let matcher = build_gitignore_matcher(root);
-        let entries = read_dir_recursive(root, root, false, Some(&matcher)).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
         let entry_names = names(&entries);
         assert!(
             entry_names.contains(&"README.md"),
@@ -4058,7 +4401,7 @@ mod tests {
         );
         assert!(
             !entry_names.contains(&"ignored"),
-            "directory rule must skip the dir entry"
+            "directory rule must hide the dir entry when respect is on"
         );
         assert!(
             !entry_names.contains(&"debug.log"),
@@ -4067,27 +4410,562 @@ mod tests {
     }
 
     #[test]
-    fn read_dir_ignores_gitignore_when_matcher_is_none() {
-        // Mutation captured: a "matcher is always applied" bug (e.g. an
-        // internal `unwrap_or_else(|| build_gitignore_matcher(base))`)
-        // would filter even with the user-facing toggle off. Probing
-        // with `None` confirms the gitignore path is opt-in.
+    fn read_dir_opened_ignored_folder_stays_hidden_when_respect_is_on() {
+        // Hide means hide, also when the folder is in `opened`: the
+        // person opened it, then turned the option on — it never shows.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), b"ignored/\n").unwrap();
+        touch(&root.join("ignored").join("inside.md"));
+        touch(&root.join("node_modules").join("pkg.json"));
+        touch(&root.join("plain.md"));
+        let opened = vec!["ignored".to_string(), "node_modules".to_string()];
+        let entries = read_dir_recursive(root, root, &opts_opened(false, true, &opened)).unwrap();
+        assert_eq!(names(&entries), vec!["plain.md"]);
+        // With the option off, the same opened list reads their first level.
+        let entries = read_dir_recursive(root, root, &opts_opened(false, false, &opened)).unwrap();
+        assert_eq!(names(&entries), vec!["ignored", "node_modules", "plain.md"]);
+        assert!(find_entry(&entries, "ignored").on_demand);
+        assert!(find_entry(&entries, "node_modules").on_demand);
+    }
+
+    #[test]
+    fn read_dir_ignored_folder_unread_when_respect_is_off() {
+        // The rules are read in both states: off, an ignored folder is
+        // shown closed (unread) and an ignored file shows as today.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), b"ignored/\n*.log\n").unwrap();
+        fs::create_dir(root.join("ignored")).unwrap();
+        touch(&root.join("ignored").join("inside.md"));
+        touch(&root.join("debug.log"));
+        touch(&root.join("README.md"));
+
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
+        let ignored = find_entry(&entries, "ignored");
+        assert!(
+            ignored.unread && ignored.children.is_none(),
+            "an ignored folder comes unread with respect off: {ignored:?}"
+        );
+        assert!(names(&entries).contains(&"debug.log"));
+        assert!(names(&entries).contains(&"README.md"));
+    }
+
+    fn find_entry<'a>(entries: &'a [DirEntry], path: &str) -> &'a DirEntry {
+        entries
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("no entry {path} in {entries:?}"))
+    }
+
+    #[test]
+    fn read_dir_unread_has_no_children_and_read_folders_always_have_children() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("empty")).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        let empty = find_entry(&entries, "empty");
+        assert!(!empty.unread, "a read folder is not unread: {empty:?}");
+        assert!(
+            empty.children.as_ref().map(Vec::len) == Some(0),
+            "an empty read folder carries children: {empty:?}"
+        );
+        let git = find_entry(&entries, ".git");
+        assert!(git.unread && git.children.is_none(), ".git is unread: {git:?}");
+    }
+
+    #[test]
+    fn read_dir_opened_unread_folder_gets_first_level_only() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("node_modules").join("pkg.json"));
+        touch(&root.join("node_modules").join("sub").join("deep.md"));
+        let closed = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        assert!(find_entry(&closed, "node_modules").unread);
+        let opened = vec!["node_modules".to_string()];
+        let entries = read_dir_recursive(root, root, &opts_opened(true, false, &opened)).unwrap();
+        let nm = find_entry(&entries, "node_modules");
+        assert!(!nm.unread, "an opened folder is read: {nm:?}");
+        assert!(nm.on_demand, "an opened folder is marked on_demand: {nm:?}");
+        let children = nm.children.as_ref().unwrap();
+        assert_eq!(names(children), vec!["sub", "pkg.json"]);
+        let sub = find_entry(children, "node_modules/sub");
+        assert!(
+            sub.unread && sub.children.is_none(),
+            "inside an opened unread folder every subfolder stays unread: {sub:?}"
+        );
+        // Without the opened list the folder is unread again.
+        let again = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        assert!(find_entry(&again, "node_modules").unread);
+    }
+
+    #[test]
+    fn read_dir_hidden_folder_over_limit_comes_unread() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        for i in 0..(HIDDEN_ENTRY_LIMIT + 1) {
+            touch(&root.join(".big").join(format!("f{i:04}.md")));
+        }
+        touch(&root.join(".small").join("one.md"));
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        let big = find_entry(&entries, ".big");
+        assert!(big.unread && big.children.is_none(), ".big is unread: {big:?}");
+        let small = find_entry(&entries, ".small");
+        assert!(!small.unread && small.children.is_some(), ".small is read: {small:?}");
+    }
+
+    #[test]
+    fn read_dir_four_option_states() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), b"ignored/\n").unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join(".vscode")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::create_dir(root.join("ignored")).unwrap();
+        touch(&root.join("ignored").join("inside.md"));
+        touch(&root.join("plain.md"));
+        // Show Hidden off, Respect on: the tree of today (ignored is hidden).
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        assert_eq!(names(&entries), vec!["plain.md"]);
+        // Show Hidden on, Respect on: .git unread, node_modules hidden, ignored hidden.
+        let entries = read_dir_recursive(root, root, &opts(true, true)).unwrap();
+        assert!(find_entry(&entries, ".git").unread);
+        assert!(!names(&entries).contains(&"node_modules"));
+        assert!(!names(&entries).contains(&"ignored"));
+        // Show Hidden off, Respect off: node_modules and ignored unread.
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
+        assert!(find_entry(&entries, "node_modules").unread);
+        assert!(find_entry(&entries, "ignored").unread);
+        // Show Hidden on, Respect off: .git, node_modules and ignored unread.
+        let entries = read_dir_recursive(root, root, &opts(true, false)).unwrap();
+        assert!(find_entry(&entries, ".git").unread);
+        assert!(find_entry(&entries, "node_modules").unread);
+        assert!(find_entry(&entries, "ignored").unread);
+    }
+
+    #[test]
+    fn read_dir_opened_folders_open_at_any_depth() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("node_modules/a/b/leaf.md"));
+        touch(&root.join("node_modules/a/mid.md"));
+        touch(&root.join("node_modules/top.md"));
+        // Only the top opened: `a` stays unread.
+        let opened = vec!["node_modules".to_string()];
+        let entries = read_dir_recursive(root, root, &opts_opened(true, false, &opened)).unwrap();
+        let nm = find_entry(&entries, "node_modules");
+        assert!(!nm.unread && nm.children.is_some());
+        assert!(find_entry(nm.children.as_ref().unwrap(), "node_modules/a").unread);
+        // Two levels opened: `b` stays unread, `mid.md` is read.
+        let opened = vec!["node_modules".to_string(), "node_modules/a".to_string()];
+        let entries = read_dir_recursive(root, root, &opts_opened(true, false, &opened)).unwrap();
+        let a = find_entry(
+            find_entry(&entries, "node_modules").children.as_ref().unwrap(),
+            "node_modules/a",
+        );
+        assert!(!a.unread, "a is opened: {a:?}");
+        assert_eq!(names(a.children.as_ref().unwrap()), vec!["b", "mid.md"]);
+        assert!(find_entry(a.children.as_ref().unwrap(), "node_modules/a/b").unread);
+        // All three opened: the leaf is read.
+        let opened = vec![
+            "node_modules".to_string(),
+            "node_modules/a".to_string(),
+            "node_modules/a/b".to_string(),
+        ];
+        let entries = read_dir_recursive(root, root, &opts_opened(true, false, &opened)).unwrap();
+        let b = find_entry(
+            find_entry(
+                find_entry(&entries, "node_modules").children.as_ref().unwrap(),
+                "node_modules/a",
+            )
+            .children
+            .as_ref()
+            .unwrap(),
+            "node_modules/a/b",
+        );
+        assert!(!b.unread, "b is opened: {b:?}");
+        assert_eq!(names(b.children.as_ref().unwrap()), vec!["leaf.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_dir_opened_unreadable_folder_comes_read_and_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let closed = root.join("node_modules");
+        fs::create_dir(&closed).unwrap();
+        touch(&closed.join("inside.md"));
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let opened = vec!["node_modules".to_string()];
+        let entries = read_dir_recursive(root, root, &opts_opened(true, false, &opened));
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+        let entries = entries.unwrap();
+        let nm = find_entry(&entries, "node_modules");
+        assert!(
+            !nm.unread && nm.children.as_ref().map(Vec::len) == Some(0),
+            "an opened unreadable folder comes read and empty: {nm:?}"
+        );
+    }
+
+    #[test]
+    fn read_dir_nested_gitignore_negation_and_nested_repo_reset() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), b"*.log\nsecret.md\n").unwrap();
+        fs::create_dir_all(root.join("inner/.git")).unwrap();
+        fs::write(root.join("inner/.gitignore"), b"other.md\n").unwrap();
+        touch(&root.join("debug.log"));
+        touch(&root.join("secret.md"));
+        touch(&root.join("inner/keep.log"));
+        touch(&root.join("inner/other.log"));
+        touch(&root.join("inner/other.md"));
+        touch(&root.join("inner/secret.md"));
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        assert!(!names(&entries).contains(&"debug.log"));
+        assert!(!names(&entries).contains(&"secret.md"));
+        let inner = find_entry(&entries, "inner");
+        let inner_names = names(inner.children.as_ref().unwrap());
+        // Nested repo: root's *.log and secret.md rules do not enter it.
+        assert!(inner_names.contains(&"keep.log"), "inner: {inner_names:?}");
+        assert!(inner_names.contains(&"other.log"), "inner: {inner_names:?}");
+        assert!(inner_names.contains(&"secret.md"), "inner: {inner_names:?}");
+        assert!(!inner_names.contains(&"other.md"), "inner: {inner_names:?}");
+        // Without a nested repo, a deeper .gitignore takes back an outer rule.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), b"*.log\n").unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/.gitignore"), b"!keep.log\n").unwrap();
+        touch(&root.join("sub/keep.log"));
+        touch(&root.join("sub/other.log"));
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        let sub = find_entry(&entries, "sub");
+        assert_eq!(names(sub.children.as_ref().unwrap()), vec!["keep.log"]);
+    }
+
+    #[test]
+    fn read_dir_info_exclude_and_worktree_common_dir() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), b"excluded.md\n").unwrap();
+        touch(&root.join("excluded.md"));
+        touch(&root.join("kept.md"));
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        assert_eq!(names(&entries), vec!["kept.md"]);
+        // A worktree: .git is a file, info/exclude lives in the common dir.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let real = dir.path().join("real-git");
+        fs::create_dir_all(real.join("info")).unwrap();
+        fs::write(real.join("info/exclude"), b"worktree-only.md\n").unwrap();
+        let wt = root.join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", real.display())).unwrap();
+        touch(&wt.join("worktree-only.md"));
+        touch(&wt.join("kept.md"));
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        let wt_entry = find_entry(&entries, "wt");
+        assert_eq!(names(wt_entry.children.as_ref().unwrap()), vec!["kept.md"]);
+    }
+
+    /// `git` in `root` and nowhere else. In a hook of git the environment names the
+    /// repository of the commit, and `git init` would change that one.
+    fn git_in(root: &Path) -> std::process::Command {
+        let mut git = std::process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(name);
+            }
+        }
+        // The rules of the person who runs the test do not count.
+        git.args(["-c", "core.excludesFile="]).current_dir(root);
+        git
+    }
+
+    #[test]
+    fn read_dir_matches_git_check_ignore() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            eprintln!("git not available, skipping check-ignore comparison");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let init = git_in(root).args(["init", "-q"]).status().unwrap();
+        assert!(init.success());
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), b"local.md\n").unwrap();
+        let cases: &[(&str, bool)] = &[
+            ("debug.log", true),
+            ("keep.log", false),
+            ("notes.md", false),
+            ("docs/draft.md", true),
+            ("docs/keep.md", false),
+            ("docs/inner/draft.md", false),
+            ("docs/inner/note.md", false),
+            ("local.md", true),
+            ("build/out.md", true),
+            ("src/main.md", false),
+            ("src/debug.log", true),
+            ("data.bin", false),
+            ("docs/.gitignore", false),
+            ("docs/inner/.gitignore", false),
+            ("build.md", false),
+            ("docs/build.md", false),
+        ];
+        // The cases include the .gitignore files themselves; touch them
+        // first so the rules below are not wiped by the empty write.
+        for (path, _) in cases {
+            touch(&root.join(path));
+        }
+        fs::write(root.join(".gitignore"), b"*.log\nbuild/\n!keep.log\n").unwrap();
+        fs::write(root.join("docs/.gitignore"), b"draft.md\n").unwrap();
+        fs::write(root.join("docs/inner/.gitignore"), b"!draft.md\n").unwrap();
+        // Directories in the fixture: build/ and docs/inner are ignored by
+        // pattern or not; git check-ignore answers for the file paths above.
+        for (path, expected) in cases {
+            let status = git_in(root)
+                .args(["check-ignore", "-q", "--", path])
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.success(),
+                *expected,
+                "git check-ignore disagrees with fixture for {path}"
+            );
+        }
+        let entries = read_dir_recursive(root, root, &opts(true, true)).unwrap();
+        for (path, expected) in cases {
+            // A file in the tree means git did not ignore it; absence means it did.
+            let present = find_in_entries(&entries, path).is_some();
+            assert_eq!(
+                present,
+                !*expected,
+                "read_dir disagrees with git check-ignore for {path}: present={present}"
+            );
+        }
+        // `build/` is also an ALWAYS_IGNORED_DIRS name, and with gitignore
+        // respected those stay hidden (the git-ignored-unread case is the
+        // `ignored` folder of read_dir_respects_gitignore_when_matcher_is_supplied).
+        assert!(
+            !names(&entries).contains(&"build"),
+            "build/ stays hidden when respect is on: {:?}",
+            names(&entries)
+        );
+    }
+
+    /// L7 measure: a synthetic folder of 60 repositories, 359
+    /// `.gitignore` files, a `.git` with 18,000 files, a hidden folder
+    /// with 45,000 files, another hidden folder with 200,000 files in
+    /// 60,000 folders, and 7,300 documents. No real folder or client
+    /// names. Ignored: building the fixture writes ~280k files.
+    /// Run with `cargo test --lib read_dir_large_folders -- --ignored
+    /// --nocapture`. The "before" column is a naive walk that reads
+    /// everything (what the page used to get); the four option states
+    /// are the new `read_dir`. The answer with Show Hidden on must
+    /// stay under 3 MB and under 500 ms.
+    #[test]
+    #[ignore]
+    fn read_dir_large_folders_stays_under_budget() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let mut gitignores = 0usize;
+        for repo in 0..60 {
+            let repo_dir = root.join(format!("repo-{repo:02}"));
+            fs::create_dir_all(repo_dir.join(".git/objects")).unwrap();
+            for i in 0..3 {
+                touch(&repo_dir.join(".git/objects").join(format!("obj-{i}.bin")));
+            }
+            fs::write(repo_dir.join(".gitignore"), b"*.log\n").unwrap();
+            gitignores += 1;
+            for sub in 0..4 {
+                fs::create_dir_all(repo_dir.join(format!("sub-{sub}"))).unwrap();
+                fs::write(repo_dir.join(format!("sub-{sub}/.gitignore")), b"*.tmp\n").unwrap();
+                gitignores += 1;
+            }
+            if repo < 59 {
+                fs::create_dir_all(repo_dir.join("deep/nest")).unwrap();
+                fs::write(repo_dir.join("deep/nest/.gitignore"), b"*.tmp\n").unwrap();
+                gitignores += 1;
+            }
+            touch(&repo_dir.join("doc.md"));
+        }
+        assert_eq!(gitignores, 359);
+        // A visible ignored folder of 50,000 files: unread with respect
+        // off, hidden with it on (P2). Ignored by the root .gitignore.
+        fs::write(root.join(".gitignore"), b"ignored-big/\n").unwrap();
+        for i in 0..50_000 {
+            touch(&root.join("ignored-big").join(format!("i-{i:05}.md")));
+        }
+        for i in 0..18_000 {
+            touch(&root.join(".git").join(format!("obj-{i:05}.bin")));
+        }
+        for i in 0..45_000 {
+            touch(&root.join(".cache-big").join(format!("c-{i:05}.md")));
+        }
+        for folder in 0..60_000 {
+            let sub = root.join(".vault-big").join(format!("f-{folder:05}"));
+            fs::create_dir_all(&sub).unwrap();
+            for file in 0..(if folder % 3 == 0 { 4 } else { 3 }) {
+                touch(&sub.join(format!("n-{file}.md")));
+            }
+        }
+        for i in 0..7_300 {
+            touch(&root.join(format!("doc-{i:04}.md")));
+        }
+        let count_entries = |entries: &[DirEntry]| count_dir_entries(entries);
+        // Before: walk everything with no unread rule, build the whole
+        // answer, serialize it, measure. This is what the page used to get.
+        fn naive_entries(dir: &Path, base: &Path) -> Vec<DirEntry> {
+            let mut entries = Vec::new();
+            let Ok(read) = std::fs::read_dir(dir) else {
+                return entries;
+            };
+            for entry in read.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let path = entry
+                    .path()
+                    .strip_prefix(base)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    entries.push(read_dir_entry(
+                        name,
+                        path,
+                        naive_entries(&entry.path(), base),
+                    ));
+                } else if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    entries.push(file_entry(name, path));
+                }
+            }
+            entries
+        }
+        let start = std::time::Instant::now();
+        let naive = naive_entries(root, root);
+        let naive_bytes = serde_json::to_string(&naive).unwrap().len();
+        let naive_elapsed = start.elapsed();
+        eprintln!(
+            "L7 before (naive walk): entries={} bytes={naive_bytes} elapsed={naive_elapsed:?}",
+            count_dir_entries(&naive)
+        );
+        for (hidden, respect) in [(false, false), (false, true), (true, false), (true, true)] {
+            let start = std::time::Instant::now();
+            let entries = read_dir_recursive(root, root, &opts(hidden, respect)).unwrap();
+            let elapsed = start.elapsed();
+            let bytes = serde_json::to_string(&entries).unwrap().len();
+            eprintln!(
+                "L7 hidden={hidden} respect={respect}: entries={} bytes={bytes} elapsed={elapsed:?}",
+                count_entries(&entries)
+            );
+            if hidden {
+                assert!(
+                    bytes < 3_000_000,
+                    "hidden-on answer is {bytes} bytes, over 3 MB"
+                );
+                assert!(
+                    elapsed < std::time::Duration::from_millis(500),
+                    "hidden-on read took {elapsed:?}, over 500 ms"
+                );
+            }
+        }
+        // After "Expand all": 5,000 paths in `opened` (real subfolders
+        // and probe paths). The HashSet lookup keeps this fast.
+        let mut opened: Vec<String> = (0..60)
+            .flat_map(|repo| (0..4).map(move |sub| format!("repo-{repo:02}/sub-{sub}")))
+            .collect();
+        for i in 0..4_760 {
+            opened.push(format!("probe/f-{i:05}"));
+        }
+        assert_eq!(opened.len(), 5_000);
+        let start = std::time::Instant::now();
+        let entries = read_dir_recursive(root, root, &opts_opened(true, true, &opened)).unwrap();
+        let elapsed = start.elapsed();
+        let bytes = serde_json::to_string(&entries).unwrap().len();
+        eprintln!(
+            "L7 hidden=true respect=true opened=5000: entries={} bytes={bytes} elapsed={elapsed:?}",
+            count_dir_entries(&entries)
+        );
+        assert!(
+            bytes < 3_000_000 && elapsed < std::time::Duration::from_millis(500),
+            "opened=5000 answer: bytes={bytes} elapsed={elapsed:?}"
+        );
+    }
+
+    /// P9 scale: 60 repositories, each with 200 chains 10 folders deep,
+    /// every folder carrying its own `.gitignore` (120,000 folders). The
+    /// stack of rules is shared by reference, so entering a folder does
+    /// not copy its ancestors' matchers. Ignored: building the fixture
+    /// writes ~240k files. Run with `cargo test --lib
+    /// read_dir_stack_sharing_scales -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn read_dir_stack_sharing_scales() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        for repo in 0..60 {
+            let repo_dir = root.join(format!("repo-{repo:02}"));
+            fs::create_dir_all(repo_dir.join(".git")).unwrap();
+            fs::write(repo_dir.join(".gitignore"), b"*.log\n").unwrap();
+            for chain in 0..200 {
+                let mut path = repo_dir.join(format!("chain-{chain:03}"));
+                for depth in 0..10 {
+                    fs::create_dir_all(&path).unwrap();
+                    fs::write(path.join(".gitignore"), b"*.tmp\n").unwrap();
+                    touch(&path.join(format!("f{depth}.md")));
+                    path = path.join(format!("d{depth}"));
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!(
+            "P9 stack-sharing: repos=60 chains=12000 folders=120000 entries={} elapsed={elapsed:?}",
+            count_dir_entries(&entries)
+        );
+        assert_eq!(entries.len(), 60);
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "stack-sharing read took {elapsed:?}"
+        );
+    }
+
+    fn count_dir_entries(entries: &[DirEntry]) -> usize {
+        entries
+            .iter()
+            .map(|e| 1 + e.children.as_deref().map(count_dir_entries).unwrap_or(0))
+            .sum()
+    }
+
+    fn find_in_entries<'a>(entries: &'a [DirEntry], path: &str) -> Option<&'a DirEntry> {
+        entries.iter().find(|e| e.path == path).or_else(|| {
+            entries.iter().find_map(|e| e.children.as_ref().and_then(|c| find_in_entries(c, path)))
+        })
+    }
+
+    #[test]
+    fn read_dir_ignores_gitignore_when_respect_is_off() {
+        // Mutation captured: a "gitignore is always applied" bug would
+        // filter even with the user-facing toggle off. Probing with
+        // respect off confirms the gitignore path is opt-in.
         let dir = tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join(".gitignore"), b"debug.log\n").unwrap();
         touch(&root.join("debug.log"));
         touch(&root.join("README.md"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         let entry_names = names(&entries);
         assert!(entry_names.contains(&"debug.log"));
         assert!(entry_names.contains(&"README.md"));
     }
 
     #[test]
-    fn read_dir_gitignore_with_empty_matcher_filters_nothing() {
-        // Workspaces without a `.gitignore` end up with an empty
-        // matcher (per `build_gitignore_matcher`'s no-file fallback).
+    fn read_dir_gitignore_with_no_file_filters_nothing() {
+        // Workspaces without a `.gitignore` have no layer to match.
         // The toggle being ON for such a workspace must be a no-op,
         // not surprise the user by hiding random entries.
         let dir = tempdir().unwrap();
@@ -4095,8 +4973,7 @@ mod tests {
         touch(&root.join("notes.md"));
         touch(&root.join("debug.log"));
 
-        let matcher = build_gitignore_matcher(root);
-        let entries = read_dir_recursive(root, root, false, Some(&matcher)).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, true)).unwrap();
         assert_eq!(names(&entries), vec!["debug.log", "notes.md"]);
     }
 
@@ -4104,7 +4981,7 @@ mod tests {
     fn read_dir_returns_error_on_missing_directory() {
         let dir = tempdir().unwrap();
         let bogus = dir.path().join("does-not-exist");
-        let result = read_dir_recursive(&bogus, &bogus, false, None);
+        let result = read_dir_recursive(&bogus, &bogus, &opts(false, false));
         assert!(result.is_err());
     }
 
@@ -4120,8 +4997,8 @@ mod tests {
         fs::write(root.join("open/beside.md"), b"# beside\n").unwrap();
         fs::write(root.join("first.md"), b"# first\n").unwrap();
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-        let listed = read_dir_recursive(root, root, false, None);
-        let itself = read_dir_recursive(&closed, &closed, false, None);
+        let listed = read_dir_recursive(root, root, &opts(false, false));
+        let itself = read_dir_recursive(&closed, &closed, &opts(false, false));
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
 
         let entries = listed.unwrap();
@@ -4150,7 +5027,7 @@ mod tests {
         }
 
         let start = std::time::Instant::now();
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         let elapsed = start.elapsed();
 
         assert_eq!(entries.len(), 5_000, "all files should be visible");
@@ -4178,10 +5055,15 @@ mod tests {
         }
 
         let start = std::time::Instant::now();
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         let elapsed = start.elapsed();
 
-        assert_eq!(entries.len(), 1, "only README.md should be visible");
+        assert_eq!(entries.len(), 2, "README.md plus unread node_modules");
+        let nm = entries.iter().find(|e| e.name == "node_modules").unwrap();
+        assert!(
+            nm.unread && nm.children.is_none(),
+            "node_modules is unread, not walked: {nm:?}"
+        );
         assert!(
             elapsed < std::time::Duration::from_millis(50),
             "skipping node_modules took {elapsed:?} — filter regressed",
@@ -4456,7 +5338,7 @@ mod tests {
                 let _ = fs::create_dir(root.join(d));
             }
 
-            let entries = match read_dir_recursive(root, root, false, None) {
+            let entries = match read_dir_recursive(root, root, &opts(false, false)) {
                 Ok(e) => e,
                 Err(_) => return Ok(()), // tempdir collisions in the random set are fine
             };
@@ -6104,7 +6986,7 @@ mod tests {
         }
         fs::write(path.join("leaf.md"), b"# leaf\n").unwrap();
 
-        let result = read_dir_recursive(dir.path(), dir.path(), false, None);
+        let result = read_dir_recursive(dir.path(), dir.path(), &opts(false, false));
         assert!(result.is_ok());
     }
 
@@ -6116,7 +6998,7 @@ mod tests {
         touch(&root.join("apple.md"));
         touch(&root.join("Cherry.md"));
 
-        let entries = read_dir_recursive(root, root, false, None).unwrap();
+        let entries = read_dir_recursive(root, root, &opts(false, false)).unwrap();
         assert_eq!(names(&entries), vec!["apple.md", "Banana.md", "Cherry.md"]);
     }
 
@@ -6706,7 +7588,7 @@ mod tests {
         touch(&root.join("alpha.md"));
         touch(&root.join("bravo.md"));
 
-        let entries = super::read_dir(root.to_string_lossy().to_string(), None, None)
+        let entries = super::read_dir(root.to_string_lossy().to_string(), None, None, None)
             .await
             .unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();

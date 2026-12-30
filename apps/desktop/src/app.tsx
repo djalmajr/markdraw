@@ -21,6 +21,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { createAppState, holdsDocument, type FileToCopy, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
+import { createFileTreeExpansion } from "@markdraw/ui/composables/create-file-tree-expansion.ts";
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
@@ -1895,11 +1896,17 @@ export function App() {
     },
   });
 
+  // One truth for opened folders: the tree's expansion store. The host
+  // sends its open paths to `read_dir` on every read, so a folder that
+  // is expanded on the screen is never `unread` once the read ends, and
+  // a collapsed one is never in the list.
+  const fileTreeExpansion = createFileTreeExpansion();
   const folder = createFolder({
     rootPaths,
     setRootPaths,
     state: folderOpenerState,
     watcher,
+    openedFolders: (rootId) => fileTreeExpansion.openPaths(rootId),
     saveFailures,
     confirmDropText: (name) => confirm({
       title: m.save_changed_drop_title(),
@@ -4252,6 +4259,7 @@ export function App() {
         <WindowControls minimize={windowCaps().minimize} maximize={windowCaps().maximize} />
       )}
       <AppShell
+      expansion={fileTreeExpansion}
       state={state}
       hasRoot={rootPaths().size > 0}
       aiProviderLabel={aiProviderLabel()}
@@ -4468,6 +4476,8 @@ export function App() {
       }}
       onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries })}
       onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}
+      onOpenUnreadFolder={(rootId, path) => folder.openUnreadFolder(rootId, path)}
+      onCollapseOnDemand={(rootId, path) => folder.collapseOnDemand(rootId, path)}
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}
     />
     <UpdateAvailableDialog
