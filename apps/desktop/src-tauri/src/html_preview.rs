@@ -378,10 +378,13 @@ pub fn serve<R: Runtime>(
         return not_found();
     };
     let corp = cross_origin_policy(&request, inner.sandbox.contains(token));
+    let is_own = is_of_its_own_page(&request, |page| {
+        crate::page_access::is_page_of_app(app, page, windows)
+    });
     // Live overlay wins for the open file (shows unsaved edits). The entry doc
     // is HTML, never a CSS module or JS, so serve it verbatim.
     if let Some(content) = inner.overlay.get(token).and_then(|m| m.get(&rel)).cloned() {
-        if uses_sandbox(&content) {
+        if is_own && uses_sandbox(&content) {
             inner.sandbox.insert(token.to_owned());
         }
         return ok(
@@ -417,7 +420,9 @@ pub fn serve<R: Runtime>(
     let Ok(bytes) = std::fs::read(&canon) else {
         return not_found();
     };
-    if (is_html(&rel) || is_js_module(&rel)) && std::str::from_utf8(&bytes).is_ok_and(uses_sandbox)
+    if is_own
+        && (is_html(&rel) || is_js_module(&rel))
+        && std::str::from_utf8(&bytes).is_ok_and(uses_sandbox)
     {
         state.inner.lock().unwrap().sandbox.insert(token.to_owned());
     }
@@ -751,6 +756,21 @@ fn content_type_for(rel: &str) -> &'static str {
 /// that uses an isolated frame, written in the page or made by a script.
 fn uses_sandbox(text: &str) -> bool {
     text.to_ascii_lowercase().contains("sandbox")
+}
+
+/// Whether the folder itself asks: a page of it, or the app, which shows it. A page of
+/// another folder can ask for any file here, and what it asks for must not say how the
+/// pages of this folder are made. Only the engines that send these headers read the
+/// policy of an answer.
+fn is_of_its_own_page(request: &Request<Vec<u8>>, is_app: impl Fn(&str) -> bool) -> bool {
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    match header("sec-fetch-site") {
+        Some("same-origin") => true,
+        Some("cross-site") => {
+            header("sec-fetch-mode") == Some("navigate") && header("referer").is_some_and(is_app)
+        }
+        _ => false,
+    }
 }
 
 /// The `Cross-Origin-Resource-Policy` of an answer: `same-origin`, so a page
@@ -1373,18 +1393,12 @@ mod tests {
         let token = session.open("one");
         let root = session.folders.path().join("one");
         let place = concat!("\\\\", "fake-server\\", "share\\", "one.txt");
-        std::fs::create_dir_all(session.folders.path().join("real")).unwrap();
-        std::fs::write(
-            PathBuf::from(format!(
-                "{}/real/{}",
-                session.folders.path().display(),
-                place
-            )),
-            "one",
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(place, session.folders.path().join("real/second")).unwrap();
-        std::os::unix::fs::symlink("../real/second", root.join("first")).unwrap();
+        // All of it is in the folder: only the check of the links refuses it.
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        let target = PathBuf::from(format!("{}/real/{}", root.display(), place));
+        std::fs::write(target, "one").unwrap();
+        std::os::unix::fs::symlink(place, root.join("real/second")).unwrap();
+        std::os::unix::fs::symlink("real/second", root.join("first")).unwrap();
         assert_eq!(
             session.ask(&format!("{}/first", origin(&token, false)), "", false),
             (404, "Not Found".into())
@@ -1447,91 +1461,89 @@ mod tests {
         assert_eq!(ask(&[], true), "same-origin");
     }
 
+    /// The policy of the answer to `file`, asked with these headers.
+    fn policy(session: &Session, token: &str, file: &str, headers: &[(&str, &str)]) -> String {
+        let mut request = Request::builder().uri(format!("{}/{file}", origin(token, false)));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Vec::new()).unwrap();
+        let answer = serve(session.app.handle(), request, false);
+        assert_eq!(answer.status(), 200, "{file}");
+        let policy = &answer.headers()["Cross-Origin-Resource-Policy"];
+        policy.to_str().unwrap().to_owned()
+    }
+
+    /// As Chromium sends them.
+    const FROM_ISOLATED_FRAME: &[(&str, &str)] = &[
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "no-cors"),
+    ];
+    const FROM_APP: &[(&str, &str)] = &[
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("referer", "tauri://localhost/"),
+    ];
+    const FROM_ITS_PAGE: &[(&str, &str)] = &[
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-mode", "no-cors"),
+        ("referer", "markdraw-preview://own/page.html"),
+    ];
+
     #[test]
-    fn an_answer_carries_the_resource_policy_of_its_request() {
+    fn a_folder_that_shows_an_isolated_frame_keeps_its_files_for_it() {
+        for from in [FROM_APP, FROM_ITS_PAGE] {
+            let session = Session::new();
+            let token = session.open("one");
+            let page = session.folders.path().join("one/sandbox.html");
+            std::fs::write(page, "<iframe sandbox='allow-scripts'></iframe>").unwrap();
+            assert_eq!(policy(&session, &token, "one.txt", &[]), "same-origin");
+            let isolated = || policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
+            assert_eq!(isolated(), "same-origin");
+            policy(&session, &token, "sandbox.html", from);
+            assert_eq!(isolated(), "cross-origin");
+        }
+    }
+
+    /// The word in a file says nothing when it is somebody else who asks for the file.
+    #[test]
+    fn a_page_of_another_folder_does_not_open_this_one() {
         let session = Session::new();
         let token = session.open("one");
-        let policy = |headers: &[(&str, &str)]| {
-            let mut request = Request::builder().uri(format!("{}/one.txt", origin(&token, false)));
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            serve(
-                session.app.handle(),
-                request.body(Vec::new()).unwrap(),
-                false,
-            )
-            .headers()
-            .get("Cross-Origin-Resource-Policy")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-        };
-        // No page of this folder has used an isolated frame yet: always
-        // `same-origin`, even for the isolated-frame signature.
-        assert_eq!(policy(&[]).as_deref(), Some("same-origin"));
-        assert_eq!(
-            policy(&[
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "no-cors")
-            ])
-            .as_deref(),
-            Some("same-origin")
-        );
-        // Serving a page that has the word `sandbox` flags the folder.
-        std::fs::write(
-            session.folders.path().join("one/sandbox.html"),
-            "<iframe sandbox='allow-scripts'></iframe>",
-        )
-        .unwrap();
-        let _ = session.ask(
-            &format!("{}/sandbox.html", origin(&token, false)),
-            "",
-            false,
-        );
-        assert_eq!(
-            policy(&[
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "no-cors")
-            ])
-            .as_deref(),
-            Some("cross-origin")
-        );
+        let page = session.folders.path().join("one/about.html");
+        std::fs::write(page, "<p>About sandboxing</p>").unwrap();
+        let other = "markdraw-preview://two/page.html";
+        for from in [
+            &[("sec-fetch-site", "same-site"), ("sec-fetch-mode", "no-cors"), ("referer", other)][..],
+            &[("sec-fetch-site", "same-site"), ("sec-fetch-mode", "navigate"), ("referer", other)],
+            &[("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "navigate"), ("referer", other)],
+            // An isolated frame of the other page, which sends no referer.
+            &[("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "navigate")],
+            FROM_ISOLATED_FRAME,
+            &[],
+        ] {
+            policy(&session, &token, "about.html", from);
+            let isolated = policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
+            assert_eq!(isolated, "same-origin", "{from:?}");
+        }
     }
 
     #[test]
     fn a_page_with_an_isolated_frame_keeps_its_files_after_the_text_is_saved() {
         let session = Session::new();
         let token = session.open("one");
-        let policy = |headers: &[(&str, &str)]| {
-            let mut request = Request::builder().uri(format!("{}/one.txt", origin(&token, false)));
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            serve(
-                session.app.handle(),
-                request.body(Vec::new()).unwrap(),
-                false,
-            )
-            .headers()
-            .get("Cross-Origin-Resource-Policy")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-        };
-        let isolated = &[
-            ("sec-fetch-site", "cross-site"),
-            ("sec-fetch-mode", "no-cors"),
-        ][..];
-        assert_eq!(policy(isolated).as_deref(), Some("same-origin"));
+        let isolated = || policy(&session, &token, "one.txt", FROM_ISOLATED_FRAME);
         html_preview_set_overlay(
             session.app.state(),
             token.clone(),
             "typed.html".into(),
             "<iframe SANDBOX='allow-scripts'></iframe>".into(),
         );
-        let _ = session.ask(&format!("{}/typed.html", origin(&token, false)), "", false);
-        assert_eq!(policy(isolated).as_deref(), Some("cross-origin"));
+        assert_eq!(isolated(), "same-origin");
+        policy(&session, &token, "typed.html", FROM_APP);
+        assert_eq!(isolated(), "cross-origin");
         html_preview_clear_overlay(session.app.state(), token.clone(), "typed.html".into());
-        assert_eq!(policy(isolated).as_deref(), Some("cross-origin"));
+        assert_eq!(isolated(), "cross-origin");
     }
 
     #[test]

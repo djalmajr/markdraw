@@ -37,7 +37,7 @@ function shownInFragment(page: string) {
 }
 
 it("names only the elements that really load the attribute", () => {
-  const cases: [string, string][] = [
+  const cases: [string, (k: string) => string][] = [
     ["a div src", (k) => `<div src="https://evil.test/${k}"></div>`],
     ["an image poster", (k) => `<img poster="https://evil.test/${k}">`],
     ["a canonical link", (k) => `<link rel="canonical" href="https://evil.test/${k}">`],
@@ -61,6 +61,9 @@ it("still names the elements that load it", () => {
     ["a video poster", (k) => `<video poster="https://evil.test/${k}"></video>`],
     ["a stylesheet link", (k) => `<link rel="stylesheet" href="https://evil.test/${k}">`],
     ["a preload link", (k) => `<link rel="preload" as="image" imagesrcset="https://evil.test/${k} 1x">`],
+    ["a page to prerender", (k) => `<link rel="prerender" href="https://evil.test/${k}">`],
+    ["a mask icon", (k) => `<link rel="mask-icon" href="https://evil.test/${k}">`],
+    ["an image of a filter", (k) => `<svg><filter><feImage href="https://evil.test/${k}" /></filter></svg>`],
     ["an object data", (k) => `<object data="https://evil.test/${k}"></object>`],
     ["a source srcset", (k) => `<source srcset="https://evil.test/${k} 1x">`],
     ["an input image", (k) => `<input type="image" src="https://evil.test/${k}">`],
@@ -117,6 +120,11 @@ it("an address with a bar written as an entity is counted, not named", () => {
   const result = shown(`<img src="https://evil.test&#47;${key()}">`);
   expect(result.lines).toEqual(["[hidden secret]"]);
   expect(result.text).not.toContain("evil.test");
+});
+
+it("the same words in a text that runs nothing leave the address named", () => {
+  const page = String.raw`<div title="\u006aavascript:alert(1)">x</div><img src="https://one.test/KEY">`.replace("KEY", key());
+  expect(shown(page).lines).toEqual(["https://one.test/[hidden secret]"]);
 });
 
 it("a relative address with a bar written as a code is counted, not named", () => {

@@ -238,7 +238,8 @@ function isCodedScript(value: string): boolean {
 
 function attributesRunScript(elements: Iterable<Element>): boolean {
   for (const el of elements) {
-    for (const { value } of el.attributes) if (isCodedScript(value)) return true;
+    // In the text of a title, for example, it runs nothing.
+    for (const { name, value } of el.attributes) if (!NEVER_LOADS.test(name.toLowerCase()) && isCodedScript(value)) return true;
   }
   return false;
 }
@@ -276,13 +277,13 @@ function loadsAddress(el: Element, kind: string): boolean {
   const rel = el.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
   switch (kind) {
     case "src":
-      return ["script", "img", "iframe", "embed", "video", "audio", "source", "track"].includes(tag)
+      return ["script", "img", "iframe", "frame", "embed", "video", "audio", "source", "track"].includes(tag)
         || (tag === "input" && el.getAttribute("type")?.toLowerCase() === "image");
     case "href":
-      if (tag === "link") return ["stylesheet", "preload", "modulepreload", "prefetch", "icon", "shortcut", "apple-touch-icon", "apple-touch-icon-precomposed", "manifest"].some((name) => rel.includes(name));
-      return tag === "image" || tag === "use";
+      if (tag === "link") return ["stylesheet", "preload", "modulepreload", "prefetch", "prerender", "icon", "shortcut", "mask-icon", "apple-touch-icon", "apple-touch-icon-precomposed", "manifest"].some((name) => rel.includes(name));
+      return ["image", "use", "feimage"].includes(tag);
     case "xlink:href":
-      return tag === "image" || tag === "use";
+      return ["image", "use", "feimage"].includes(tag);
     case "poster":
       return tag === "video";
     case "background":
