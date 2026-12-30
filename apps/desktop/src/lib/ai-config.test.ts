@@ -468,6 +468,29 @@ describe("MCP dentro da fila (sonda da revisão) — F1", () => {
   });
 });
 
+describe("a server that cannot be removed or switched (MRK-253)", () => {
+  it("each failure is told once, with the reason, and nothing is connected or disconnected", async () => {
+    const told: unknown[] = [];
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      showToast: (toast: unknown) => { told.push(toast); },
+      mutateUserAIConfig: async () => { throw new Error("No space left on device"); },
+      connectMcpServer: async (config: { id: string }) => { effects.push(config.id); },
+      disconnectMcpServer: async (id: string) => { effects.push(id); },
+    });
+    await app.removeMcpServer!("a" as never);
+    await app.toggleMcpServer!("a" as never, false as never);
+    const reason = "No space left on device";
+    expect(told).toEqual([
+      expect.objectContaining({ title: m.settings_mcp_remove_failed({ reason }), variant: "error" }),
+      expect.objectContaining({ title: m.settings_mcp_toggle_failed({ reason }), variant: "error" }),
+    ]);
+    expect(m.settings_mcp_remove_failed({ reason })).toContain(reason);
+    expect(effects).toEqual([]);
+  });
+});
+
 describe("saveMcpServer — an id that exists (MRK-247)", () => {
   const input = { id: "a", transport: "stdio", command: "new", enabled: true };
   const save = (app: ReturnType<typeof appHandlers>, server: object) => app.saveMcpServer!(server as never);

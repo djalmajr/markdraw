@@ -46,6 +46,7 @@ function harness(): Harness {
     seenPending: { load: () => [...h.seen], save: (hashes) => { h.seen = hashes; } },
     getEntries: () => h.entries,
     queue: createMcpGestureQueue(),
+    pause: async () => {},
   };
   return h;
 }
@@ -139,24 +140,77 @@ describe("discovery controller", () => {
     expect(h.notices).toEqual([2, 1]);
   });
 
-  it("a connected server that leaves the list is disconnected; a failed discovery disconnects nothing", async () => {
+  /** An allowed server that is connected, and what a new list does to it. */
+  async function allowed(server: DiscoveredMcpServer) {
     const h = harness();
-    h.discover.raw = [globalServer];
+    h.discover.raw = [server];
     const c = createMcpDiscoveryController(h.deps);
     await c.refresh();
-    const id = h.entries[0]!.id;
+    const { id } = h.entries[0]!;
     await c.allow(id);
     expect(h.connectedIds).toContain(id);
+    return { h, c, id };
+  }
+
+  it("a server that was taken out of its file, or has other settings now, does not go on running", async () => {
+    for (const now of [[], [srv({ command: "stub", env: { MODE: "2" } })]]) {
+      const { h, c, id } = await allowed(globalServer);
+      h.discover.raw = now;
+      await c.refresh();
+      expect(h.disconnected).toEqual([id]);
+    }
+  });
+
+  it("a server of a folder that was closed, or of a program that is not imported any more, ends", async () => {
+    const folder = await allowed(projectServer);
+    folder.h.deps.roots = () => [];
+    folder.h.discover.raw = [];
+    await folder.c.refresh();
+    expect(folder.h.disconnected).toEqual([folder.id]);
+    // Also when its program is not read now: the folder is closed all the same.
+    const closed = await allowed(srv({ command: "stub-project", scope: "project", root: "/r", tool: "claude" }));
+    closed.h.deps.roots = () => [];
+    closed.h.discover.raw = [];
+    await closed.c.refresh();
+    expect(closed.h.disconnected).toEqual([closed.id]);
+    const imported = await allowed(globalServer);
+    imported.h.deps.importOpenCode = () => false;
+    imported.h.discover.raw = [];
+    await imported.c.refresh();
+    expect(imported.h.disconnected).toEqual([imported.id]);
+  });
+
+  it("a file that reads empty only once ends nothing", async () => {
+    const { h, c } = await allowed(globalServer);
     h.discover.raw = [];
-    await c.refresh();
-    expect(h.disconnected).toContain(id);
-    // Reconnect, then a failed discovery must leave it running.
-    h.discover.raw = [globalServer];
-    await c.refresh();
-    h.disconnected = [];
-    h.discover.fail = true;
+    h.deps.pause = async () => { h.discover.raw = [globalServer]; };
     await c.refresh();
     expect(h.disconnected).toEqual([]);
+  });
+
+  it("a discovery that fails, at the first or at the second look, ends nothing", async () => {
+    const first = await allowed(globalServer);
+    first.h.discover.fail = true;
+    await first.c.refresh();
+    expect(first.h.disconnected).toEqual([]);
+    const second = await allowed(globalServer);
+    second.h.discover.raw = [];
+    second.h.deps.pause = async () => { second.h.discover.fail = true; };
+    await second.c.refresh();
+    expect(second.h.disconnected).toEqual([]);
+  });
+
+  it("an allowed server goes on while nobody knows yet if its provider is connected", async () => {
+    const { h, c, id } = await allowed(srv({ command: "stub", tool: "claude" }));
+    // The page has just loaded: no provider answered, so its program was not read.
+    h.discover.raw = [];
+    await c.refresh();
+    expect(h.disconnected).toEqual([]);
+    // It answered, and the server is really out of the file.
+    h.deps.providerKinds = () => ({ claude: "claude-cli" });
+    h.deps.connected = () => ({ claude: true });
+    await c.refresh();
+    expect(h.disconnected).toEqual([id]);
   });
 
   it("a hanging connection does not hold the next gesture", async () => {

@@ -14,6 +14,7 @@ import {
   revokeDiscovered,
   revokeGlobalDiscovered,
   serverIdentity,
+  withConfigHashes,
   type DiscoveredMcpServer,
 } from "./mcp-discovery.ts";
 
@@ -190,6 +191,27 @@ describe("approval store", () => {
   it("a changed config is a new hash and asks again", () => {
     approveGlobalDiscovered("old");
     expect(isGlobalApproved("new")).toBe(false);
+  });
+});
+
+describe("two servers that would get the same id", () => {
+  it("no variable and an empty list of variables are one server", () => {
+    const servers = [srv({ command: "node" }), srv({ command: "node", env: {}, headers: {} })];
+    expect(dedupeDiscovered(servers, new Set())).toHaveLength(1);
+  });
+
+  it("the global one keeps it, whatever the order, and the other gets its own", async () => {
+    // Found by a search for two settings with the same short id.
+    const ours = srv({ command: "node", args: ["server-a.mjs"], env: { V: "vd6cti1b7bm0o6ggb7bfk0k" } });
+    const other = srv({ command: "node", args: ["server-B.mjs"], env: { V: "37memxnji2ykz8kp5rh6h" }, scope: "project", root: "/r" });
+    const alone = dedupeDiscovered([ours], new Set())[0]!.id;
+    expect(dedupeDiscovered([other], new Set())[0]!.id).toBe(alone);
+    for (const servers of [[ours, other], [other, ours]]) {
+      const entries = await withConfigHashes(dedupeDiscovered(servers, new Set()));
+      const idOf = (file: string) => entries.find((e) => e.args?.[0] === file)!.id;
+      expect(idOf("server-a.mjs")).toBe(alone);
+      expect(idOf("server-B.mjs")).not.toBe(alone);
+    }
   });
 });
 

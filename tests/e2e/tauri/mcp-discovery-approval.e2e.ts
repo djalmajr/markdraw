@@ -54,12 +54,12 @@ describe("a discovered server waits for a yes", () => {
       const dialog = screen.getByRole("alertdialog");
       await dialog.getByRole("tab", "MCP servers").tap();
       // Importing OpenCode configs is the only discovery switch the test needs.
-      await dialog.getByRole("switch").first().tap();
+      await dialog.getByRole("switch", "Import MCP servers from OpenCode").tap();
 
       const card = dialog.getByRole("group", "stubborn");
       await expect(card).toBeVisible();
-      await expect(card.getByText("Allow")).toBeVisible();
-      await expect(card.getByText("Don't allow")).toBeVisible();
+      await expect(card.getByRole("button", "Allow")).toBeVisible();
+      await expect(card.getByRole("button", "Don't allow")).toBeVisible();
       // Proof the discovery settled: the live server list can be read and it
       // does not contain this server, and only then look at the marker.
       await expect
@@ -96,10 +96,10 @@ describe("a discovered server waits for a yes", () => {
       await screen.getByRole("navigation").press("Control+,");
       const dialog = screen.getByRole("alertdialog");
       await dialog.getByRole("tab", "MCP servers").tap();
-      await dialog.getByRole("switch").first().tap();
+      await dialog.getByRole("switch", "Import MCP servers from OpenCode").tap();
 
       const card = dialog.getByRole("group", "hanging");
-      await expect(card.getByText("Allow")).toBeVisible();
+      await expect(card.getByRole("button", "Allow")).toBeVisible();
       await card.getByRole("button", "Allow").tap();
       // It started (marker) but never answers, so no tools appear.
       await expect.poll(() => existsSync(hangingMarker), { timeout: 20_000 }).toBe(true);
@@ -109,7 +109,7 @@ describe("a discovered server waits for a yes", () => {
         .poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8_000 })
         .toBe(false);
       // The card waits again.
-      await expect(card.getByText("Allow")).toBeVisible();
+      await expect(card.getByRole("button", "Allow")).toBeVisible();
     },
   );
 });

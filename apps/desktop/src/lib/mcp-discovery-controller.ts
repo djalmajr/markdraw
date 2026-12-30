@@ -45,6 +45,8 @@ export interface McpDiscoveryControllerDeps {
   seenPending: { load: () => string[]; save: (hashes: string[]) => void };
   getEntries: () => DiscoveredEntry[];
   queue: McpGestureQueue;
+  /** The time before the second look at a server that is not in the list. */
+  pause?: () => Promise<void>;
 }
 
 export interface McpDiscoveryController {
@@ -58,7 +60,8 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
   // Start only: the call itself registers the gesture in ai-mcp.ts, so the
   // queue can move on while the connection is still being made.
   const startConnect = (entry: DiscoveredEntry): void => {
-    void deps.connect(toMcpServerConfig(entry)).catch(() => {});
+    void deps.connect(toMcpServerConfig(entry)).catch((e) =>
+      console.warn(`[mcp] connect failed for "${entry.id}":`, e));
   };
   const startDisconnect = (id: string): void => {
     void deps.disconnect(id).catch(() => {});
@@ -103,6 +106,45 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
     });
 
   let generation = 0;
+  /** Every server that a list of this page had, by id. */
+  const known = new Map<string, DiscoveredEntry>();
+  const pause = () => deps.pause?.() ?? new Promise<void>((done) => setTimeout(done, 1_000));
+
+  const discover = async (roots: string[], tools: string[]): Promise<DiscoveredEntry[]> =>
+    withConfigHashes(dedupeDiscovered(await deps.discover(roots, tools), deps.existingIdentities()));
+
+  /** Whether the list can say that `entry` is gone. The programs of a provider are read only
+   *  while it is connected, and nobody knows that yet when the page has just loaded. OpenCode
+   *  is a switch of the person. */
+  const canTell = (entry: DiscoveredEntry, roots: string[], tools: string[]): boolean =>
+    isOfClosedFolder(entry, roots)
+    || entry.sources.every(({ tool }) => tool === "opencode" || tools.includes(tool));
+  const isOfClosedFolder = (entry: DiscoveredEntry, roots: string[]): boolean =>
+    entry.scope === "project" && !!entry.root && !roots.includes(entry.root);
+
+  /** Ends the connected servers that are in no list any more: their card, which could take the
+   *  permission back, is gone. A file that is being written reads as one with no server, so
+   *  only what two looks did not find is ended. */
+  async function endTheOnesThatAreGone(mine: number, live: Set<string>, entries: DiscoveredEntry[], roots: string[], tools: string[]): Promise<void> {
+    const isListed = (list: DiscoveredEntry[], id: string) => list.some((entry) => entry.id === id);
+    let gone = [...known.values()].filter((entry) =>
+      live.has(entry.id) && !isListed(entries, entry.id) && canTell(entry, roots, tools));
+    if (gone.some((entry) => !isOfClosedFolder(entry, roots))) {
+      await pause();
+      let again: DiscoveredEntry[];
+      try {
+        again = await discover(roots, tools);
+      } catch {
+        return;
+      }
+      gone = gone.filter((entry) => !isListed(again, entry.id));
+    }
+    if (mine !== generation) return;
+    for (const { id } of gone) {
+      known.delete(id);
+      void deps.queue.enqueue(id, () => startDisconnect(id));
+    }
+  }
 
   async function refresh(): Promise<void> {
     const mine = ++generation;
@@ -114,14 +156,15 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
     });
     let entries: DiscoveredEntry[];
     try {
-      const raw = await deps.discover(roots, tools);
-      entries = await withConfigHashes(dedupeDiscovered(raw, deps.existingIdentities()));
-    } catch {
+      entries = await discover(roots, tools);
+    } catch (e) {
       // A failed discovery disconnects nothing.
+      console.warn("[mcp] discovery failed:", e);
       return;
     }
     if (mine !== generation) return;
     deps.onEntries(entries);
+    for (const entry of entries) known.set(entry.id, entry);
 
     // One notice for the batch, only for hashes never told about.
     const openRoots = new Set(roots);
@@ -158,14 +201,8 @@ export function createMcpDiscoveryController(deps: McpDiscoveryControllerDeps): 
         }),
       );
     }
-    // Stale: a connected discovered server that is no longer in the list.
-    const present = new Set(entries.map((e) => e.id));
-    for (const id of live) {
-      if (id.startsWith("discovered:") && !present.has(id)) {
-        starts.push(deps.queue.enqueue(id, () => startDisconnect(id)));
-      }
-    }
     await Promise.allSettled(starts);
+    await endTheOnesThatAreGone(mine, live, entries, roots, tools);
   }
 
   return { refresh, allow, deny, revoke };

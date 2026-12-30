@@ -98,8 +98,9 @@ export function discoveryToolsFor(opts: {
  *  different servers: one approval, one hash and one connection must never
  *  stand in for the other. */
 function configFingerprint(s: { env?: Record<string, string>; headers?: Record<string, string> }): string {
+  // No variable and an empty list of them are the same settings.
   const sorted = (r?: Record<string, string>) =>
-    r ? Object.keys(r).sort().map((k) => [k, r[k]] as const) : null;
+    r && Object.keys(r).length > 0 ? Object.keys(r).sort().map((k) => [k, r[k]] as const) : null;
   return JSON.stringify({ e: sorted(s.env), h: sorted(s.headers) });
 }
 
@@ -174,13 +175,23 @@ export async function configHashOf(e: DiscoveredEntry): Promise<string> {
     .slice(0, 16);
 }
 
-/** Fill each entry's `configHash` (mutates + returns the same array). */
+/** Fill each entry's `configHash` (mutates + returns the same array).
+ *  The id is short, and a folder can have a server made to get the id of another one: the
+ *  answer to one card would then count for the other. Only one keeps the id, a global one
+ *  before one of a folder; the hash of the settings goes in the id of the others. */
 export async function withConfigHashes(entries: DiscoveredEntry[]): Promise<DiscoveredEntry[]> {
   await Promise.all(
     entries.map(async (e) => {
       e.configHash = await configHashOf(e);
     }),
   );
+  const taken = new Set<string>();
+  const inOrder = [...entries].sort((a, b) =>
+    a.scope === b.scope ? a.configHash.localeCompare(b.configHash) : a.scope === "global" ? -1 : 1);
+  for (const entry of inOrder) {
+    if (taken.has(entry.id)) entry.id = `${entry.id}-${entry.configHash}`;
+    taken.add(entry.id);
+  }
   return entries;
 }
 
