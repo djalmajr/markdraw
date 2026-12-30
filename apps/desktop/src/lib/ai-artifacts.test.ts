@@ -29,9 +29,19 @@ describe("savePlanArtifact", () => {
     // quotes placeholders; the map is session-scoped — a placeholder written
     // to disk would be permanently unresolvable after restart.
     const { deps, placeholder, writes } = artifactDeps();
-    const path = await savePlanArtifact(deps, "/ws", `Call the API with key: ${placeholder}`, NOW);
+    const made: string[][] = [];
+    const createFile = async (...asked: string[]) => { expect(writes).toEqual([]); made.push(asked); };
+    const path = await savePlanArtifact({ ...deps, createFile }, "/ws", `Call the API with key: ${placeholder}`, NOW);
+    expect(made).toEqual([["/ws", ".markdraw/plans/plan-20260611-080910.md"]]);
     expect(path).toBe("/ws/.markdraw/plans/plan-20260611-080910.md");
     expect(writes).toEqual([{ content: `Call the API with key: ${SECRET}`, path }]);
+  });
+
+  it("writes nothing when the file cannot be made there", async () => {
+    const { deps, writes } = artifactDeps();
+    const createFile = () => Promise.reject("destination escapes workspace root");
+    await expect(savePlanArtifact({ ...deps, createFile }, "/ws", "plan", NOW)).rejects.toBe("destination escapes workspace root");
+    expect(writes).toEqual([]);
   });
 });
 

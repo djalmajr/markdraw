@@ -7,7 +7,7 @@
 
 import { slugifyTitle } from "@markdraw/ui/lib/chat-export.ts";
 
-export interface PlanArtifactDeps {
+interface ArtifactDeps {
   /** Map session `[secret-N]` placeholders back to their real values, and
    *  label the ones of an earlier session: no placeholder goes to a file. */
   restoreSecrets: (text: string) => string;
@@ -15,7 +15,13 @@ export interface PlanArtifactDeps {
   writeFile: (path: string, content: string) => Promise<void>;
 }
 
-export interface ChatExportDeps extends PlanArtifactDeps {
+export interface PlanArtifactDeps extends ArtifactDeps {
+  /** Makes a file, and the folders that it needs, inside `root`. It refuses a path that
+   *  a link takes out of it. */
+  createFile: (root: string, relative: string) => Promise<void>;
+}
+
+export interface ChatExportDeps extends ArtifactDeps {
   /** Native Save As dialog. Resolves to the chosen absolute path, or
    *  null when the user cancels. */
   saveFileDialog: (defaultDir: string | null, defaultName: string) => Promise<string | null>;
@@ -31,14 +37,17 @@ function artifactStamp(d: Date): string {
 }
 
 /** Persist a Plan-mode result to `<root>/.markdraw/plans/plan-<stamp>.md`,
- *  restoring scrubbed placeholders first. Returns the written path. */
+ *  restoring scrubbed placeholders first. Returns the written path. Nobody chooses the
+ *  place, so it is always inside `root`. */
 export async function savePlanArtifact(
   deps: PlanArtifactDeps,
   root: string,
   content: string,
   now: Date = new Date(),
 ): Promise<string> {
-  const path = `${root}/.markdraw/plans/plan-${artifactStamp(now)}.md`;
+  const relative = `.markdraw/plans/plan-${artifactStamp(now)}.md`;
+  const path = `${root}/${relative}`;
+  await deps.createFile(root, relative);
   await deps.writeFile(path, deps.restoreSecrets(content));
   return path;
 }
