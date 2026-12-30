@@ -30,7 +30,7 @@ import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
 import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
 import { ChatHistoryMenu } from "./chat-history-menu.tsx";
-import { SelectionPopover } from "./selection-popover.tsx";
+import { SelectionPopover, type SelectionAnchor } from "./selection-popover.tsx";
 import {
   SettingsDialog,
   type IndexingTier,
@@ -438,6 +438,20 @@ export function AppShell(props: AppShellProps) {
   let panesContainerRef: HTMLDivElement | undefined;
 
   const s = props.state;
+
+  /** Live position of the selection end, from the pane that showed it. */
+  function selectionAnchor(): SelectionAnchor {
+    const info = s.selectionPopover();
+    if (!info) return { left: 0, bottom: 0, visible: false };
+    for (const pane of [s.paneManager.activePane(), ...s.paneManager.panes()]) {
+      const provider = (pane as PaneStore & {
+        selectionAnchor?: (at: NonNullable<ReturnType<typeof s.selectionPopover>>) => SelectionAnchor | null;
+      }).selectionAnchor;
+      const at = provider?.(info);
+      if (at) return at;
+    }
+    return { left: info.left, bottom: info.bottom, visible: true };
+  }
 
   /** Escape with "Add to chat" on the screen: the button goes, and the selection
    *  it is about, in the preview or in the editor of the pane that has it. */
@@ -874,6 +888,7 @@ export function AppShell(props: AppShellProps) {
       />
       <SelectionPopover
         info={s.selectionPopover()}
+        anchor={selectionAnchor}
         onAddToChat={s.addSelectionContextFromPopover}
         onDismiss={dismissSelection}
       />

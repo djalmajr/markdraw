@@ -21,7 +21,7 @@ import { closestInApp, findInApp } from "../lib/app-elements.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
-import { onEscapeLeft } from "./selection-popover.tsx";
+import { anchorFromCoords, anchorFromRange, onEscapeLeft, type SelectionAnchor } from "./selection-popover.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MediaViewer, type MediaViewReader } from "./media-viewer.tsx";
@@ -186,24 +186,57 @@ export function PaneView(props: PaneViewProps) {
     load: (tabId) => s.loadEditorHistory(pane(), tabId),
     drop: (tabId) => s.dropEditorHistory(pane(), tabId),
   };
+  /** What this pane can say about the live position of its selection. */
+  type PaneWithAnchor = PaneStore & {
+    editorApi?: EditorApi;
+    selectionAnchor?: (info: NonNullable<ReturnType<AppState["selectionPopover"]>>) => SelectionAnchor | null;
+  };
   let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
-  const onSelectionPopover = (info: typeof shownSelection) => {
+  const onSelectionPopover = (info: typeof shownSelection, from: "editor" | "preview") => {
+    const current = untrack(s.selectionPopover);
     // A pane no longer in use takes away only the button of its own text. The
     // manager knows which one is in use; `isActive` is false with one pane alone.
     const isInUse = untrack(() => s.paneManager.activePane() === pane());
-    if (!isInUse && (info || untrack(s.selectionPopover) !== shownSelection)) return;
-    shownSelection = info;
-    s.setSelectionPopover(info);
+    if (info) {
+      if (!isInUse) return;
+      shownSelection = info;
+      // Another pane can have shown its own after this one.
+      (pane() as PaneWithAnchor).selectionAnchor = (at) => at !== info ? null
+        : from === "preview"
+          ? anchorFromRange(livePreviewRange(), previewPanelRef?.querySelector(".content") ?? previewPanelRef, at)
+          : anchorFromCoords("to" in at ? (pane() as PaneWithAnchor).editorApi?.coordsAtPos(at.to) : null,
+            editorPanelRef?.querySelector(".editor-container") ?? editorPanelRef, at);
+      s.setSelectionPopover(info);
+      return;
+    }
+    // A place that loses its text takes away only the button it showed: another
+    // selection (in the preview after the editor, or in the other pane) stays.
+    if (!shownSelection || current !== shownSelection) return;
+    if (("source" in shownSelection ? "preview" : "editor") !== from) return;
+    shownSelection = null;
+    (pane() as PaneWithAnchor).selectionAnchor = undefined;
+    s.setSelectionPopover(null);
+  };
+  const livePreviewRange = (): Range | null => {
+    const sel = typeof window === "undefined" ? null : window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    return previewPanelRef?.contains(range.endContainer) ? range : null;
   };
   // The editor stays mounted behind the preview, with its selection.
   createEffect(editorMode, (mode) => {
-    if (mode === "preview" && shownSelection && !("source" in shownSelection)) onSelectionPopover(null);
+    if (mode === "preview" && shownSelection && !("source" in shownSelection)) onSelectionPopover(null, "editor");
   });
 
   // A closed pane's id is reused by the next split (`pane-1` again): drop its
   // anchor requests when this pane leaves the layout, so the new pane never
   // inherits them. A pane that only remounts (still listed) keeps its own.
   onCleanup(() => {
+    if (shownSelection && untrack(s.selectionPopover) === shownSelection) {
+      shownSelection = null;
+      (pane() as PaneWithAnchor).selectionAnchor = undefined;
+      s.setSelectionPopover(null);
+    }
     const closing = pane();
     const listed = s.paneManager ? untrack(s.paneManager.panes) : [closing];
     if (!listed.includes(closing)) s.setPendingHtmlNavigation(closing.paneId, null);
@@ -676,7 +709,7 @@ export function PaneView(props: PaneViewProps) {
           }}
           onOpenExternal={props.onOpenExternal}
           onSearchOpenChange={s.setPreviewSearchOpen}
-          onSelectionPopover={onSelectionPopover}
+          onSelectionPopover={(info) => onSelectionPopover(info, "preview")}
           onTocChange={(has) => s.setHasToc(has)}
         />
           }
@@ -879,7 +912,7 @@ export function PaneView(props: PaneViewProps) {
                 (pane() as PaneStore & { editorApi?: EditorApi }).editorApi = api;
                 queueMicrotask(placeEditor);
               }}
-              onSelectionPopover={onSelectionPopover}
+              onSelectionPopover={(info) => onSelectionPopover(info, "editor")}
               redoTrigger={editorRedoTrigger()}
               search={pane().editorSearch}
               searchOpen={s.editorSearchOpen()}

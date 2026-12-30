@@ -4,7 +4,31 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { SelectionPopover } from "./selection-popover.tsx";
 import { Preview, type PreviewSelectionInfo } from "./preview.tsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** Controls requestAnimationFrame so one frame's reads can be counted. */
+function fakeFrames() {
+  const pending = new Map<number, FrameRequestCallback>();
+  let next = 1;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = next++;
+    pending.set(id, cb);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { pending.delete(id); });
+  return {
+    flush: () => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      for (const cb of callbacks) cb(performance.now());
+    },
+    pending: () => pending.size,
+  };
+}
 
 /** Minimal required-prop set for mounting a Preview in tests. */
 function previewDefaults() {
@@ -97,5 +121,80 @@ describe("SelectionPopover", () => {
     document.dispatchEvent(new Event("selectionchange"));
     flush();
     expect(info()).toBeNull();
+  });
+
+  it("[S1] follows the end of the selection on scroll and resize, one layout read per frame", () => {
+    const frames = fakeFrames();
+    let at = { left: 100, bottom: 50, visible: true };
+    let reads = 0;
+    const anchor = () => { reads++; return { ...at }; };
+    const { baseElement } = render(() => (
+      <SelectionPopover info={{ from: 1, to: 4, text: "needle", left: 100, bottom: 50 }} anchor={anchor} onAddToChat={() => {}} />
+    ));
+    expect(reads).toBe(1);
+    const popover = baseElement.querySelector<HTMLElement>(".selection-popover")!;
+    expect([popover.style.left, popover.style.top]).toEqual(["100px", "56px"]);
+
+    at = { left: 140, bottom: 90, visible: true };
+    const scroller = document.createElement("div");
+    scroller.dispatchEvent(new Event("scroll"));
+    scroller.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("resize"));
+    // All three events in one frame coalesce into one layout read.
+    expect(reads).toBe(1);
+    frames.flush();
+    flush();
+    expect(reads).toBe(2);
+    expect([popover.style.left, popover.style.top]).toEqual(["140px", "96px"]);
+  });
+
+  it("[S2] hides the button when the selection end leaves the pane, and brings it back with the text", () => {
+    const frames = fakeFrames();
+    const onAddToChat = vi.fn();
+    const onDismiss = vi.fn();
+    let at = { left: 100, bottom: 50, visible: true };
+    const [info, setInfo] = createSignal<{ from: number; to: number; text: string; left: number; bottom: number } | null>({
+      from: 1, to: 4, text: "needle", left: 100, bottom: 50,
+    });
+    const { baseElement } = render(() => (
+      <SelectionPopover info={info()} anchor={() => ({ ...at })} onAddToChat={onAddToChat} onDismiss={onDismiss} />
+    ));
+    expect(baseElement.querySelector(".selection-popover-btn")).not.toBeNull();
+
+    at = { left: 100, bottom: 50, visible: false };
+    window.dispatchEvent(new Event("scroll"));
+    frames.flush();
+    flush();
+    expect(baseElement.querySelector(".selection-popover-btn")).toBeNull();
+    // The selection and the text that would go to the chat stay the same.
+    expect(info()).toMatchObject({ from: 1, to: 4, text: "needle" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    at = { left: 120, bottom: 60, visible: true };
+    window.dispatchEvent(new Event("scroll"));
+    frames.flush();
+    flush();
+    expect(baseElement.querySelector(".selection-popover-btn")).not.toBeNull();
+  });
+
+  it("[S5] installs no scroll or resize listener while there is no selection", () => {
+    fakeFrames();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const [info, setInfo] = createSignal<{ left: number; bottom: number } | null>(null);
+    render(() => <SelectionPopover info={info()} anchor={() => ({ left: 1, bottom: 2, visible: true })} onAddToChat={() => {}} />);
+    expect(added.mock.calls.some(([type]) => type === "scroll")).toBe(false);
+    expect(added.mock.calls.some(([type]) => type === "resize")).toBe(false);
+
+    setInfo({ left: 1, bottom: 2 });
+    flush();
+    expect(added.mock.calls.some(([type]) => type === "scroll")).toBe(true);
+    expect(added.mock.calls.some(([type]) => type === "resize")).toBe(true);
+
+    setInfo(null);
+    flush();
+    expect(removed.mock.calls.some(([type]) => type === "scroll")).toBe(true);
+    expect(removed.mock.calls.some(([type]) => type === "resize")).toBe(true);
   });
 });

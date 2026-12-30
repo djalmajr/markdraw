@@ -113,7 +113,8 @@ export function findTextMatches(input: string, query: string, options: SearchOpt
     const to = afterIndex < map.length ? (map[afterIndex] ?? input.length) : input.length;
     matches.push({ from, to });
 
-    startAt = idx + 1;
+    // One result per match: the next one starts after this one, not inside it.
+    startAt = idx + normalizedQuery.length;
   }
 
   return matches;
