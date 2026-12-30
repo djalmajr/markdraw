@@ -382,6 +382,69 @@ describe("References follows the text that was saved (MRK-206)", () => {
     expect(marked()).toEqual([`${A}/target.adoc`]);
   }, TIMEOUT);
 
+  it("\"Reload document\" updates the references, with no event from the system", async () => {
+    await open();
+    expect(await referencesOf(1)).toEqual([]);
+    // Nobody tells the app: the file only changes on the disk.
+    disk.set(`${A}/README.md`, "[n](notes.md)");
+    await press(paneAt(0));
+    const reload = all("button").find((el) => el.getAttribute("aria-label") === "Reload document")!;
+    expect(reload, "the Reload document button is shown").toBeDefined();
+    await click(reload);
+    expect(editorOf(0).state.doc.toString()).toBe("[n](notes.md)");
+    expect(await referencesOf(1)).toEqual(["README.md"]);
+  }, TIMEOUT);
+
+  it("\"Reload document\" asks before losing a text that was not saved, and reloads when confirmed", async () => {
+    await open();
+    // The disk changes, and the person types without saving yet.
+    disk.set(`${A}/README.md`, "[n](notes.md)");
+    await replace(0, "my unsaved text");
+    const reload = all("button").find((el) => el.getAttribute("aria-label") === "Reload document")!;
+    await click(reload);
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog, "the unsaved dialog is shown").not.toBeNull();
+    await click(all("button", dialog!).find((el) => el.textContent!.trim() === "Cancel")!);
+    expect(editorOf(0).state.doc.toString()).toBe("my unsaved text");
+    await click(reload);
+    await click(all("button", document.querySelector<HTMLElement>('[role="alertdialog"]')!).find((el) => el.textContent!.trim() === "Reload document")!);
+    expect(editorOf(0).state.doc.toString()).toBe("[n](notes.md)");
+    expect(await referencesOf(1)).toEqual(["README.md"]);
+  }, TIMEOUT);
+
+  it("\"Reload document\" writes nothing when the person moved to another document while the question was open", async () => {
+    await open();
+    disk.set(`${A}/README.md`, "[n](notes.md)");
+    await replace(0, "my unsaved text");
+    const reload = all("button").find((el) => el.getAttribute("aria-label") === "Reload document")!;
+    await click(reload);
+    expect(document.querySelector('[role="alertdialog"]'), "the unsaved dialog is shown").not.toBeNull();
+    await press(paneAt(1));
+    await click(all("button", document.querySelector<HTMLElement>('[role="alertdialog"]')!).find((el) => el.textContent!.trim() === "Reload document")!);
+    expect(editorOf(0).state.doc.toString()).toBe("my unsaved text");
+    expect(await referencesOf(1)).toEqual([]);
+  }, TIMEOUT);
+
+  it("\"Reload document\" says it when the file cannot be read, and keeps the text", async () => {
+    await open();
+    disk.delete(`${A}/README.md`);
+    await press(paneAt(0));
+    const reload = all("button").find((el) => el.getAttribute("aria-label") === "Reload document")!;
+    await click(reload);
+    expect(document.body.textContent).toContain("Could not read the file from the disk.");
+    expect(editorOf(0).state.doc.toString()).toBe("readme");
+  }, TIMEOUT);
+
+  it("\"Reload document\" is not there for a file with no text, and comes back with the document", async () => {
+    disk.set(`${A}/photo.png`, "");
+    await mount([A], [{ path: "README.md", mode: "edit" }, { path: "photo.png" }]);
+    const reload = () => all("button").filter((el) => el.getAttribute("aria-label") === "Reload document").length;
+    await press(paneAt(1));
+    expect(reload()).toBe(0);
+    await press(paneAt(0));
+    expect(reload()).toBe(1);
+  }, TIMEOUT);
+
   it.each([["a drive", "D:/"], ["the root of the disk", "/"]])("%s as the folder: a change of another program reaches the list and the open document", async (_, folder) => {
     disk = new Map([[`${folder}README.md`, "readme"], [`${folder}notes.md`, "notes"], [`${folder}far.md`, "far"]]);
     await mount([folder], [{ path: "README.md", root: folder, mode: "edit" }, { path: "notes.md", root: folder }]);

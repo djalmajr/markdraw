@@ -237,7 +237,7 @@ class IncludeCount {
 const MAIN = "<stdin>";
 
 /** `IncludeDirectiveRx` of Asciidoctor, without the escaped one. */
-const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
+export const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
 /** A condition with its text in the same line. */
 const CONDITION = /^ifn?def::\S*?\[(.*)\]$/;
 
@@ -250,7 +250,7 @@ function addressIn(line: string | undefined): string | undefined {
 
 /** Where a cell of a table can have an include: after what is no word, or a tab. One
  *  that is escaped at the start of a line loses its `\` before the cell is read. */
-const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
+export const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
 
 /** A line that starts or ends a table, or a block in which nothing is read. */
 const FENCE = /^(?:[|,:!]={3,}|-{4,}|\.{4,}|\/{4,}|\+{4,}|```.*)$/;
@@ -306,7 +306,7 @@ const parse = (Document.prototype as any).parse;
 (Document.prototype as any).parse = function (this: any, data: any) {
   const clean = this.parentDocument && cleanerOf(this);
   if (clean) {
-    for (const name of PLACE) this.attributes[name] = this.parentDocument.attributes[name];
+    for (const name of [...PLACE, "docdir-plain"]) this.attributes[name] = this.parentDocument.attributes[name];
     const blocks = new Blocks();
     const lines: string[] = this.reader._lines;
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -401,27 +401,31 @@ function unmark(html: string, mark: string, dir: string): string {
 }
 
 /** The attributes that tell where the document is. */
-const PLACE = ["docdir", "docfile", "docfilesuffix", "docname", "user-home", "docdir-plain"] as const;
+const PLACE = ["docdir", "docfile", "docfilesuffix", "docname", "user-home"] as const;
 
-/** The value of each one. `docdir` is a private mark, the word of the
- *  notices: no text of the document has it, so a link that has it in its
- *  address is one of the open folder, and the mark is taken out of the final
- *  HTML (`unmark`). Nothing here is of the computer. */
-function placeOf(filePath: string, mark: string): Record<(typeof PLACE)[number], string> {
+/** The value of each one. A `/` at the start is the open folder, as in the address of
+ *  an include: nothing here is of the computer. */
+export function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
   const dir = dirOf(filePath);
   const name = filePath.slice(dir ? dir.length + 1 : 0);
   const suffix = /.(\.[^.]*)$/.exec(name)?.[1] ?? "";
   return {
-    docdir: mark,
+    docdir: dir && `/${dir}`,
     docfile: `/${filePath}`,
     docfilesuffix: suffix,
     docname: name.slice(0, name.length - suffix.length),
     // What it is in a page, where the library knows no computer.
     "user-home": "",
-    // The folder, as it was before the mark: the ids of headings are made
-    // from it, before the mark is taken out of the HTML.
-    "docdir-plain": dir ? `/${dir}` : "",
   };
+}
+
+/** The same for the converter: `docdir` is a private mark, the word of the notices.
+ *  No text of the document has it, so a link that starts with it is of the open
+ *  folder. `unmark` takes it out of the HTML; the ids of the titles are made before
+ *  that, from `docdir-plain`. */
+function markedPlaceOf(filePath: string, mark: string): Record<string, string> {
+  const place = placeOf(filePath);
+  return { ...place, docdir: mark, "docdir-plain": place.docdir };
 }
 
 /**
@@ -518,7 +522,7 @@ function registerIncludes(
     this.process((doc: any, reader: any) => {
       cleaners.set(doc, (line) => line.replace(origin, ""));
       // The document cannot change them, as in the library.
-      for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, placeOf(filePath, notices.word));
+      for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, markedPlaceOf(filePath, notices.word));
       return reader;
     });
   });
