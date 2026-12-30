@@ -129,12 +129,17 @@ jobs:
         shell: bash
         working-directory: apps/desktop
         run: >-
-          bunx tauri build --debug --no-bundle
+          bunx tauri build --debug --bundles app
           --config src-tauri/tauri.e2e.conf.json
-          --config '{"plugins":{"updater":{"endpoints":["https://127.0.0.1:9/latest.json"]}}}'
+          --config '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":["https://127.0.0.1:9/latest.json"]}}}'
           -- --locked
 
+      - name: Open files as the Finder does
+        shell: bash
+        run: bun tests/e2e/mac/open-from-finder.ts "apps/desktop/src-tauri/target/debug/bundle/macos/Markdraw E2E.app"
+
       - name: Ask the app to end
+        if: always()
         shell: bash
         run: bun tests/e2e/mac/system-quit.ts apps/desktop/src-tauri/target/debug/markdraw
 
