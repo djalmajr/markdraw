@@ -144,7 +144,9 @@ webview2-com = "0.39"
 windows-core = "0.62"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service"] }
+# What `keyring` uses here, held directly: one connection and one session serve
+# every key (see `ai_keychain.rs`).
+dbus-secret-service = "4.1.0"
 # Ask the compositor which window actions it supports (xdg_toplevel
 # wm_capabilities) — see window_caps.rs. Already in the tree via the clipboard
 # plugin's wl-clipboard-rs.
@@ -193,6 +195,10 @@ tauri = { version = "2", features = ["test"] }
 # Builds the same native menu as the app in the hide_window_menu test. Same
 # version Tauri uses.
 muda = { version = "0.22", default-features = false, features = ["gtk3"] }
+# The tests of ai_keychain: the fake password service, on a private bus, and the
+# crate that wrote the keys of the earlier versions of the app.
+zbus = "5.19.2"
+keyring = { version = "3", features = ["sync-secret-service"] }
 
 [[bench]]
 name = "read_dir"
