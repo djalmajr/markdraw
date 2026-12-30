@@ -284,6 +284,42 @@ describe("PaneView content routing by file kind", () => {
     expect(container.querySelector(".editor-panel")).toBeNull();
     expect(container.querySelector(".media-viewer")).toBeNull();
   });
+
+  it("the unsupported notice offers the default app and the file manager, with the file and its folder", () => {
+    const onOpenInDefaultApp = vi.fn();
+    const onRevealInFileManager = vi.fn();
+    const pane = makePane({ file: fileEntry("archive.zip"), mode: "edit", html: UNSUPPORTED_CONTENT, rootId: "root-0" });
+    const state = makeState(() => {});
+    const { container } = render(() => (
+      <PaneView
+        pane={pane}
+        state={state}
+        paneIndex={0}
+        isActive={true}
+        onOpenInDefaultApp={onOpenInDefaultApp}
+        onRevealInFileManager={onRevealInFileManager}
+      />
+    ));
+    const open = container.querySelector<HTMLButtonElement>('[data-testid="open-in-default-app"]');
+    const reveal = container.querySelector<HTMLButtonElement>('[data-testid="reveal-in-file-manager"]');
+    expect(open).not.toBeNull();
+    expect(reveal).not.toBeNull();
+    expect(open!.textContent).toMatch(/open in default app|abrir no aplicativo padrão|abrir en la aplicación predeterminada/i);
+    open!.click();
+    reveal!.click();
+    expect(onOpenInDefaultApp.mock.calls).toEqual([["archive.zip", "root-0"]]);
+    expect(onRevealInFileManager.mock.calls).toEqual([[{ name: "archive.zip", path: "archive.zip", kind: "file" }, "root-0"]]);
+  });
+
+  it("the unsupported notice has no buttons without a host", () => {
+    const pane = makePane({ file: fileEntry("archive.zip"), mode: "edit", html: UNSUPPORTED_CONTENT });
+    const state = makeState(() => {});
+    const { container } = render(() => (
+      <PaneView pane={pane} state={state} paneIndex={0} isActive={true} />
+    ));
+    expect(container.querySelector('[data-testid="open-in-default-app"]')).toBeNull();
+    expect(container.querySelector('[data-testid="reveal-in-file-manager"]')).toBeNull();
+  });
 });
 
 describe("PaneView resolved HTML navigation", () => {

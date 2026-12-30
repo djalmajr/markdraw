@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { useDroppable } from "../lib/dnd/index.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { fileKind, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { fileKind, fileManagerLabel, UNSUPPORTED_CONTENT, visiblePath } from "@markdraw/core/utils.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -29,6 +29,7 @@ import { PaneNotice } from "./pane-notice.tsx";
 import { Preview } from "./preview.tsx";
 import { HtmlPreview } from "./html-preview.tsx";
 import { TabBar } from "./tab-bar.tsx";
+import { Button } from "./ui/button.tsx";
 
 /** Build the dnd id for the pane-level drop zone. Tabs from a different
  *  pane that drop here trigger a move (no exact tab target needed —
@@ -156,6 +157,12 @@ export interface PaneViewProps {
   // Keep the id argument for AppShell's existing callback signature.
   onUnresolvedFragment?: (id: string, source: FragmentSource) => void;
   onOpenExternal?: (url: string) => void;
+  /** Open a file in the program of the system (desktop-only). The pane
+   *  passes the document's folder, so a link from the preview resolves
+   *  from where the document lives. */
+  onOpenInDefaultApp?: (path: string, rootId?: string) => void | Promise<void>;
+  /** Desktop-only: reveal a file in the OS file manager. */
+  onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   /** Called when the EmptyState's discoverability ghost button is
    *  clicked. The host opens the shortcuts modal — same handler as
    *  Cmd+/. Hidden when omitted. */
@@ -406,6 +413,16 @@ export function PaneView(props: PaneViewProps) {
   // be neither rendered nor edited (a binary that isn't an image/PDF). Show
   // the notice instead of editor/preview.
   const isUnsupported = () => pane().html() === UNSUPPORTED_CONTENT;
+
+  /** The same words the tree uses for the file manager, on this system. */
+  function revealLabel(): string {
+    useLocale();
+    return fileManagerLabel(typeof navigator !== "undefined" ? navigator.userAgent : "", {
+      finder: m.tree_reveal_finder(),
+      explorer: m.tree_reveal_explorer(),
+      "file-manager": m.tree_reveal_file_manager(),
+    });
+  }
 
   // Per-pane editor controls — undo/redo triggers, history flags, and
   // the scroll-to-line bus shared between this pane's editor and
@@ -675,6 +692,7 @@ export function PaneView(props: PaneViewProps) {
             }));
           }}
           onOpenExternal={props.onOpenExternal}
+          onOpenInDefaultApp={(path) => void props.onOpenInDefaultApp?.(path, docRootId() ?? undefined)}
           onSearchOpenChange={s.setPreviewSearchOpen}
           onSelectionPopover={onSelectionPopover}
           onTocChange={(has) => s.setHasToc(has)}
@@ -813,8 +831,37 @@ export function PaneView(props: PaneViewProps) {
           <div class="preview-panel">
             <div class="media-stage">
               <div class="media-message">
-                {(useLocale(), m.viewer_unsupported_format({ name: pane().selectedFile()?.name ?? "" }))}
+                {(useLocale(), m.viewer_unsupported_format({ name: visiblePath(pane().selectedFile()?.name ?? "") }))}
               </div>
+              <Show when={props.onOpenInDefaultApp || props.onRevealInFileManager}>
+                <div style={{ display: "flex", gap: "8px", margin: "0 auto" }}>
+                  <Show when={props.onOpenInDefaultApp}>
+                    <Button
+                      variant="outline"
+                      data-testid="open-in-default-app"
+                      onClick={() => {
+                        const file = pane().selectedFile();
+                        if (file) void props.onOpenInDefaultApp?.(file.path, docRootId() ?? undefined);
+                      }}
+                    >
+                      {(useLocale(), m.open_default_app())}
+                    </Button>
+                  </Show>
+                  <Show when={props.onRevealInFileManager}>
+                    <Button
+                      variant="outline"
+                      data-testid="reveal-in-file-manager"
+                      onClick={() => {
+                        const file = pane().selectedFile();
+                        const rootId = docRootId();
+                        if (file && rootId) void props.onRevealInFileManager?.(file, rootId);
+                      }}
+                    >
+                      {(useLocale(), revealLabel())}
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
             </div>
           </div>
         </Show>

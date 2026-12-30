@@ -154,6 +154,8 @@ import { FileWatcher } from "./lib/watcher.ts";
 import { markTold, refusalName, untoldRefusals } from "./lib/watch-refused.ts";
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
+import { createOpenInDefaultApp, type OpenDefaultRefusal } from "./lib/open-default.ts";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
   capturedPaneStillHoldsTab,
@@ -174,7 +176,7 @@ import { createDrawingCanvases } from "./components/drawing-canvases.ts";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
-import { chatReadFailureToast, fileKind, hasTextBuffer, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { chatReadFailureToast, fileKind, fileManagerLabel, hasTextBuffer, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
@@ -1801,6 +1803,43 @@ export function App() {
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     onOpenFolder: (path) => folder.openFolderPath(path),
     confirm,
+  });
+
+  /** A file Markdraw does not show opens in the program of the system.
+   *  The refusal notice names the file as text and offers "Show in
+   *  folder" with the words the tree already uses for the manager. */
+  const openInDefaultApp = createOpenInDefaultApp({
+    invoke: (cmd, args) => invoke(cmd, args),
+    rootPaths,
+    confirm,
+    notify: (refusal: OpenDefaultRefusal) => {
+      const { name } = refusal;
+      const title = refusal.reason === "not_there" ? m.open_default_not_there({ name })
+        : refusal.reason === "not_a_file" ? m.open_default_not_a_file({ name })
+        : refusal.reason === "type" ? m.open_default_type({ name })
+        : refusal.reason === "network" ? m.open_default_network({ name })
+        : refusal.reason === "no_program" ? m.open_default_no_program({ name })
+        : m.open_default_failed({ name });
+      showToast({
+        title,
+        variant: "error",
+        duration: 8000,
+        // Only for a file the disk was looked at: a refused server or a
+        // file that is not there gets no button that contacts it.
+        ...(refusal.reveal && refusal.path
+          ? {
+              action: {
+                label: fileManagerLabel(typeof navigator !== "undefined" ? navigator.userAgent : "", {
+                  finder: m.tree_reveal_finder(),
+                  explorer: m.tree_reveal_explorer(),
+                  "file-manager": m.tree_reveal_file_manager(),
+                }),
+                onAction: () => { void revealItemInDir(refusal.path!).catch(() => {}); },
+              },
+            }
+          : {}),
+      });
+    },
   });
 
   const tabActions = createTabActions({
@@ -4458,6 +4497,7 @@ export function App() {
       onAddFileMention={addFileMention}
       onDoubleClickFile={handleOpenInNewTab}
       onNavigate={navigation.handleNavigate}
+      onOpenInDefaultApp={(request) => { void openInDefaultApp.open(request); }}
       onOpenReplyLink={navigation.handleReplyLink}
       onUnresolvedFragment={(_id, source?: FragmentSource) => {
         if (source) void handleUnresolvedFragment(source);
