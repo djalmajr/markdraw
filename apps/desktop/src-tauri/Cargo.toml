@@ -1,6 +1,6 @@
 [package]
 name = "markdraw"
-version = "0.30.0-rc.2"
+version = "0.30.0"
 description = "Markdraw Desktop - AsciiDoc & Markdown viewer"
 edition = "2021"
 
