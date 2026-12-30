@@ -60,7 +60,7 @@ pub fn serve(
         .header(header::CONTENT_SECURITY_POLICY, ALONE)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     let is_open = |path: &str| folders.is_some_and(|folders| in_open_folder(path, folders));
-    let answer = match answer(request, &is_open, windows) {
+    let answer = match answer(request, folders, &is_open, windows) {
         Ok(answer) => answer,
         Err(status) => {
             return builder
@@ -92,6 +92,7 @@ struct Answer {
 
 fn answer(
     request: &Request<Vec<u8>>,
+    folders: Option<&Registry>,
     is_open: &dyn Fn(&str) -> bool,
     windows: bool,
 ) -> Result<Answer, StatusCode> {
@@ -103,6 +104,14 @@ fn answer(
     let path = request.uri().path().as_bytes();
     let path = percent_decode(path.strip_prefix(b"/").unwrap_or(path)).decode_utf8_lossy();
     if !is_open(&path) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // A link inside an open folder can name a network place: read each part as
+    // a link itself, before `canonicalize` makes the computer contact it. The
+    // parts up to the open folder that covers the path are not read: the person
+    // opened that folder on purpose, also through a link to the network.
+    let skip = folders.map_or(0, |folders| covering_skip(&path, folders));
+    if has_unopened_network_link(Path::new(path.as_ref()), skip, is_open) {
         return Err(StatusCode::NOT_FOUND);
     }
     let file = allowed(Path::new(path.as_ref()));
@@ -149,14 +158,41 @@ fn in_open_folder(path: &str, folders: &Registry) -> bool {
     })
 }
 
-fn starts_in(path: &[String], folder: &Path, windows: bool) -> bool {
+/// How many parts of `path` are the open folder that covers it, as
+/// `Path::components` counts them: the folder itself, which was opened on
+/// purpose. Zero when no open folder covers it.
+fn covering_skip(path: &str, folders: &Registry) -> usize {
+    let Some(path_names) = names(path, cfg!(windows)) else {
+        return 0;
+    };
+    let best = std::cell::Cell::new(0usize);
+    folders.any_open_folder(|folder| {
+        if let Some(folder_names) = folder
+            .to_str()
+            .and_then(|folder| names(folder, cfg!(windows)))
+        {
+            if path_names.starts_with(&folder_names) && folder_names.len() > best.get() {
+                best.set(folder_names.len());
+            }
+        }
+        false
+    });
+    // `components` also counts the root, which is no name: `/` alone, or the bar
+    // after a drive or a server.
+    match best.get() {
+        0 => 0,
+        names => names + 1,
+    }
+}
+
+pub(crate) fn starts_in(path: &[String], folder: &Path, windows: bool) -> bool {
     let folder = folder.to_str().and_then(|folder| names(folder, windows));
     folder.is_some_and(|folder| path.starts_with(&folder))
 }
 
 /// The names of a whole path, the drive or the server of Windows first. None for a
 /// path that has a step up or that starts nowhere.
-fn names(path: &str, windows: bool) -> Option<Vec<String>> {
+pub(crate) fn names(path: &str, windows: bool) -> Option<Vec<String>> {
     let owned = |name: &str| name.to_owned();
     if !windows {
         let names = path.strip_prefix('/')?.split('/');
@@ -199,6 +235,135 @@ fn names(path: &str, windows: bool) -> Option<Vec<String>> {
     std::iter::once(Some(start))
         .chain(names.map(|name| is_plain(name).then(|| owned(name))))
         .collect()
+}
+
+/// The network place that `target`, as a link itself writes it, names, in one
+/// spelling: `\\server\share\...`. None for a drive, a local device place, or
+/// anything that is not a network place. Pure in the text: no disk is looked at,
+/// so a server is never contacted to find out.
+pub(crate) fn network_target(target: &str) -> Option<String> {
+    let path = target.replace('/', "\\");
+    // `read_link` can also give `\??\UNC\...`: one bar, then the same place.
+    if let Some(rest) = path.strip_prefix(r"\??\") {
+        if rest
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return network_place(&rest[4..]).map(|place| format!(r"\\{place}"));
+        }
+        return None;
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest
+            .get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\"))
+        {
+            return network_place(&rest[4..]).map(|place| format!(r"\\{place}"));
+        }
+        return None;
+    }
+    if path.starts_with(r"\\.\") {
+        return None;
+    }
+    network_place(path.strip_prefix(r"\\")?).map(|place| format!(r"\\{place}"))
+}
+
+fn network_place(rest: &str) -> Option<String> {
+    let (server, rest) = rest.split_once('\\')?;
+    let (share, rest) = rest.split_once('\\').unwrap_or((rest, ""));
+    if server.is_empty() || share.is_empty() || server == "?" {
+        return None;
+    }
+    Some(if rest.is_empty() {
+        format!(r"{server}\{share}")
+    } else {
+        format!(r"{server}\{share}\{rest}")
+    })
+}
+
+/// Whether `target`, as a link itself writes it, is a network place that no open
+/// folder covers. A mapped drive is a drive letter, not a network place in the
+/// text, and a network place that an open folder covers keeps its pictures.
+#[cfg(test)]
+pub(crate) fn unopened_network_target(target: &str, is_open: &dyn Fn(&str) -> bool) -> bool {
+    network_target(target).is_some_and(|target| !is_open(&target))
+}
+
+/// The path as it is written, with `.` and `..` taken out by hand: no disk is
+/// looked at, and a `..` never goes back from the target of a link.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            _ => out.push(part.as_os_str()),
+        }
+    }
+    out
+}
+
+/// How many links one path may follow before it is refused: a circle of
+/// links never ends, and a chain longer than this is not a folder's picture.
+const MAX_LINK_TURNS: usize = 40;
+
+/// Whether some part of `path` is a link whose target is a network place that no
+/// open folder covers. Each part is read as a link itself (`symlink_metadata`,
+/// `read_link`), before `canonicalize` or an open follows it, so the computer is
+/// never made to contact a server that is not of an open folder. The first
+/// `skip` parts (the open folder that covers the path, opened on purpose) are
+/// not read. After a
+/// link, the walk goes on from its target, with the rest of the path behind
+/// it: a link to a local place that is itself a link to the network, or that
+/// has one in its parents, is caught before anything behind it is followed.
+pub(crate) fn has_unopened_network_link(
+    path: &Path,
+    skip: usize,
+    is_open: &dyn Fn(&str) -> bool,
+) -> bool {
+    walk_links(path, skip, is_open, 0)
+}
+
+fn walk_links(path: &Path, skip: usize, is_open: &dyn Fn(&str) -> bool, depth: usize) -> bool {
+    if depth > MAX_LINK_TURNS {
+        return true;
+    }
+    let components: Vec<Component> = path.components().collect();
+    let mut prefix = PathBuf::new();
+    for (index, part) in components.iter().enumerate() {
+        prefix.push(part.as_os_str());
+        if index < skip {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&prefix) else {
+            break;
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(target) = std::fs::read_link(&prefix) else {
+            continue;
+        };
+        let raw = target.to_string_lossy().into_owned();
+        let mut next = if target.is_absolute() || network_target(&raw).is_some() {
+            target
+        } else {
+            let parent = prefix.parent().unwrap_or_else(|| Path::new(""));
+            normalize_lexical(&parent.join(&target))
+        };
+        // A network place that no open folder covers is refused here. In one that
+        // is covered, a link can still lead to another server: the walk goes on.
+        if network_target(&next.to_string_lossy()).is_some_and(|place| !is_open(&place)) {
+            return true;
+        }
+        for rest in &components[index + 1..] {
+            next.push(rest.as_os_str());
+        }
+        return walk_links(&next, 0, is_open, depth + 1);
+    }
+    false
 }
 
 /// The file itself, with no link in its path. In a hidden folder it is refused, as
@@ -446,7 +611,7 @@ mod tests {
                 now
             };
             let request = request(address("localhost", &path), None);
-            let status = answer(&request, &is_open, false).err();
+            let status = answer(&request, Some(&folders), &is_open, false).err();
             assert_eq!(status, Some(StatusCode::NOT_FOUND), "{path:?}");
         }
     }
@@ -711,5 +876,196 @@ mod tests {
             assert_eq!(ask_at(host, &path, None, true).status(), windows, "{host}");
             assert_eq!(ask_at(host, &path, None, false).status(), others, "{host}");
         }
+    }
+
+    /// The text of a target only: no disk is looked at, and a network name in
+    /// these cases is made up and is never contacted.
+    #[test]
+    fn a_network_target_is_unopened_only_when_no_open_folder_covers_it() {
+        let open = |target: &str| {
+            let target = names(target, true);
+            target.is_some_and(|target| {
+                [r"\\server\share\open", r"C:\open"]
+                    .iter()
+                    .any(|folder| starts_in(&target, Path::new(folder), true))
+            })
+        };
+        for (target, expected) in [
+            (r"\\server\share\open\photo.png", false),
+            (r"\\server\share\other\photo.png", true),
+            (r"\\other\share\photo.png", true),
+            (r"\\?\UNC\server\share\open\photo.png", false),
+            (r"\\?\UNC\server\share\other\photo.png", true),
+            (r"\??\UNC\server\share\open\photo.png", false),
+            (r"\??\UNC\server\share\other\photo.png", true),
+            (r"\??\C:\open\photo.png", false),
+            ("//server/share/other/photo.png", true),
+            (r"C:\open\photo.png", false),
+            // A mapped drive is a drive letter in the text.
+            (r"Z:\other\photo.png", false),
+            (r"\\?\C:\open\photo.png", false),
+            (r"\\.\pipe\x", false),
+            (r"\\server", false),
+            (r"..\photo.png", false),
+            ("photo.png", false),
+        ] {
+            assert_eq!(unopened_network_target(target, &open), expected, "{target}");
+        }
+    }
+
+    /// A link whose target is written as a network place. On Linux the place
+    /// itself is a file whose name holds the bars, so `canonicalize` would
+    /// serve it today: the link is read itself, and refused before that.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_network_place_is_refused_before_it_is_followed() {
+        let disk = folder();
+        let top = disk.path();
+        // The place as the link writes it, and the file that it names. Its
+        // name holds the bars, so it is one file in `w`, not a network place.
+        let place = concat!("\\\\", "fake-server\\", "share\\", "photo.png");
+        let dir_target = concat!("\\\\", "fake-server\\", "share");
+        let file_place = PathBuf::from(format!("{}/w/{}", top.display(), place));
+        std::fs::write(&file_place, PNG).unwrap_or_else(|_| {
+            std::fs::create_dir_all(top.join("w")).unwrap();
+            std::fs::write(&file_place, PNG).unwrap();
+        });
+        // The same place as a folder, through a link to it.
+        let dir_place = PathBuf::from(format!("{}/w/{}", top.display(), dir_target));
+        std::fs::create_dir_all(&dir_place).unwrap();
+        std::fs::write(dir_place.join("photo.png"), PNG).unwrap();
+        // A link to a local place behaves as today.
+        let real = write(&disk, "real/photo.png", PNG);
+        std::os::unix::fs::symlink(place, top.join("w/link.png")).unwrap();
+        std::os::unix::fs::symlink(dir_target, top.join("w/all")).unwrap();
+        std::os::unix::fs::symlink(&real, top.join("w/local.png")).unwrap();
+        let folders = open(&[&top.join("w")]);
+        for name in ["w/link.png", "w/all/photo.png"] {
+            assert_eq!(
+                ask_in(&folders, &top.join(name), None).status(),
+                404,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            ask_in(&folders, &top.join("w/local.png"), None).status(),
+            200
+        );
+    }
+
+    /// A chain of links, a link in a parent of the target, a circle, and a
+    /// chain that is all local. The walk follows each target, so the last
+    /// link of a chain is read before anything behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_links_is_followed_to_the_network_place() {
+        let disk = folder();
+        let top = disk.path();
+        let net = concat!("\\\\", "fake-server\\", "share\\", "photo.png");
+        std::fs::create_dir_all(top.join("w")).unwrap();
+        std::fs::create_dir_all(top.join("real")).unwrap();
+        // The file the last link of the chain names, where its target
+        // resolves: following the chain would serve it.
+        std::fs::write(
+            PathBuf::from(format!("{}/real/{}", top.display(), net)),
+            PNG,
+        )
+        .unwrap();
+        std::fs::write(PathBuf::from(format!("{}/w/{}", top.display(), net)), PNG).unwrap();
+        // w/first -> ../real/second, real/second -> <network place>.
+        write(&disk, "real/photo.png", PNG);
+        std::os::unix::fs::symlink(net, top.join("real/second")).unwrap();
+        std::os::unix::fs::symlink("../real/second", top.join("w/first")).unwrap();
+        // w/via -> ../real, and real/inner -> <network place>: a link in a
+        // parent of the target.
+        std::os::unix::fs::symlink(net, top.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink("../real", top.join("w/via")).unwrap();
+        // w/one <-> w/two: a circle.
+        std::os::unix::fs::symlink("two", top.join("w/one")).unwrap();
+        std::os::unix::fs::symlink("one", top.join("w/two")).unwrap();
+        // w/a -> ../real/photo.png, all local.
+        std::os::unix::fs::symlink("../real/photo.png", top.join("w/a")).unwrap();
+        let folders = open(&[&top.join("w")]);
+        for name in ["w/first", "w/via/inner", "w/one", "w/two"] {
+            assert_eq!(
+                ask_in(&folders, &top.join(name), None).status(),
+                404,
+                "{name}"
+            );
+        }
+        assert_eq!(ask_in(&folders, &top.join("w/a"), None).status(), 200);
+    }
+
+    /// The open folder itself was opened through a link to a network place:
+    /// the parts up to it are not looked at, also when its parent is such a
+    /// link.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_folder_through_a_network_link_keeps_its_pictures() {
+        let disk = folder();
+        let top = disk.path();
+        let net_dir = concat!("\\\\", "fake-server\\", "share");
+        // The folder as the link writes it, and the pictures in it.
+        let place = PathBuf::from(format!("{}/{}", top.display(), net_dir));
+        std::fs::create_dir_all(place.join("sub")).unwrap();
+        std::fs::write(place.join("photo.png"), PNG).unwrap();
+        std::fs::write(place.join("sub/photo.png"), PNG).unwrap();
+        // w -> <network place>, and the folder opened is w, then w/sub.
+        std::os::unix::fs::symlink(net_dir, top.join("w")).unwrap();
+        let folders = open(&[&top.join("w")]);
+        assert_eq!(
+            ask_in(&folders, &top.join("w/photo.png"), None).status(),
+            200
+        );
+        let folders = open(&[&top.join("w/sub")]);
+        assert_eq!(
+            ask_in(&folders, &top.join("w/sub/photo.png"), None).status(),
+            200
+        );
+    }
+
+    /// The parts of the open folder are left out as `components` counts them, on
+    /// each system: one less, and a folder that is a link to the network is read.
+    #[test]
+    fn the_open_folder_is_left_out_of_the_walk_whole() {
+        let disk = folder();
+        let outer = disk.path().join("w");
+        let inner = outer.join("sub");
+        std::fs::create_dir_all(&inner).unwrap();
+        let count = |path: &Path| path.components().count();
+        let skip = |folders: &Registry, path: &Path| covering_skip(path.to_str().unwrap(), folders);
+        let folders = open(&[&outer]);
+        assert_eq!(skip(&folders, &inner.join("photo.png")), count(&outer));
+        assert_eq!(skip(&folders, &disk.path().join("photo.png")), 0);
+        // The nearest folder counts, also when an outer one is open.
+        let folders = open(&[&outer, &inner]);
+        assert_eq!(skip(&folders, &inner.join("photo.png")), count(&inner));
+    }
+
+    /// A real junction or link on Windows, asked through the walk itself:
+    /// the server does not exist, so a serve answer of 404 would come with or
+    /// without the wall. `read_link` gives the target as written, and the
+    /// walk refuses it without anything behind it being followed. Skipped,
+    /// with a message, when the system does not allow a link.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_to_a_network_place_is_refused_by_the_walk() {
+        let disk = folder();
+        let top = disk.path().join("w");
+        std::fs::create_dir_all(&top).unwrap();
+        let link = top.join("link.png");
+        let made = std::os::windows::fs::symlink_file(r"\\fake-server\share\photo.png", &link)
+            .or_else(|_| std::os::windows::fs::symlink_dir(r"\\fake-server\share", &link));
+        if let Err(error) = made {
+            eprintln!("skipped: the system does not allow a link: {error}");
+            return;
+        }
+        let no_open = |_: &str| false;
+        assert!(has_unopened_network_link(&link, 0, &no_open));
+        // A link to a local place is followed as today.
+        let real = write(&disk, "real/photo.png", PNG);
+        let local = top.join("local.png");
+        std::os::windows::fs::symlink_file(&real, &local).unwrap();
+        assert!(!has_unopened_network_link(&local, 0, &no_open));
     }
 }
