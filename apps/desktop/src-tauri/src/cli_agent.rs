@@ -201,10 +201,12 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        // What the system says for this person: the mode can have the execute
+        // bit of somebody else, and then the start fails.
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            // SAFETY: the path ends in a zero, and is only read.
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
     }
     #[cfg(not(unix))]
     {
@@ -500,7 +502,7 @@ pub(crate) fn resolve_cli_path(
         if !is_executable(Path::new(trimmed)) {
             return Err(format!("CLI not found at {trimmed}"));
         }
-        return Ok(trimmed.to_string());
+        return Ok(crate::child_env::from_here(trimmed.to_string()));
     }
     let name = binary_for_provider(provider)?;
     resolve_binary(name).ok_or_else(|| format!("{name} not found on PATH"))
@@ -540,6 +542,7 @@ fn build_probe_command(provider: &str, binary: &str) -> Result<Command, String> 
         // give it the augmented PATH so a shebang CLI's interpreter resolves.
         .env("PATH", cli_path_env_for(binary))
         .kill_on_drop(true); // reaped if the probe times out (see cli_probe_subscription)
+    crate::child_env::start_at_home(cmd.as_std_mut());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -596,6 +599,7 @@ fn build_chat_command(request: &CliChatRequest, binary: &str) -> Result<Command,
         // See build_probe_command: a resolved shebang CLI's interpreter may only
         // be on the augmented PATH, not the child's inherited (minimal) one.
         .env("PATH", cli_path_env_for(binary));
+    crate::child_env::start_at_home(cmd.as_std_mut());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
 
@@ -1148,6 +1152,26 @@ mod tests {
         std::env::join_paths(parts.iter().map(PathBuf::from)).unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn is_executable_asks_the_system_for_this_person() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&file));
+        // Only the execute bit of the others. Root runs anything with one.
+        if unsafe { libc::getuid() } != 0 {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o001)).unwrap();
+            assert!(!is_executable(&file));
+        }
+        assert!(!is_executable(dir.path()));
+        assert!(!is_executable(&dir.path().join("missing")));
+    }
+
     #[test]
     fn build_search_dirs_dedups_keeping_first() {
         let dirs = build_search_dirs(
@@ -1370,6 +1394,41 @@ mod tests {
                 .expect("the child gets a PATH of its own");
             assert_leads_and_keeps_the_search_dirs(path, folder);
         }
+    }
+
+    #[test]
+    fn probe_and_chat_start_in_the_home_folder() {
+        let req = CliChatRequest {
+            provider: "codex-cli".to_string(),
+            model: "gpt-5.5".to_string(),
+            system: None,
+            messages: vec![CliMessage {
+                role: "user".to_string(),
+                content: "hi".to_string(),
+            }],
+            path_override: None,
+        };
+        for cmd in [
+            build_probe_command("codex-cli", "codex").unwrap(),
+            build_chat_command(&req, "codex").unwrap(),
+        ] {
+            let home = crate::child_env::home_in_the_variables();
+            assert_eq!(cmd.as_std().get_current_dir(), Some(&*home));
+        }
+    }
+
+    /// It starts in another folder, and is still the program that was found.
+    #[test]
+    fn a_program_written_with_a_folder_is_of_the_folder_of_the_app() {
+        // The tests run in the folder of the crate, which has this file.
+        let written = "src/../build.rs";
+        let found = std::env::current_dir().unwrap().join(written);
+        #[cfg(unix)]
+        assert_eq!(crate::child_env::from_here(written.into()), found.to_str().unwrap());
+        #[cfg(windows)]
+        assert!(Path::new(&crate::child_env::from_here(written.into())).is_absolute());
+        assert_eq!(crate::child_env::from_here("codex".into()), "codex");
+        assert!(found.is_file());
     }
 
     // Not on Windows: a `#!` line is a Unix way to start a script.
