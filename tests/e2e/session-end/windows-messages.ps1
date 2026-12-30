@@ -90,6 +90,39 @@ function Stop-Page {
   $page.Count
 }
 
+# Ends only the render process of the page of this app: the WebView2 that the
+# app started, and the renderer among its children, by its command line. The
+# browser process and the rest stay, as after a crash of the page alone.
+function Stop-Render {
+  $all = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Select-Object ProcessId, ParentProcessId, CommandLine)
+  $parents = @($AppId)
+  $children = @()
+  while ($parents.Count -gt 0) {
+    $parents = @($all | Where-Object { $parents -contains $_.ParentProcessId -and $children -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })
+    $children += $parents
+  }
+  $render = @($all | Where-Object { $children -contains $_.ProcessId -and $_.CommandLine -match '--type=renderer' } | Select-Object -ExpandProperty ProcessId)
+  foreach ($each in $render) { Stop-Process -Id $each -Force -ErrorAction SilentlyContinue }
+  $limit = [Diagnostics.Stopwatch]::StartNew()
+  while (@($render | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
+    if ($limit.Elapsed.TotalSeconds -gt 10) { throw "the render process did not end" }
+    Start-Sleep -Milliseconds 50
+  }
+  $render.Count
+}
+
+# The app that this one started in its place, with the same program: 0 when there is none.
+$program = (Get-Process -Id $AppId).Path
+function Find-Copy {
+  $copy = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $AppId" | Where-Object { $_.ExecutablePath -eq $program })
+  if ($copy.Count -gt 1) { throw "$($copy.Count) copies of the app" }
+  if ($copy.Count -eq 1) { $copy[0].ProcessId } else { 0 }
+}
+
+function Find-Questions {
+  [Session]::All($AppId, $window, $true) | Where-Object { [Session]::Class($_) -eq "#32770" -and [Session]::IsWindowVisible($_) }
+}
+
 $window = [IntPtr]::Zero
 $clock = [Diagnostics.Stopwatch]::StartNew()
 while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
@@ -131,8 +164,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
       "classes" { ([Session]::All($AppId, $window, $true) | ForEach-Object { [Session]::Class($_) }) -join "|" }
       "reason" { "=" + [Session]::Reason($window) }
+      # The questions that the system draws for the app, and a press of a button of one, by
+      # its number (TDM_CLICK_BUTTON).
+      "questions" { "$(@(Find-Questions).Count)" }
+      "press" {
+        $questions = @(Find-Questions)
+        if ($questions.Count -ne 1) { throw "$($questions.Count) questions" }
+        [void][Session]::Send($questions[0], 0x466, [int]$rest, 0)
+        "pressed"
+      }
       "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
       "end-page" { "$(Stop-Page)" }
+      "copy" { "$(Find-Copy)" }
+      "end-render" { "$(Stop-Render)" }
+      # WM_CLOSE of the main window, as Alt+F4.
+      "close-window" { [void][Session]::Send($window, 0x10, 0, 0); "sent" }
       # The app can read the file, and not replace it, until this program ends.
       "take" { $taken = [IO.File]::Open($rest, "Open", "Read", "Read"); "taken" }
       default { "error: unknown command" }

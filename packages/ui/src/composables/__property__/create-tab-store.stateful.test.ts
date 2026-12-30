@@ -7,7 +7,7 @@
 // isolation; this suite finds bugs in the *interactions* between them.
 import { beforeEach, describe, expect, it } from "bun:test";
 import fc from "fast-check";
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createTabStore } from "../create-tab-store.ts";
@@ -60,6 +60,20 @@ const loadInActiveCmd = fc.record({ name: fileNameArb, root: rootIdArb }).map(
       s.loadInActiveTab(entry(name), root);
     },
     describe: () => `loadInActive(${name}, ${root})`,
+  }),
+);
+
+// MRK-68: one event makes two calls — the pinned open, then the click of
+// the row under it. No flush between them: the second call must decide
+// with the tab the first one queued, or the pane ends with two tabs of
+// one id. The flush comes only when the event ends (in the loop below).
+const openPinnedBubbledCmd = fc.record({ name: fileNameArb, root: rootIdArb }).map(
+  ({ name, root }): Cmd => ({
+    apply: (s, _m) => {
+      s.openTab(entry(name), root);
+      s.loadInActiveTab(entry(name), root);
+    },
+    describe: () => `openPinnedBubbled(${name}, ${root})`,
   }),
 );
 
@@ -151,6 +165,7 @@ const closeRootCmd = rootIdArb.map(
 const cmdArb = fc.oneof(
   { weight: 5, arbitrary: openTabCmd },
   { weight: 2, arbitrary: loadInActiveCmd },
+  { weight: 2, arbitrary: openPinnedBubbledCmd },
   { weight: 2, arbitrary: newEmptyTabCmd },
   { weight: 3, arbitrary: closeActiveCmd },
   { weight: 1, arbitrary: closeAllCmd },
@@ -228,6 +243,10 @@ describe("createTabStore stateful (property)", () => {
           const trace: string[] = [];
           for (const cmd of cmds) {
             cmd.apply(store, model);
+            // One command is one event: its calls run with no flush between
+            // them, and the flush comes only when the event ends, before the
+            // next command or the invariant reads what was written.
+            flush();
             trace.push(cmd.describe());
             assertInvariants(store, model, trace);
           }

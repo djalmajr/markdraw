@@ -29,7 +29,7 @@
     }
   },
   "notMeasured": [
-    { "platform": "rust", "reason": "cargo-llvm-cov is not installed on the machine that measures" },
+    { "platform": "rust", "reason": "cargo-llvm-cov is not installed on the machine that measures, and the common collector of Rust is not in the skill yet" },
     { "platform": "site", "reason": "the site has no unit test, its only test is an e2e" }
   ],
   "sources": {
@@ -74,7 +74,7 @@
     },
     "desktop": {
       "title": "desktop unit",
-      "command": ["bun", "test", "src"],
+      "command": ["bun", "test", "--conditions", "browser", "src"],
       "cwd": "apps/desktop",
       "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
       "inputs": [{ "platform": "app", "files": "bun-*.json" }],
@@ -87,6 +87,17 @@
       "inputs": [{ "platform": "app", "files": "page-*.json" }],
       "surfaces": ["command"],
       "machine": "a desktop session where the isolated e2e window can open",
+      "built": false
+    },
+    "tear": {
+      "title": "Tear model tests in Bun (the two browser-component tests are not counted)",
+      "command": ["bun", "run", "test:tear"],
+      "cwd": "packages/ui-races",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "optional": true,
+      "requires": ["node_modules/@anomaly/tear"],
+      "machine": "a computer with the browser of the Tear tests; the CI does not run them",
       "built": false
     },
     "explore": {

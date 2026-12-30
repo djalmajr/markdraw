@@ -290,14 +290,17 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
       // (the dirty state travels with it). `needsLoad: false` also tells a
       // read still running for that tab to give up (file-loader.ts). The disk
       // mark of an unread tab is about a text it never had, so the mark of the
-      // text that moves in replaces it.
+      // text that moves in replaces it. A survivor that already read the new
+      // version also takes the closing tab's mark: undoing the edit returns
+      // to the old saved text, and the tab must read the disk again instead
+      // of showing that text as if it was saved (MRK-195).
       target.tabs.updateTabContent(survivor.id, {
         ...buffer,
         includePaths: tab.includePaths,
         needsLoad: false,
         ...(tab.held ? { held: true } : {}),
         cameBack: tab.cameBack,
-        ...(survivor.needsLoad ? { diskChange: tab.diskChange } : {}),
+        ...(survivor.needsLoad || tab.diskChange ? { diskChange: tab.diskChange } : {}),
       });
       // A clean survivor may be the pane's preview tab (single-click open):
       // pin it, or the next single-click would recycle the slot and drop

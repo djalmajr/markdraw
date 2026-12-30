@@ -1181,7 +1181,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         clearTimeout(timer);
         timer = setTimeout(page.tell, 80);
       },
-      /** Of the settings, it tells the background only, and only with the shapes. */
+      /** Of the settings, it tells the background only, and always with the shapes. */
       tell() {
         const { viewBackgroundColor } = page.appState;
         clearTimeout(timer);
@@ -1513,6 +1513,25 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     expect(page.settings()).toEqual({ ...settings, viewBackgroundColor: "#ffffff" });
   });
 
+  it("a background that the person chose, with no stroke, is an edit and gets to the file; the one of the file is not", async () => {
+    const onEdit = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    disposers.push(render(() => createComponent(ExcalidrawFrame, { filePath: PATH, onEdit }), host));
+    await settle();
+    const page = pageOf(host.querySelector("z-frame") as unknown as Guest);
+    page.tell();
+    await written();
+    outside(JSON.stringify({ ...scene("theirs"), appState: { viewBackgroundColor: "#ffc9c9" } }));
+    await written();
+    page.tell();
+    await written();
+    expect([onEdit.mock.calls.length, page.appState.viewBackgroundColor, onDisk(PATH)]).toEqual([0, "#ffc9c9", ["theirs"]]);
+    page.appState.viewBackgroundColor = "#a5d8ff";
+    page.tell();
+    await written();
+    expect([onEdit.mock.calls.length, onDisk(PATH), (JSON.parse(disk.get(PATH)!) as Scene).appState]).toEqual([1, ["theirs"], { viewBackgroundColor: "#a5d8ff" }]);
+  });
+
   describe("a setting that the person chose, and that is not in the file, stays", () => {
     const withSettings = (id: string, appState: Record<string, unknown>) => JSON.stringify({ ...scene(id), appState });
     const settingsOnDisk = () => (JSON.parse(disk.get(PATH)!) as Scene).appState;
@@ -1545,6 +1564,10 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       page.appState.viewBackgroundColor = "#a5d8ff";
       await written();
       expect([page.ids(), page.appState.viewBackgroundColor]).toEqual([["theirs"], "#a5d8ff"]);
+      // The scene had no background, so the page tells its own: that is news for the file.
+      page.tell();
+      await written();
+      expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["theirs"], { viewBackgroundColor: "#a5d8ff" }, false]);
     });
 
     it("the first background again, after the board followed a file with another", async () => {
@@ -1937,6 +1960,18 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       await written();
       expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
       expect(drawingFiles.heldChanges().map(({ scene: held }) => JSON.parse(held).elements.at(-1))).toEqual([{ id: "late" }]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("with a new background and no stroke, and the drawing is closed at once: it waits for the choice", async () => {
+      const { page, t } = await saved(25);
+      await give(page, text("second"));
+      page.appState.viewBackgroundColor = "#a5d8ff";
+      page.tell();
+      await t.open(two);
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
+      expect(drawingFiles.heldChanges().map(({ scene: held }) => JSON.parse(held).appState.viewBackgroundColor)).toEqual(["#a5d8ff"]);
       drawingFiles.replaced(PATH);
     });
 
@@ -3145,6 +3180,15 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         });
         const inFile = onDisk("/a/new.excalidraw")!;
         expect([...new Set([...inFile, ...told().flatMap(([, ids]) => ids)])].sort()).toEqual(["a", "b", "c", ...(isRightLast ? ["d"] : []), "one"]);
+        const wanted = ["a", "b", "c", ...(isRightLast ? ["d"] : []), "one"];
+        expect([...left.ids()].sort()).toEqual(wanted);
+        expect([...right.ids()].sort()).toEqual(wanted);
+        // `keep` waits on timers: the time goes while its promise waits.
+        const kept = drawingFiles.keep("/a/new.excalidraw");
+        await pass(1_500);
+        await kept;
+        expect([...onDisk("/a/new.excalidraw")!].sort()).toEqual(wanted);
+        expect(told()).toEqual([]);
         });
     });
   });
@@ -3777,4 +3821,65 @@ describe("what the page does not tell stays as in the file (MRK-294)", () => {
       appState: { gridSize: null, viewBackgroundColor: "#ffc9c9" }, files: { pic: PICTURE },
     });
   }, 60_000);
+});
+
+// MRK-314 part 2 (drawing-files): a stroke made while a refused write
+// still runs keeps the right to make the file again when it is gone.
+// The write is refused twice (the one retry); only a stroke during the
+// second attempt sets `makes`, so the retry after the file goes writes
+// instead of waiting for it to come back.
+describe("a stroke while a refused write runs (MRK-314)", () => {
+  function queueWithRefusedWrite() {
+    const files = new Map([["/d.excalidraw", text("one")]]);
+    const writeGate = gate();
+    let writes = 0;
+    const queue = createDrawingFiles({
+      read: async (path) => {
+        const found = files.get(path);
+        if (found === undefined) throw "No such file or directory (os error 2)";
+        return found;
+      },
+      write: async (path, content) => {
+        writes += 1;
+        if (writes === 2) await writeGate.promise;
+        if (writes <= 2) throw "Permission denied (os error 13)";
+        files.set(path, content);
+      },
+    });
+    return { files, queue, writeGate };
+  }
+
+  it("makes the file again when it is gone, with both strokes", async () => {
+    const { files, queue, writeGate } = queueWithRefusedWrite();
+    const person = queue.open("/d.excalidraw", () => {});
+    await person.read();
+    person.change(text("one", "a"));
+    // First write refused; the retry waits, then the second write runs.
+    await pass(500);
+    await pass(500);
+    person.change(text("one", "a", "b"));
+    writeGate.open();
+    // The second refusal leaves the change failed, with `makes` from the
+    // stroke above. The file goes before the stroke's own save timer can
+    // run a fresh refused write and clear `makes`; the retry makes it.
+    await pass(50);
+    files.delete("/d.excalidraw");
+    await pass(6_000);
+    expect(files.get("/d.excalidraw")).toBe(text("one", "a", "b"));
+  });
+
+  it("waits for the file to come back when no stroke was made during the refused write (control)", async () => {
+    const { files, queue, writeGate } = queueWithRefusedWrite();
+    const person = queue.open("/d.excalidraw", () => {});
+    await person.read();
+    person.change(text("one", "a"));
+    await pass(500);
+    await pass(500);
+    writeGate.open();
+    await pass(50);
+    files.delete("/d.excalidraw");
+    await pass(6_000);
+    expect(files.has("/d.excalidraw")).toBe(false);
+    expect(queue.isUnsaved("/d.excalidraw")).toBe(true);
+  });
 });

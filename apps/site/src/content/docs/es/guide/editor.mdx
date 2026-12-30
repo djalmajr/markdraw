@@ -11,6 +11,10 @@ Edita la fuente y ve la vista previa lado a lado.
 
 - Guarda con <code>Ctrl+S</code> (o <code>Cmd+S</code> en macOS).
 - Los cambios se guardan en archivos locales cuando los permisos lo permiten.
-- En Linux, si el proceso que dibuja la ventana se detiene, la ventana vuelve con sus pestañas y con el texto que no habías guardado.
+- Si el proceso que dibuja la ventana se detiene, la ventana vuelve con sus pestañas y con el texto que no habías guardado.
+
+Si se detiene varias veces seguidas, la ventana se abre sin las pestañas, y un aviso con <strong>Abrir el texto sin guardar</strong> trae el texto de vuelta. En Windows, puede que la app entera tenga que reiniciarse; en ese caso, el texto que no se guardó se pierde.
+
+En Windows, si el equipo se apaga en el instante exacto de un guardado, el documento puede desaparecer de su carpeta. La próxima vez que abras la carpeta, Markdraw pregunta <strong>Un documento perdió su nombre en un cierre inesperado</strong>. <strong>Recuperar</strong> trae el documento de vuelta con el texto más nuevo y deja el texto de antes del guardado en un archivo al lado, como “notes (before the save).md”. <strong>Ahora no</strong> no cambia nada, y Markdraw pregunta de nuevo cuando se abra la carpeta.
 
 El recuento de palabras y el tiempo de lectura son del texto del documento: el índice generado, los bloques de código, las fórmulas de Markdown y el código fuente de los diagramas no cuentan.

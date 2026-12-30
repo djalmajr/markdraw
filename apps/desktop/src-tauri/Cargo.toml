@@ -1,6 +1,6 @@
 [package]
 name = "markdraw"
-version = "0.29.0"
+version = "0.30.0"
 description = "Markdraw Desktop - AsciiDoc & Markdown viewer"
 edition = "2021"
 
@@ -34,7 +34,9 @@ tauri-plugin-opener = "2"
 # (WKWebView blocks direct cross-origin fetches to provider APIs). DJA-11F.
 # 2.10 is the first version that is safe when a page reload repeats a body read:
 # older ones free the same memory twice (http_body_reads.rs).
-tauri-plugin-http = "2.10"
+# Without `cookies`, which nothing here uses: at the end of the app it makes the main
+# thread wait for the async runtime, with no limit (exit_wait.rs).
+tauri-plugin-http = { version = "2.10", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }
 trash = "5"
 # `ignore` is the same gitignore crate that powers ripgrep — handles
 # nested .gitignore files, negation, globs. Used by `read_dir` when
@@ -47,7 +49,7 @@ ignore = "0.4"
 # work — the system SQLite (notably older macOS) may ship without it, so
 # `bundled` is mandatory, not an optimization. (The rusqlite `fts5` feature is
 # only the Rust-level custom-tokenizer API, which we don't use.)
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # MCP (Model Context Protocol) client — connects to any number of MCP servers
 # over stdio (spawned child process) or Streamable HTTP. Lives in Rust because

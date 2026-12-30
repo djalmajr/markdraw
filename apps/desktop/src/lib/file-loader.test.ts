@@ -13,7 +13,7 @@
 // "pane 0 has the content, pane 1 doesn't" is the regression locker.
 
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -114,6 +114,7 @@ describe("createFileLoader / loadFileContent — pane race regression", () => {
     const paneManager = createPaneManager();
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     const pane0 = paneManager.panes()[0]!;
     const pane1 = paneManager.panes()[1]!;
 
@@ -298,6 +299,7 @@ describe("createFileLoader / loadFileContent — pane race regression", () => {
     const paneManager = createPaneManager();
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     const pane0 = paneManager.panes()[0]!;
     const pane1 = paneManager.panes()[1]!;
 
@@ -587,6 +589,104 @@ describe("createFileLoader / loadFileContent — binary non-text marks the pane 
     expect(pane0.loading()).toBe(false);
     expect(convertCalled).toBe(false);
   });
+
+  it("a plain-text file read once keeps its text when a later read fails, and is told as a document (MRK-195)", async () => {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "notes.txt", path: "notes.txt" };
+    const tabId = pane.tabs.openTab(entry, "root-0");
+    pane.tabs.updateTabContent(tabId, { editorContent: "once read", savedContent: "once read", needsLoad: false });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("root-0");
+    pane.setEditorContent("once read");
+    pane.setSavedContent("once read");
+
+    const failed: string[] = [];
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      convert: async () => ({ html: "", frontmatter: null, toc: null, meta: {} }),
+      registerReader: () => {},
+      previewReflects: async () => true,
+      notePreviewed: () => {},
+      notePreviewFailed: (_pane: unknown, _rootId: unknown, path: string) => { failed.push(path); },
+    } as unknown as AppState;
+    const watcher = {
+      setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {},
+    } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const rootPaths = () => new Map<string, string>([["root-0", "/tmp/ws"]]);
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths, state, watcher });
+
+    const refresh = loader.refreshFromDisk(entry, "root-0", ["/tmp/ws/notes.txt"]);
+    await new Promise((r) => setTimeout(r, 0));
+    rejectRead!(new Error("Permission denied (os error 13)"));
+    await refresh;
+
+    expect(pane.editorContent()).toBe("once read");
+    expect(pane.savedContent()).toBe("once read");
+    expect(pane.html()).toContain("Permission denied (os error 13)");
+    expect(pane.html()).not.toBe((await import("@markdraw/core/utils.ts")).UNSUPPORTED_CONTENT);
+    expect(failed).toEqual(["notes.txt"]);
+    expect(pane.tabs.getTab(tabId)?.diskChange).toBeDefined();
+  });
+});
+
+describe("createFileLoader / refreshFromDisk — a failed conversion keeps typed text", () => {
+  beforeEach(() => {
+    readResolvers = [];
+    readRejecters = [];
+    readFilesRelativeMock = async () => new Map<string, string>();
+    localStorage.clear();
+  });
+
+  it("leaves the buffer, the saved text and the disk as they were when the conversion fails", async () => {
+    // Mutation captured: adopting readContent in the no-`tab` branch of the
+    // catch puts the disk text over text typed and not saved. The disk holds
+    // the last save, so the refresh re-renders the buffer and the conversion
+    // fails; the typed text must stay, and the disk must not be written back.
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "README.md", path: "README.md" };
+    const tabId = pane.tabs.openTab(entry, "root-0");
+    pane.tabs.updateTabContent(tabId, { editorContent: "saved typed later", savedContent: "saved", needsLoad: false });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("root-0");
+    pane.setEditorContent("saved typed later");
+    pane.setSavedContent("saved");
+    pane.setHtml("<p>saved</p>");
+
+    let conversions = 0;
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      convert: async () => { conversions++; throw new Error("conversion failed"); },
+      registerReader: () => {},
+      previewReflects: async () => false,
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = {
+      setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {},
+    } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const rootPaths = () => new Map<string, string>([["root-0", "/tmp/ws"]]);
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths, state, watcher });
+
+    const refresh = loader.refreshFromDisk(entry, "root-0");
+    await new Promise((r) => setTimeout(r, 0));
+    readResolvers[0]!("saved");
+    await refresh;
+
+    expect(conversions).toBe(1);
+    expect(pane.editorContent()).toBe("saved typed later");
+    expect(pane.savedContent()).toBe("saved");
+    expect(pane.tabs.getTab(tabId)).toMatchObject({ editorContent: "saved typed later", savedContent: "saved", needsLoad: false });
+    expect(pane.html()).toContain("Error converting file: Error: conversion failed");
+    expect(readResolvers).toHaveLength(1);
+  });
 });
 
 describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () => {
@@ -841,6 +941,7 @@ describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () 
       await setup("a", "a");
     paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     holdConvert();
     const first = refresh(); // pane 0, README.md
     await new Promise((r) => setTimeout(r, 0));
@@ -848,6 +949,7 @@ describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () 
     await new Promise((r) => setTimeout(r, 0));
 
     paneManager.setActivePane(1);
+    flush();
     const pane1 = paneManager.activePane();
     const other = { kind: "file" as const, name: "other.md", path: "other.md" };
     pane1.setSelectedRootId("root-0");
@@ -1380,6 +1482,54 @@ describe("createFileLoader / loadTabContent — a tab on screen never stays unlo
     expect(readResolvers).toHaveLength(2);
   });
 
+  /** The reads that were asked for, once there are `count` of them. */
+  const reads = async (count: number) => {
+    while (readResolvers.length < count) await new Promise((r) => setTimeout(r, 1));
+  };
+
+  it("a load that gave up with nobody after it starts again, once", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await reads(1);
+    // Another file is selected, and nobody loads it.
+    pane.setSelectedFile(entries[1]!);
+    readResolvers[0]!("alpha");
+    await reads(2);
+    readResolvers[1]!("alpha");
+    await opening;
+
+    expect(pane.tabs.getActiveTab()).toMatchObject({ filePath: "a.md", needsLoad: false, editorContent: "alpha", html: "<p>alpha</p>" });
+    expect(pane.selectedFile()?.path).toBe("a.md");
+    expect(pane.loading()).toBe(false);
+  });
+
+  it("a load that gives up again does not start a third time", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    for (const at of [0, 1]) {
+      await reads(at + 1);
+      pane.setSelectedFile(entries[1]!);
+      readResolvers[at]!("alpha");
+    }
+    await opening;
+
+    expect(readResolvers).toHaveLength(2);
+    expect(pane.loading()).toBe(false);
+  });
+
+  it("a read that fails is told, and is not tried again", async () => {
+    const { pane, entries, actions } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await reads(1);
+    readRejecters[0]!(new Error("gone"));
+    await opening;
+
+    expect(readResolvers).toHaveLength(1);
+    expect(pane.tabs.getActiveTab()).toMatchObject({ filePath: "a.md", needsLoad: true });
+    expect(pane.html()).toContain("gone");
+    expect(pane.loading()).toBe(false);
+  });
+
   it("a file that changes on disk during the read is read again without taking the selection back", async () => {
     const { pane, entries, actions, wait } = await setup();
     const opening = actions.openFile(entries[0]!, "notes");
@@ -1422,6 +1572,7 @@ describe.each([
     pane.tabs.openTab(entry as never, "root-0");
     pane.setSelectedRootId("root-0");
     pane.setSelectedFile(entry);
+    flush();
     const tabId = pane.tabs.activeTabId()!;
     pane.tabs.updateTabContent(tabId, { needsLoad: false, savedContent: saved, editorContent: current, includePaths: ["part.adoc"] });
     pane.setSavedContent(saved);
@@ -1514,6 +1665,7 @@ describe("createFileLoader / an included file that appears", () => {
     const pane = paneManager.activePane();
     const entry = { kind: "file" as const, name: `m.${extension}`, path: `m.${extension}` };
     pane.tabs.openTab(entry as never, "root-0");
+    flush();
     pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { needsLoad: true });
     const state = {
       paneManager, pushNavHistory: () => {}, autoRefresh: () => true, registerReader: () => {},

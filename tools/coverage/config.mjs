@@ -1,6 +1,6 @@
 // The configuration of the coverage: reads it and says every wrong field, one
 // message for each. Fields and examples are in references/coverage.md of the
-// ux-flows skill.
+// qa-workflow skill.
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { isInGit } from "./git.mjs"
@@ -18,7 +18,7 @@ export class DataError extends Error {
   }
 }
 
-export const formatProblem = ({ file, field, message, fix }) => `${file}: ${field}: ${message} (fix: ${fix})`
+export const formatProblem = ({ file, line, field, message, fix }) => `${file}${line === undefined ? "" : `:${line}`}: ${field}: ${message} (fix: ${fix})`
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 export const isName = (value) => typeof value === "string" && NAME.test(value)
@@ -154,7 +154,7 @@ function parse(raw, file, dir) {
     })
   }
 
-  if (!fields(raw, "", ["version", "data", "records", "roots", "platforms", "surfaces", "sources", "notMeasured", "journeys"])) throw new DataError(problems)
+  if (!fields(raw, "", ["version", "data", "records", "roots", "platforms", "surfaces", "sources", "notMeasured", "journeys", "criteria"])) throw new DataError(problems)
   if (raw.version !== 1) bad("version", "must be 1")
   const data = inner(raw.data, "data", ".coverage-runs")
   const records = inner(raw.records, "records", "coverage-records")
@@ -328,36 +328,76 @@ function parse(raw, file, dir) {
       machine: s.machine === undefined ? null : text(s.machine, `${at}.machine`),
     })
   }
-  if (platforms.size + surfaces.size === 0) bad("platforms", "is empty and so is surfaces: there is nothing to measure")
-  if (sources.size === 0) bad("sources", "needs at least one source")
+  // A project may use only the criteria. One of the three fields, even empty, asks for a measurement.
+  const measures = raw.criteria === undefined || [raw.platforms, raw.surfaces, raw.sources].some((field) => field !== undefined)
+  if (measures && platforms.size + surfaces.size === 0) bad("platforms", "is empty and so is surfaces: there is nothing to measure")
+  if (measures && sources.size === 0) bad("sources", "needs at least one source")
 
   let journeys = null
-  if (raw.journeys !== undefined && fields(raw.journeys, "journeys", ["path", "personas", "roles"])) {
+  if (raw.journeys !== undefined && fields(raw.journeys, "journeys", ["path", "personas", "roles", "credentials"])) {
     journeys = { path: inner(raw.journeys.path, "journeys.path"), personas: raw.journeys.personas === undefined ? null : inner(raw.journeys.personas, "journeys.personas"), roles: null }
+    journeys.credentials = null
+    if (raw.journeys.credentials !== undefined && fields(raw.journeys.credentials, "journeys.credentials", ["variable", "names"])) {
+      const { variable, names } = raw.journeys.credentials
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable ?? "")) bad("journeys.credentials.variable", "must be the name of the variable that gives the credentials to the exploration")
+      if (!Array.isArray(names) || names.length === 0 || !names.every(isName)) bad("journeys.credentials.names", 'must be a list such as ["admin"]: names, never a value')
+      else journeys.credentials = { variable, names }
+    }
     if (raw.journeys.roles !== undefined) {
       if (!Array.isArray(raw.journeys.roles) || raw.journeys.roles.length === 0 || !raw.journeys.roles.every(isText)) bad("journeys.roles", 'must be a list such as ["admin", "reader"]')
       else journeys.roles = raw.journeys.roles
       if (journeys.personas === null) bad("journeys.roles", "needs journeys.personas: a role belongs to a persona")
     }
   }
+  let criteria = null
+  if (raw.criteria !== undefined && fields(raw.criteria, "criteria", ["map", "layers", "tests"])) {
+    if (raw.journeys === undefined) bad("criteria", "needs journeys: a criterion is of a journey")
+    criteria = { map: inner(raw.criteria.map, "criteria.map"), layers: new Map(), tests: [] }
+    if (raw.criteria.layers === undefined || (isObject(raw.criteria.layers) && Object.keys(raw.criteria.layers).length === 0)) bad("criteria.layers", 'needs at least one layer, such as { "unit": "logic, with the test runner" }')
+    for (const [name, layer] of entries(raw.criteria.layers, "criteria.layers")) {
+      const at = `criteria.layers.${name}`
+      if (isText(layer)) criteria.layers.set(name, { title: layer, alone: true })
+      else if (!isObject(layer)) bad(at, 'must be text, or an object such as { "title": "...", "alone": false }')
+      else if (fields(layer, at, ["title", "alone"])) {
+        flag(layer.alone, `${at}.alone`)
+        criteria.layers.set(name, { title: text(layer.title, `${at}.title`), alone: layer.alone !== false })
+      }
+    }
+    if (raw.criteria.tests !== undefined && !Array.isArray(raw.criteria.tests)) bad("criteria.tests", "must be a list")
+    else {
+      ;(raw.criteria.tests ?? []).forEach((reader, i) => {
+        const at = `criteria.tests[${i}]`
+        if (!fields(reader, at, ["files", "pattern"])) return
+        const files = keyGlobs(typeof reader.files === "string" ? [reader.files] : reader.files, `${at}.files`)
+        criteria.tests.push({ at, files, pattern: regExp(reader.pattern, `${at}.pattern`, "name") })
+      })
+    }
+  }
   if (problems.length > 0) throw new DataError(problems)
-  return { file, dir, data: join(dir, data), records, roots, firstRoot, platforms, surfaces, sources, notMeasured, journeys, rawRoots: raw.roots }
+  return { file, dir, data: join(dir, data), records, roots, firstRoot, platforms, surfaces, sources, notMeasured, journeys, criteria, measures, rawRoots: raw.roots }
 }
 
-/** Splits `<root>:<pattern>`; an invalid one is said through `bad` and gives nothing. */
-export function keyGlob(entry, rawRoots, firstRoot, bad) {
+/** Splits `<root>:<path>` into `{ root, rest }`; an invalid one is said through `bad` and gives null. */
+export function splitRoot(entry, rawRoots, firstRoot, bad) {
   const [, prefix, rest] = (typeof entry === "string" && entry.match(/^([a-z0-9-]+):(.*)$/)) || [null, null, entry]
   const root = prefix ?? firstRoot
   if (!Object.hasOwn(rawRoots ?? { app: 1 }, root)) bad(`root ${JSON.stringify(root)} is not declared in roots`)
   else if (!isInnerPath(rest)) bad('must be a pattern relative to its root, without ".."')
-  else {
-    try {
-      return [{ root, test: globToRegExp(rest.endsWith("/") ? `${rest}**` : rest), text: entry, pattern: rest }]
-    } catch (err) {
-      bad(err.message)
-    }
+  else return { root, rest }
+  return null
+}
+
+/** The pattern of `<root>:<pattern>`, in a list; an invalid one is said through `bad` and gives nothing. */
+export function keyGlob(entry, rawRoots, firstRoot, bad) {
+  const place = splitRoot(entry, rawRoots, firstRoot, bad)
+  if (place === null) return []
+  const { root, rest } = place
+  try {
+    return [{ root, test: globToRegExp(rest.endsWith("/") ? `${rest}**` : rest), text: entry, pattern: rest }]
+  } catch (err) {
+    bad(err.message)
+    return []
   }
-  return []
 }
 
 function innerOf(root, value, field, bad) {

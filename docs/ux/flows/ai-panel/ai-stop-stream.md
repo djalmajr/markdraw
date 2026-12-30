@@ -15,6 +15,7 @@ coverage:
   - `packages/ui/src/components/ai-panel-writing.vtest.tsx`
   - `tests/e2e/tauri/chat-approval-scope.e2e.ts`
   - `tests/e2e/tauri/chat-keeps-what-was-written.e2e.ts`
+  - `tests/e2e/tauri/assistant-program-ends.e2e.ts`
 files:
   - packages/ui/src/components/ai-panel.tsx
   - packages/ui/src/components/ai-message.tsx
@@ -38,3 +39,6 @@ Cortar uma resposta errada ou indesejada.
 
 ## Resultado esperado
 A geração para no ato e o composer volta a ficar utilizável.
+
+## Recarga e saída do app
+Ao recarregar a página, o programa do assistente e o que ele começou terminam; um programa que a nova página pedir não é tocado. Ao sair do app, os mesmos programas terminam depois que o texto do usuário está salvo, junto com os servidores MCP.

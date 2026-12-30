@@ -10,6 +10,7 @@ dist
 # code coverage
 coverage
 !/tools/coverage/
+!/docs/coverage/
 *.lcov
 
 # bench results (machine-specific) — but baseline.json IS committed

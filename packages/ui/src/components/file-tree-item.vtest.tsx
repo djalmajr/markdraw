@@ -7,6 +7,11 @@ import { AppProvider } from "../context/app-context.tsx";
 import type { AppState } from "../composables/create-app-state.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { FileTreeItem } from "./file-tree-item.tsx";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut } from "./ui/context-menu.tsx";
+import { createMenuController } from "@ui-sdk/solid/menu";
+import { For, Show, createSignal } from "solid-js";
+import { useLocale } from "@markdraw/i18n/solid";
+import type { TreeMenuRequest } from "./tree-row-menu.ts";
 
 afterEach(cleanup);
 
@@ -41,6 +46,8 @@ function renderRow(
   onAddToChat?: (entry: FSEntry) => void,
   app: AppState = makeAppStub(),
 ) {
+  const rowMenu = createMenuController<TreeMenuRequest>();
+  const [menuOpenFor, setMenuOpenFor] = createSignal<string | null>(null);
   return render(() => (
     <AppProvider state={app}>
       <FileTreeItem
@@ -54,7 +61,40 @@ function renderRow(
         selectedPath={null}
         onSelect={() => {}}
         onAddToChat={onAddToChat}
+        rowMenu={rowMenu}
+        menuOpenFor={() => menuOpenFor()}
       />
+      <ContextMenu
+        controller={rowMenu}
+        onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
+      >
+        <ContextMenuContent class="tree-context-menu min-w-48" finalFocus={() => rowMenu.getPayload()?.finalFocus() ?? "none"}>
+          {(state: { payload: TreeMenuRequest | undefined }) => {
+            const payload = state.payload;
+            if (!payload) return null;
+            return (
+              <For each={payload.build()}>
+                {(menuEntry) => (
+                  <>
+                    <Show when={menuEntry.separatorBefore}><ContextMenuSeparator /></Show>
+                    <ContextMenuItem class={menuEntry.itemClass} onSelect={menuEntry.onSelect}>
+                      <span class="flex items-center gap-2">{menuEntry.icon} {(useLocale(), menuEntry.label())}</span>
+                      <Show when={menuEntry.shortcut !== undefined}>
+                        <Show
+                          when={typeof menuEntry.shortcut === "string"}
+                          fallback={<ContextMenuShortcut class="ml-0">{menuEntry.shortcut}</ContextMenuShortcut>}
+                        >
+                          <ContextMenuShortcut class="ml-0">{menuEntry.shortcut as string}</ContextMenuShortcut>
+                        </Show>
+                      </Show>
+                    </ContextMenuItem>
+                  </>
+                )}
+              </For>
+            );
+          }}
+        </ContextMenuContent>
+      </ContextMenu>
     </AppProvider>
   ));
 }

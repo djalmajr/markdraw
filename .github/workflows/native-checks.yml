@@ -5,6 +5,7 @@ name: Native Checks
 # named pipe, macOS paths) otherwise first compiles at release time.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, "release/**"]
     paths:
       - "apps/desktop/src-tauri/**"
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mac_quit:
-        description: Run only the check of how the real app ends on macOS (MRK-193), not the matrix.
+        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-389), not the matrix.
         type: boolean
         default: false
       mac_quit_code:
@@ -30,7 +31,8 @@ permissions:
 
 jobs:
   native:
-    if: ${{ !inputs.mac_quit }}
+    # A draft waits (VALIDATION.md, "When to run what").
+    if: ${{ !inputs.mac_quit && !github.event.pull_request.draft }}
     name: Native Rust (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -136,6 +138,21 @@ jobs:
         shell: bash
         run: bun tests/e2e/mac/system-quit.ts apps/desktop/src-tauri/target/debug/markdraw
 
+      - name: Ask the app to end while it answers the page
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/quit-while-answering.ts apps/desktop/src-tauri/target/debug/markdraw
+
+      - name: A folder with an accent in its name
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/document.ts apps/desktop/src-tauri/target/debug/markdraw
+
+      - name: A drawing and a web page in two panes
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/panes.ts apps/desktop/src-tauri/target/debug/markdraw
+
       - name: Keep the logs of a failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
@@ -143,4 +160,6 @@ jobs:
           name: mac-quit-logs
           retention-days: 7
           include-hidden-files: true
-          path: .tmp/mac-quit/**/*.log
+          path: |
+            .tmp/mac-quit/**/*.log
+            .tmp/mac-quit/**/*.png

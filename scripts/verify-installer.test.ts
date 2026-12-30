@@ -264,6 +264,18 @@ describe.concurrent("a good installer", () => {
     expect(code).toBe(0);
   }));
 
+  // build-desktop.yml gives this number to the .msi of a -rc.N tag.
+  test("the .msi of a test version has its number, and the others its name", () => onMachine(async ({ check }) => {
+    const env = { TAG: "v0.30.0-rc.1" };
+    const msi = await check("Markdraw-windows-x64.msi", { version: "0.30.0.1", env });
+    expect(msi.output).toContain("installed version: 0.30.0.1\n");
+    expect(msi.code).toBe(0);
+
+    const exe = await check("Markdraw-windows-x64.exe", { version: "0.30.0-rc.1", env });
+    expect(exe.output).toContain("installed version: 0.30.0-rc.1\n");
+    expect(exe.code).toBe(0);
+  }));
+
   test("on Linux the app gets the virtual display and a private folder", () => onMachine(async ({ fake, text, check }) => {
     await check();
 

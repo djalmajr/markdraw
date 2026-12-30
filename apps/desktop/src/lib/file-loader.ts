@@ -47,6 +47,8 @@ interface LoadOptions {
   /** The load goes on with a newer version of the same tab: what is selected
    *  now was chosen after it started, and stays. */
   resumed?: boolean;
+  /** It starts again a load that gave up with nobody after it. */
+  isSecondTry?: boolean;
 }
 
 interface WatcherRefresh {
@@ -84,14 +86,15 @@ export function pathMatcher(paths: readonly string[]) {
 }
 
 /** Is the file at `path`, from the open folder at `rootPath`, on the disk? Null when
- *  nobody can tell: a drive that is not looked at, or no answer. */
+ *  nobody can tell: a drive that is not looked at, a disk that fails, a folder that
+ *  cannot be read, or no answer. */
 export async function isOnDisk(rootPath: string, path: string): Promise<boolean | null> {
   try {
     // Only this folder: another one can be on a disk that does not answer.
-    const found = await invoke<{ exists: boolean; folder: boolean; looked: boolean } | null>("reply_link_destination", {
+    const found = await invoke<{ exists: boolean; folder: boolean; looked: boolean; failed: boolean } | null>("reply_link_destination", {
       roots: [rootPath], base: 0, links: [`${rootPath}/${path}`], approved: [],
     });
-    return found?.looked ? found.exists && !found.folder : null;
+    return found?.looked && !found.failed ? found.exists && !found.folder : null;
   } catch (error) {
     console.error("Could not look for a file:", error);
     return null;
@@ -398,7 +401,8 @@ export function createFileLoader(deps: FileLoaderDeps) {
     const isSameFile =
       targetPane.selectedFile()?.path === entry.path
       && documentRootId(targetPane) === targetRootId;
-    if (!force && isSameFile) {
+    const sameFileTab = tab ? targetPane.tabs.getTab(tab.id) : targetPane.tabs.getActiveTab();
+    if (!force && isSameFile && !(sameFileTab?.filePath === entry.path && sameFileTab.rootId === targetRootId && sameFileTab.needsLoad && !targetPane.loading())) {
       // Nothing to read, but the file was opened: the tree goes back to its
       // folder when another one was selected meanwhile.
       targetPane.setSelectedRootId(targetRootId);
@@ -465,7 +469,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       } else {
         const activeTab = targetPane.tabs.getActiveTab();
         if (activeTab?.filePath === entry.path && activeTab.rootId === targetRootId) {
-          targetPane.tabs.updateTabContent(activeTab.id, { includePaths });
+          targetPane.tabs.updateTabContent(activeTab.id, { includePaths, needsLoad: false });
         }
       }
     };
@@ -555,9 +559,16 @@ export function createFileLoader(deps: FileLoaderDeps) {
     // error path below can keep the watcher on the file that failed.
     let watchedIncludes: string[] = [];
     let readContent: string | undefined;
+    /** The tab in front cannot tell it by `needsLoad`: a write of this load is only seen
+     *  there after a flush. */
+    let hasGivenUp = false;
+    const givesUp = (isLate: boolean | undefined) => {
+      hasGivenUp = !!isLate;
+      return isLate || keepLocalText();
+    };
 
     try {
-      if (superseded() || keepLocalText()) return;
+      if (givesUp(superseded())) return;
       const absolutePath = `${root}/${entry.path}`;
       // A save can land while a watcher read is in flight: the text read may
       // then predate it, and adopting it would put the old disk text back over
@@ -588,8 +599,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
           // that isn't an image/PDF (handled above) can be neither rendered
           // nor edited as text → mark it unsupported so PaneView shows the
           // notice. A *document* that fails to read is a real error — rethrow
-          // to the outer catch.
-          if (isSupportedFile(entry.path)) throw readErr;
+          // to the outer catch. The same when this tab was read once: the
+          // text it holds is kept, and the failure is told as a document's,
+          // not as a file that never was text (MRK-195).
+          if (isSupportedFile(entry.path) || (documentTab && !documentTab.needsLoad)) throw readErr;
           targetPane.setHtml(UNSUPPORTED_CONTENT);
           state.notePreviewFailed(targetPane, targetRootId ?? null, entry.path);
           targetPane.setFrontmatter(null);
@@ -598,7 +611,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
           if (isFocused()) void watcher.stop();
           return;
         }
-        if (superseded() || keepLocalText()) return;
+        if (givesUp(superseded())) return;
         state.handleRecentFileShown?.(targetRootId!, entry.path);
         const after = writeState();
         settled = !external || (after.saved === before.saved && after.writes === before.writes);
@@ -694,7 +707,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // Edits of this document convert with this reader (this root and cache),
       // not with whichever file loaded last. An outdated load must not replace
       // a newer one's reader.
-      if (superseded() || keepLocalText()) return;
+      if (givesUp(superseded())) return;
       const consulted = new Set(scanPaths);
       const reader = createReader(root, targetRootId, includeFileCache, consulted);
       const { readFile, readFiles } = reader;
@@ -706,7 +719,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // Yield again before DOM update to prevent long frame
       await new Promise((r) => setTimeout(r, 0));
 
-      if (stale() || keepLocalText()) return;
+      if (givesUp(stale())) return;
       if (tab && documentTab && targetPane.tabs.getTab(tab.id)?.diskChange !== diskChange) {
         // A watcher event arrived after this load began. The newer load
         // inherits the target without adding a second history entry.
@@ -725,7 +738,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       watch(watchedIncludes);
       return external && adoptDisk;
     } catch (e) {
-      if (failureStale() || keepLocalText()) return;
+      if (givesUp(failureStale())) return;
       console.error("Failed to convert file:", e);
       const errorHtml = `<div class="error">Error converting file: ${e}</div>`;
       errorsPublished.set(targetPane, (errorsPublished.get(targetPane) ?? 0) + 1);
@@ -733,11 +746,20 @@ export function createFileLoader(deps: FileLoaderDeps) {
       state.notePreviewFailed(targetPane, targetRootId ?? null, entry.path);
       // A completed first read remains editable and recoverable even when
       // conversion fails. Read failures must remain pending instead.
-      if (tab && readContent !== undefined) {
+      const liveTab = tab ? targetPane.tabs.getTab(tab.id) : targetPane.tabs.getActiveTab();
+      // The `tab` branch is only ever reached by `loadTabContent`, which is
+      // never external; a load without a `tab` may be an external refresh,
+      // whose buffer can hold text the person typed. That branch adopts the
+      // disk text only while the live tab still waits for its first read.
+      if (liveTab?.filePath === entry.path && liveTab.rootId === targetRootId && readContent !== undefined && (tab !== undefined || liveTab.needsLoad)) {
         targetPane.setEditorContent(readContent);
         targetPane.setSavedContent(readContent);
         targetPane.setFrontmatter(null);
-        markTabLoaded(readContent, errorHtml, null, watchedIncludes);
+        if (tab) {
+          markTabLoaded(readContent, errorHtml, null, watchedIncludes);
+        } else {
+          targetPane.tabs.updateTabContent(liveTab.id, { editorContent: readContent, savedContent: readContent, html: errorHtml, frontmatter: null, includePaths: watchedIncludes, needsLoad: false });
+        }
       }
       if (documentTab && !targetPane.tabs.getTab(documentTab.id)?.diskChange) {
         targetPane.tabs.updateTabContent(documentTab.id, { diskChange: Symbol() });
@@ -748,7 +770,16 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // not linger here, which is exactly what used to happen.
       watch(watchedIncludes);
     } finally {
-      if (!external && latestLoad.get(targetPane) === request) targetPane.setLoading(false);
+      if (!external && latestLoad.get(targetPane) === request) {
+        targetPane.setLoading(false);
+        const front = targetPane.tabs.getActiveTab();
+        // Nobody else loads the tab in front: it would stay empty until the person
+        // left it and came back (MRK-153).
+        if (hasGivenUp && !opts.isSecondTry && front?.needsLoad && front.filePath === entry.path && front.rootId === targetRootId) {
+          console.debug("file-loader: the tab in front was left with no load, and starts again");
+          await load(entry, { ...opts, pushHistory: false, force: true, isSecondTry: true }, targetPane);
+        }
+      }
     }
   }
 

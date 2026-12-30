@@ -2,6 +2,7 @@ name: PR Checks
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, "release/**"]
   workflow_dispatch:
 
@@ -12,9 +13,77 @@ concurrency:
 permissions:
   contents: read
 
+# A slice enters the branch of a release with the tests that it can break. All of
+# them run once, on the pull request to `main`, when it is no longer a draft
+# (VALIDATION.md, "When to run what").
 jobs:
+  affected:
+    name: Affected tests
+    if: ${{ startsWith(github.base_ref, 'release/') && !github.event.pull_request.draft }}
+    runs-on: ubuntu-22.04
+    env:
+      # The code is the one of the pull request joined with its base, the first parent.
+      BASE: HEAD^1
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Types, texts and the contract with Rust
+        run: |
+          bun run typecheck
+          bun scripts/i18n-check.ts
+          bash scripts/check-ipc-contract.sh
+
+      - name: Unit tests that the change can break
+        run: bun scripts/affected.ts bun --since "$BASE"
+
+      - name: Interface tests that the change can break
+        run: bun scripts/affected.ts ui --since "$BASE"
+
+      - name: Did the crate change?
+        id: crate
+        run: git diff --quiet "$BASE" -- apps/desktop/src-tauri || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install system dependencies
+        if: ${{ steps.crate.outputs.changed }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install Rust stable
+        if: ${{ steps.crate.outputs.changed }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        if: ${{ steps.crate.outputs.changed }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Tests and lint of the crate
+        if: ${{ steps.crate.outputs.changed }}
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --lib
+          cargo clippy --all-targets -- -D warnings
+
   smoke:
     name: Release smoke
+    if: ${{ !startsWith(github.base_ref, 'release/') && !github.event.pull_request.draft }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout source repository

@@ -18,6 +18,7 @@
 //! of COM are refused there. A thread makes them, through the event loop.
 use crate::{
     ai_mcp::McpManager,
+    cli_agent::CliStreamManager,
     system_quit::{Answer, SystemQuit, TAO_WINDOW},
     warning::warn,
 };
@@ -154,14 +155,26 @@ unsafe extern "system" fn on_message(
                 return 0;
             }
         }
+        (WM_ENDSESSION, Some(app)) if wparam == 0 => {
+            // The person canceled the shut down. The request of it is kept:
+            // an answer to it that asked nothing leaves the app open.
+            app.state::<SystemQuit>().session_canceled();
+            crate::win_page::session_canceled(app);
+        }
         (WM_ENDSESSION, Some(app)) if wparam != 0 => {
             // In its own window, tao ends the process right after this. The page is
             // asked whatever it told: a stroke of just now is told a moment later.
             write_the_last_text(app);
             // Windows gives five seconds, of which the text took two at most. The job
             // of each server ends it anyway when the process ends (`process_tree.rs`).
+            // The two endings run at the same time.
+            let handle = app.clone();
+            let cli = std::thread::spawn(move || handle.state::<CliStreamManager>().session_ends());
             app.state::<McpManager>().session_ends();
+            let _ = cli.join();
         }
+        // A close of the window is `page_rule::on_window_event`, one for the
+        // three systems: `WM_CLOSE` here would run before it and against it.
         (WM_NCDESTROY, _) => {
             // SAFETY: the same window and procedure as in `watch`.
             unsafe { RemoveWindowSubclass(window, Some(on_message), SUBCLASS) };

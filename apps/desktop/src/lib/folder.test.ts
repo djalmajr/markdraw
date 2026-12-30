@@ -203,6 +203,7 @@ function setupTwoPanes() {
   const paneManager = createPaneManager();
   paneManager.splitFromActive();
   paneManager.setActivePane(0);
+  flush();
   return paneManager;
 }
 
@@ -236,7 +237,7 @@ afterEach(() => {
 /** A save reads the disk before it writes (MRK-198): its write starts a few turns
  *  after the call. */
 async function writeStarts(count = 1) {
-  for (let i = 0; i < 20 && writeFileCalls.length < count; i += 1) await Promise.resolve();
+  for (let i = 0; i < 20 && writeFileCalls.length < count; i += 1) { await Promise.resolve(); flush(); }
   expect(writeFileCalls).toHaveLength(count);
 }
 
@@ -267,15 +268,19 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
       state,
       watcher,
     });
+    flush();
     const savePromise = folder.handleEditorSave();
     // Flip to pane 1 BEFORE the write resolves.
     paneManager.setActivePane(1);
     await writeStarts();
     resolveWrite!();
     await savePromise;
+    flush();
 
     expect(writeFileCalls).toEqual([{ path: "/work/root1/a.md", content: "v2" }]);
+    flush();
     expect(pane0.savedContent()).toBe("v2"); // dirty mark cleared on the right pane
+    flush();
     expect(pane1.savedContent()).toBe("OTHER"); // and NOT on the wrong pane
   });
 
@@ -299,12 +304,15 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
       watcher,
     });
 
+    flush();
     const saving = folder.handleEditorSave();
     await writeStarts();
     resolveWrite!();
     await saving;
+    flush();
 
     expect(writeFileCalls).toEqual([{ path: "/work/first/a.md", content: "edited" }]);
+    flush();
     expect(pane.savedContent()).toBe("edited");
   });
 
@@ -323,6 +331,7 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
     });
     const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
 
+    flush();
     await folder.handleEditorSave();
     warnSpy.mockRestore();
 
@@ -338,6 +347,7 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
       state,
       watcher,
     });
+    flush();
     await folder.handleEditorSave();
     expect(writeFileCalls).toEqual([]);
   });
@@ -367,6 +377,7 @@ describe("createFolder.refreshRoot — pin per-doc target before await (DJA-41)"
       state,
       watcher,
     });
+    flush();
     const refreshPromise = folder.refreshRoot("root1");
     // Flip BEFORE readTree resolves.
     paneManager.setActivePane(1);
@@ -376,9 +387,11 @@ describe("createFolder.refreshRoot — pin per-doc target before await (DJA-41)"
     await refreshPromise;
     spy.mockRestore();
 
+    flush();
     expect(pane0.selectedFile()).toBeNull(); // gone — cleared on origin pane
     // Its text is in no file and was not typed here: nothing of it stays.
     expect([pane0.html(), pane1.html()]).toEqual(["", "<p>kept</p>"]);
+    flush();
     expect(pane1.selectedFile()?.path).toBe("kept.md"); // intact
   });
 });
@@ -441,6 +454,7 @@ describe("createFolder.handleMove", () => {
     }]);
     await movePromise;
 
+    flush();
     expect(pane.selectedFile()?.path).toBe("sub/a.md");
   });
 
@@ -524,6 +538,7 @@ describe("a file or folder that is not open tells the state its new place", () =
     expect(fileMoves).toEqual([["/w/a/sub/doc.md", "/w/a/sub/new.md"]]);
     resolveReadTree!([]);
     await done;
+    flush();
     expect(fileMoves).toHaveLength(1);
   });
 
@@ -534,6 +549,7 @@ describe("a file or folder that is not open tells the state its new place", () =
     await turns();
     resolveReadTree?.([]);
     await done;
+    flush();
     expect(fileMoves).toEqual([["/w/a/docs", "/w/b/sub/docs"]]);
   });
 });
@@ -599,6 +615,7 @@ describe("one file in more than one open folder", () => {
         await renameStarts(before);
         resolveRename!();
         await done;
+        flush();
       },
       async move(rootId: string, path: string, target: string, targetRoot: string) {
         const before = renameFileCalls.length;
@@ -606,6 +623,7 @@ describe("one file in more than one open folder", () => {
         if (rootId === targetRoot) await renameStarts(before);
         if (rootId === targetRoot) resolveRename!();
         await done;
+        flush();
       },
     };
   }
@@ -784,6 +802,7 @@ describe("one file in more than one open folder", () => {
       const app = await opened(["/w", "/w/sub"]);
       const old = Promise.withResolvers<unknown[]>();
       readTreeFor = () => old.promise;
+      flush();
       const reading = app.folder.refreshRoot("/w/sub");
       readTreeFor = async () => [];
       await app.rename("/w", "sub/a.md", "b.md");
@@ -856,6 +875,7 @@ describe("one file in more than one open folder", () => {
         for (let i = 0; i < 20; i += 1) await Promise.resolve();
         resolveRename!();
         await done;
+        flush();
         expect(app.tabs).toEqual(["/w: a.md > /w: b.md"]);
       });
     });
@@ -877,6 +897,7 @@ describe("one file in more than one open folder", () => {
         for (let i = 0; i < 50 && renameFileCalls.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
         resolveRename!();
         await done;
+        flush();
         for (let i = 0; i < 50 && writes.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
         expect(writes).toEqual([`${inner}/b.excalidraw`]);
       } finally {
@@ -1144,6 +1165,7 @@ describe("open roots persistence and reload restore", () => {
     const opening = folder.openFolderPath("/notes");
     resolveReadTree!([]);
     await opening;
+    flush();
 
     await folder.handleCloseRoot("/notes");
     // An empty inventory ("nothing open") is written, not removed: it is not a missing key.
@@ -1287,6 +1309,7 @@ describe("open roots persistence and reload restore", () => {
     const opening = folder.openFolderPath("/notes");
     resolveReadTree!([]);
     await opening;
+    flush();
 
     expect(await folder.handleCloseRoot("/notes")).toBe(true);
 
@@ -1598,11 +1621,14 @@ describe("open roots persistence and reload restore", () => {
       const restoring = folder.restoreOpenRoots();
       await settle();
       // The user closes /plans while its open still waits for its turn.
+      flush();
       const closing = folder.handleCloseRoot("/plans");
       holdSnapshot.resolve();
       await manual;
+      flush();
       expect(await restoring).toEqual([]);
       await closing;
+      flush();
 
       expect(Array.from(roots().keys())).toEqual(["/notes"]);
       expect(mcpRootsCalls.flat().some(({ path }) => path === "/plans")).toBe(false);
@@ -1775,6 +1801,7 @@ describe("open roots persistence and reload restore", () => {
     const opening = folder.openFolderPath("/notes");
     resolveReadTree!([]);
     await opening;
+    flush();
 
     expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
     expect(Array.from(roots().keys())).toEqual(["/notes"]);
@@ -1817,6 +1844,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const paneManager = createPaneManager();
     for (let i = 1; i < paneCount; i++) paneManager.splitFromActive();
     paneManager.setActivePane(0);
+    flush();
     let roots = new Map<string, string>();
     const state = makeState(paneManager);
     const folder = createFolder({
@@ -1844,13 +1872,14 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
   }
 
   async function settle() {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    for (let i = 0; i < 20; i++) { await Promise.resolve(); flush(); }
   }
 
   async function openRoot(folder: ReturnType<typeof setup>["folder"], path: string) {
     const opening = folder.openFolderPath(path);
     resolveReadTree!([]);
     await opening;
+    flush();
   }
 
   /** A dirty tab in the pane's active slot: the live buffer differs from the
@@ -1865,6 +1894,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.setSelectedRootId(rootId);
     pane.setEditorContent(`edited ${entry.name}`);
     pane.setSavedContent(`on disk ${entry.name}`);
+    flush();
     return id;
   }
 
@@ -1878,6 +1908,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.tabs.updateTabContent(betaId, { editorContent: "beta", savedContent: "beta" });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
 
@@ -1900,10 +1931,12 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     resolveWrite!();
     await closing;
+    flush();
 
     expect(roots().size).toBe(0);
     expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
     // The closed root's tabs went with it (onRootClosed → closeTabsByRoot).
+    flush();
     expect(pane.tabs.tabs()).toHaveLength(0);
   });
 
@@ -1913,6 +1946,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     dirtyActiveTab(paneManager, "/notes", alpha);
     promptChoice = "deny";
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toHaveLength(1);
@@ -1921,12 +1955,25 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(roots().size).toBe(0);
   });
 
+  it.each(["one folder", "all of them"])("after Discard on closing %s, a tab opened again has the text of the disk (MRK-165)", async (which) => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "deny";
+
+    flush();
+    await (which === "one folder" ? folder.requestCloseRoot("/notes") : folder.requestCloseAllRoots());
+
+    expect(paneManager.activePane().tabs.reopenClosedTab()?.editorContent).toBe("on disk alpha.md");
+  });
+
   it("Cancel closes nothing", async () => {
     const { folder, roots, paneManager } = setup();
     await openRoot(folder, "/notes");
     dirtyActiveTab(paneManager, "/notes", alpha);
     promptChoice = "cancel";
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toHaveLength(1);
@@ -1944,6 +1991,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.setEditorContent("alpha");
     pane.setSavedContent("alpha");
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toEqual([]);
@@ -1964,6 +2012,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     other.tabs.updateTabContent(dormantId, { editorContent: "edited beta.md", savedContent: "on disk beta.md" });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -1972,11 +2021,14 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     resolveWrite!();
     await closing;
+    flush();
 
     expect(roots().size).toBe(0);
     // The other pane's tabs went with the root: the dormant one was written
     // first, and no tab of the closed root survives anywhere.
+    flush();
     expect(other.tabs.getTab(dormantId)).toBeUndefined();
+    flush();
     expect(other.tabs.tabs()).toHaveLength(0);
   });
 
@@ -1987,6 +2039,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "confirm";
     failWrite = true;
 
+    flush();
     expect(await folder.requestCloseRoot("/notes")).toBe(false);
     expect(roots().size).toBe(1);
     expect(saveFailures).toHaveLength(1);
@@ -1994,7 +2047,9 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(saveFailures[0].error).toBeInstanceOf(Error);
     // Nothing closed: the tab is still there, still dirty.
     const pane = paneManager.activePane();
+    flush();
     expect(pane.tabs.findTabByFile("alpha.md", "/notes")).toBeDefined();
+    flush();
     expect(pane.editorContent()).not.toBe(pane.savedContent());
   });
 
@@ -2008,6 +2063,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.tabs.updateTabContent(plansId, { editorContent: "edited roadmap.md", savedContent: "on disk roadmap.md" });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseRoot("/notes");
     await settle();
     resolveWrite!();
@@ -2031,6 +2087,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const staleId = pane.tabs.openTab(beta, "/notes", { background: true });
     pane.tabs.updateTabContent(staleId, { editorContent: "stale", savedContent: "on disk beta.md", needsLoad: true });
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toEqual([]);
@@ -2053,6 +2110,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     });
     dirtyActiveTab(paneManager, "/notes", alpha);
 
+    flush();
     expect(await folder.requestCloseRoot("/notes")).toBe(false);
     expect(roots.size).toBe(1);
     expect(writeFileCalls).toEqual([]);
@@ -2078,6 +2136,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       writes.push({ path, settle: (ok) => (ok ? resolve() : reject(new Error("disk full"))) });
     });
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -2095,6 +2154,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     writes[1].settle(false);
     await closing;
+    flush();
 
     // No root closed, inventory untouched, and the failure names the file.
     expect(Array.from(roots().keys())).toEqual(["/notes", "/plans"]);
@@ -2108,9 +2168,13 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(saveFailures[0].error).toBeInstanceOf(Error);
     // No tab was closed anywhere; the written tab keeps its (now clean)
     // record, the failed one its dirty buffer.
+    flush();
     expect(pane.tabs.getTab(alphaId)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(plansId)).toBeDefined();
+    flush();
     expect(pane.savedContent()).toBe("edited alpha.md");
+    flush();
     expect(pane.tabs.getTab(plansId)!.editorContent).not.toBe(pane.tabs.getTab(plansId)!.savedContent);
   });
 
@@ -2127,6 +2191,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const secondId = second.tabs.openTab(beta, "/notes", { background: true });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
@@ -2134,11 +2199,14 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     paneManager.setActivePane(1);
     resolveWrite!();
     await closing;
+    flush();
 
     expect(roots().size).toBe(0);
     // Every pane's tabs of the closed root went with it: the scanned pane's
     // listed tab and the pane the user switched to alike.
+    flush();
     expect(first.tabs.getTab(alphaId)).toBeUndefined();
+    flush();
     expect(second.tabs.getTab(secondId)).toBeUndefined();
   });
 
@@ -2149,6 +2217,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const alphaId = dirtyActiveTab(paneManager, "/notes", alpha);
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
@@ -2159,12 +2228,15 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "cancel";
     resolveWrite!();
     await closing;
+    flush();
 
     // Nothing closed, and the prompt came back listing the NEW content.
     expect(promptCalls).toHaveLength(2);
     expect(promptCalls[1]).toEqual([{ ...promptCalls[0][0], content: "edited alpha.md v2" }]);
     expect(roots().size).toBe(1);
+    flush();
     expect(pane.tabs.getTab(alphaId)).toBeDefined();
+    flush();
     expect(pane.editorContent()).toBe("edited alpha.md v2");
   });
 
@@ -2181,6 +2253,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     // Autosave fires 1s after the last edit and calls this same save
     // (file-autosave.ts: `void save().then(reindex)`); the write parks.
+    flush();
     const saving = folder.handleEditorSave();
     await settle();
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "alpha edit" }]);
@@ -2192,9 +2265,11 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     resolveWrite!();
     await saving;
+    flush();
 
     // The record of the tab the save wrote — active or not — now says the
     // content is on disk.
+    flush();
     expect(pane.tabs.getTab(alphaId)).toMatchObject({
       editorContent: "alpha edit",
       savedContent: "alpha edit",
@@ -2202,6 +2277,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     // The workspace-close scan reads that record: no unsaved tab, no prompt,
     // the close proceeds directly.
+    flush();
     await folder.requestCloseAllRoots();
     expect(promptCalls).toEqual([]);
     expect(roots().size).toBe(0);
@@ -2281,6 +2357,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.tabs.updateTabContent(betaId, { editorContent: "beta", savedContent: "beta" });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -2293,6 +2370,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "cancel";
     resolveWrite!();
     await closing;
+    flush();
 
     // Nothing closed, and the FINAL scan listed the sibling with its new
     // buffer — the close is decided on the state after the save.
@@ -2308,7 +2386,9 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(roots().size).toBe(1);
     // The sibling was never written: its buffer is intact, still open.
     expect(writeFileCalls).toHaveLength(1);
+    flush();
     expect(pane.tabs.getTab(betaId)).toBeDefined();
+    flush();
     expect(pane.editorContent()).toBe("beta edited during the write");
   });
 
@@ -2329,6 +2409,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       writes.push({ path, settle: resolve });
     });
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -2352,6 +2433,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "cancel";
     writes[1].settle();
     await closing;
+    flush();
 
     // The final scan after pass 2 reads EVERY root tab, not just pass 2's:
     // the sibling comes back to the prompt with its new content.
@@ -2360,7 +2442,9 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(promptCalls[2][0].content).toBe("roadmap edited during pass two");
     expect(roots().size).toBe(1);
     expect(writeFileCalls).toHaveLength(2);
+    flush();
     expect(pane.tabs.getTab(gammaId)).toBeDefined();
+    flush();
     expect(pane.editorContent()).toBe("roadmap edited during pass two");
   });
 
@@ -2373,6 +2457,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     dirtyActiveTab(paneManager, "/notes", alpha);
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -2386,18 +2471,23 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     // sweeps the pane active at publish) cannot rescue a stored-pane close:
     // the assertion below pins the gesture's own all-pane close.
     paneManager.collapseRightPane();
+    flush();
     paneManager.splitFromActive();
+    flush();
     expect(paneManager.panes()).toHaveLength(2);
     const survivor = paneManager.panes()[0];
+    flush();
     expect(survivor.tabs.findTabByFile("alpha.md", "/notes")).toBeDefined();
 
     resolveWrite!();
     await closing;
+    flush();
 
     // Clean final scan → the snapshot root's tabs closed in EVERY current
     // pane: the survivor no longer holds them (round-1 F2: a close pinned to
     // the detached store left them behind).
     expect(roots().size).toBe(0);
+    flush();
     expect(survivor.tabs.findTabByFile("alpha.md", "/notes")).toBeUndefined();
     expect(scanned.tabs.isSessionDiscarded()).toBe(true);
   });
@@ -2413,6 +2503,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const betaId = second.tabs.openTab(beta, "/notes", { background: true });
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(promptCalls).toHaveLength(1);
@@ -2422,10 +2513,12 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     // pane collapses and merges the dirty buffer into the scanned pane.
     second.tabs.activateTab(betaId);
     second.setEditorContent("beta edited in the other pane");
+    flush();
     paneManager.collapseRightPane();
     promptChoice = "cancel";
     resolveWrite!();
     await closing;
+    flush();
 
     // The final scan reads the survivor's live state: the merged tab is
     // dirty, so nothing closes and the dialog comes back listing it.
@@ -2446,6 +2539,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     dirtyActiveTab(paneManager, "/notes", alpha);
     promptChoice = "confirm";
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
@@ -2468,6 +2562,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     resolveWrite!();
     await closing;
+    flush();
 
     // Only the snapshot root closed. The new root stays open, its dirty tab
     // untouched: never scanned, never written, never closed (F3: the close
@@ -2478,6 +2573,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const plansTab = pane.tabs.findTabByFile("roadmap.md", "/plans");
     expect(plansTab).toBeDefined();
     expect(plansTab!.editorContent).toBe("edited roadmap.md");
+    flush();
     expect(pane.editorContent()).toBe("edited roadmap.md");
   });
 
@@ -2495,10 +2591,12 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     pane.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
     pane.setEditorContent("second edit");
     pane.setSavedContent("second disk");
+    flush();
     expect(pane.tabs.tabs().filter((tab) => tab.filePath === "alpha.md")).toHaveLength(2);
     promptChoice = "confirm";
     writeHook = async () => { promptChoice = "cancel"; };
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toHaveLength(1);
@@ -2508,8 +2606,11 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(saveFailures[0].tab.fileName).toBe("alpha.md");
     expect(saveFailures[0].error).toBeInstanceOf(Error);
     expect(roots().size).toBe(1);
+    flush();
     expect(pane.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    flush();
     expect(pane.tabs.getTab(secondId)!.editorContent).toBe("second edit");
+    flush();
     expect(pane.editorContent()).toBe("second edit");
   });
 
@@ -2527,10 +2628,12 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       pane.tabs.updateTabContent(loadedId, { editorContent: "loaded edit", savedContent: "on disk" });
       pane.setEditorContent("loaded edit");
       pane.setSavedContent("on disk");
+      flush();
       expect(pane.tabs.activeTabId()).toBe(loadedId);
       promptChoice = "confirm";
       writeHook = async () => {};
 
+      flush();
       if (entry === "close all") await folder.requestCloseAllRoots();
       else expect(await folder.requestCloseRoot("/notes")).toBe(true);
 
@@ -2559,11 +2662,14 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     second.setSavedContent("second disk");
     first.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
     second.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
+    flush();
     expect(first.tabs.getTab(firstId)).toBeDefined();
+    flush();
     expect(second.tabs.getTab(secondId)).toBeDefined();
     promptChoice = "confirm";
     writeHook = async () => {};
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(promptCalls).toHaveLength(1);
@@ -2571,7 +2677,9 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(writeFileCalls).toEqual([]);
     expect(saveFailures).toHaveLength(1);
     expect(roots().size).toBe(1);
+    flush();
     expect(first.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    flush();
     expect(second.editorContent()).toBe("second edit");
   });
 
@@ -2596,6 +2704,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       return undefined as never;
     });
     try {
+      flush();
       const closing = folder.requestCloseAllRoots();
       await started.promise;
       const activeFreshId = first.tabs.openTab(beta, "/notes");
@@ -2614,14 +2723,22 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       first.tabs.updateTabContent(freshWrittenId, { editorContent: "fresh clean alpha", savedContent: "fresh clean alpha" });
       hold.resolve();
       await closing;
+      flush();
 
       expect(roots().size).toBe(0);
+      flush();
       expect(first.tabs.getTab(activeFreshId)).toBeDefined();
+      flush();
       expect(first.editorContent()).toBe("active fresh edit");
+      flush();
       expect(second.tabs.getTab(otherFreshId)).toBeDefined();
+      flush();
       expect(second.editorContent()).toBe("other fresh edit");
+      flush();
       expect(second.tabs.getTab(cleanFreshId)).toBeUndefined();
+      flush();
       expect(first.tabs.getTab(freshWrittenId)).toBeDefined();
+      flush();
       expect(first.tabs.getTab(freshWrittenId)!.editorContent).toBe("fresh clean alpha");
     } finally {
       invokeSpy.mockRestore();
@@ -2644,6 +2761,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     right.tabs.updateTabContent(secondId, { editorContent: "same edit", savedContent: "second disk" });
     right.setEditorContent("same edit");
     right.setSavedContent("second disk");
+    flush();
     const closedBuffers = [
       right.tabs.getTab(firstId)!.editorContent,
       right.tabs.getTab(secondId)!.editorContent,
@@ -2655,6 +2773,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       writes.push({ path, content, resolve: () => { disk = content; resolve(); } });
     });
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     const firstWrite = writes[0];
@@ -2665,6 +2784,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     await settle();
     writes[1]?.resolve();
     await closing;
+    flush();
 
     expect(writes).toHaveLength(1);
     expect(firstWrite).toMatchObject({ path: "/notes/alpha.md", content: "same edit" });
@@ -2674,6 +2794,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(closedBuffers).toEqual(["same edit", "same edit"]);
     expect(disk).toBe(closedBuffers[0]);
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
+    flush();
     expect(left.tabs.tabs()).toHaveLength(0);
   });
 
@@ -2695,6 +2816,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     right.setEditorContent("same edit");
     right.setSavedContent("right disk");
     right.tabs.updateTabContent(rightId, { editorContent: "same edit", savedContent: "right disk" });
+    flush();
     const closedBuffers = [
       left.tabs.getTab(leftId)!.editorContent,
       right.tabs.getTab(rightId)!.editorContent,
@@ -2706,6 +2828,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       writes.push({ path, content, resolve: () => { disk = content; resolve(); } });
     });
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     const firstWrite = writes[0];
@@ -2714,6 +2837,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     await settle();
     writes[1]?.resolve();
     await closing;
+    flush();
 
     expect(writes).toHaveLength(1);
     expect(firstWrite).toMatchObject({ path: "/notes/alpha.md", content: "same edit" });
@@ -2723,6 +2847,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(closedBuffers).toEqual(["same edit", "same edit"]);
     expect(disk).toBe(closedBuffers[0]);
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
+    flush();
     expect(left.tabs.tabs()).toHaveLength(0);
   });
 
@@ -2745,14 +2870,18 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "confirm";
     writeHook = async () => {};
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(writeFileCalls).toEqual([{ path: "/notes/beta.md", content: "edited beta.md" }]);
     expect(saveFailures).toHaveLength(1);
     expect(saveFailures[0].tab.fileName).toBe("alpha.md");
     expect(roots().size).toBe(1);
+    flush();
     expect(pane.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    flush();
     expect(pane.tabs.getTab(secondId)!.editorContent).toBe("second edit");
+    flush();
     expect(pane.tabs.getTab(betaId)!.savedContent).toBe("edited beta.md");
   });
 
@@ -2774,6 +2903,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     let disk = "original";
     writeHook = async (_path, content) => { disk = content; };
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
@@ -2800,13 +2930,16 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     promptChoice = "confirm";
     writeHook = async () => {};
 
+    flush();
     await folder.requestCloseAllRoots();
 
     expect(writeFileCalls).toEqual([]);
     expect(saveFailures).toHaveLength(1);
     expect(saveFailures[0].tab.fileName).toBe("alpha.md");
     expect(roots().size).toBe(1);
+    flush();
     expect(pane.tabs.getTab(firstId)!.editorContent).toBe("clean buffer");
+    flush();
     expect(pane.tabs.getTab(secondId)!.editorContent).toBe("dirty buffer");
   });
 
@@ -2831,6 +2964,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       writes.push({ content, resolve: () => { disk = content; resolve(); } });
     });
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await settle();
     const firstWrite = writes[0];
@@ -2842,6 +2976,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     await settle();
     writes[1]?.resolve();
     await closing;
+    flush();
 
     expect(writes).toHaveLength(1);
     expect(disk).toBe("same edit");
@@ -2849,6 +2984,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(promptCalls).toHaveLength(2);
     expect(promptCalls[1]?.[0]?.content).toBe("second disk");
     expect(roots().size).toBe(1);
+    flush();
     expect(pane.editorContent()).toBe("second disk");
   });
 });
@@ -2953,13 +3089,16 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     openUnread(pane, "/b", notes);
     holdRegistry();
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await turns();
     // The folders are still open: the registry has not answered yet.
     expect(roots()).toEqual(["/a", "/b"]);
+    flush();
     await folder.handleEditorSave();
     releaseRegistry();
     await closing;
+    flush();
 
     expect(writeFileCalls).toEqual([]);
     expect(roots()).toEqual([]);
@@ -2978,6 +3117,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     openUnread(right, "/b", notes);
     holdRegistry();
 
+    flush();
     const closing = folder.requestCloseAllRoots();
     await turns();
 
@@ -2986,6 +3126,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     expect(shown(right)).toEqual(draft);
     releaseRegistry();
     await closing;
+    flush();
     flush();
     expect(shown(left)).toEqual(EMPTY);
     expect(shown(right)).toEqual(draft);
@@ -3003,6 +3144,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     flush();
     const before = shown(pane);
 
+    flush();
     await folder.requestCloseAllRoots();
     flush();
 
@@ -3022,6 +3164,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     flush();
     const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
 
+    flush();
     await folder.handleEditorSave();
     warnSpy.mockRestore();
 
@@ -3037,6 +3180,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     pane.setEditorContent("edit of another file");
     flush();
 
+    flush();
     await folder.handleEditorSave();
 
     expect(writeFileCalls).toEqual([]);
@@ -3049,6 +3193,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     pane.setLoading(true);
     flush();
 
+    flush();
     await folder.handleEditorSave();
     expect(writeFileCalls).toEqual([]);
 
@@ -3078,6 +3223,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
       { path: "/a/notes.md", content: "edited" },
       { path: "/a/renamed.md", content: "edited again" },
     ]);
+    flush();
     expect(pane.savedContent()).toBe("edited again");
   });
 
@@ -3085,6 +3231,7 @@ describe("MRK-170 — closing every folder never empties a file", () => {
     const { folder, paneManager } = await setup();
     openLoaded(paneManager.activePane(), "__scratch__", file("scratch://draft.md"), "my draft");
 
+    flush();
     await folder.handleEditorSave();
 
     expect(writeFileCalls).toEqual([]);
@@ -3182,6 +3329,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     flush();
   }
   async function save(app: App) {
+    flush();
     await app.folder.handleEditorSave();
     await settle();
   }
@@ -3197,6 +3345,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     if (error) unreadable.set(`/a/${to}`, error);
     resolveRename!();
     await renaming;
+    flush();
     await settle();
   }
 
@@ -3342,6 +3491,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     type(app, "edited notes");
     for (const path of ["photo.png", "doc.pdf", "sketch.excalidraw"]) await open(app, path);
 
+    flush();
     await app.folder.requestCloseAllRoots();
     await settle();
 
@@ -3391,6 +3541,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
         keepText: async () => null,
         useDiskText: async () => null,
         isInTrash: () => false,
+        editOrder: () => 0,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({
@@ -3414,6 +3565,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
         if (answer === "saved") write.resolve();
         else write.reject(answer === "refused" ? new Error(REFUSED) : error);
         await saving;
+        flush();
         await settle();
       };
     };
@@ -3487,5 +3639,380 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
     await three("saved", "");
     expect(app.shown()).toBeNull();
     app.dispose();
+  });
+});
+
+// MRK-109/129/128 — the last step of Close All must not take out a folder
+// that is open again by then, and a refused close must be told.
+describe("Close All keeps what is open again, and a refused close is told (MRK-109, MRK-129, MRK-128)", () => {
+  const OPEN_ROOTS_KEY = "markdraw-open-roots-v1";
+  const alpha: FSEntry = { kind: "file", name: "alpha.md", path: "alpha.md" };
+  let restoreInvoke: (() => void) | undefined;
+  let rejectNextMcp = false;
+  let rejectAtMcpCall = -1;
+  let mcpCalls = 0;
+
+  beforeEach(() => {
+    holdMcp = false;
+    rejectNextMcp = false;
+    rejectAtMcpCall = -1;
+    mcpCalls = 0;
+    failWrite = false;
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation(async (command, args) => {
+      if (command === "mcp_set_roots") {
+        const call = mcpCalls++;
+        if (holdMcp) {
+          holdMcp = false;
+          await new Promise<void>((resolve) => { releaseMcp = resolve; });
+        }
+        if (rejectNextMcp) {
+          rejectNextMcp = false;
+          throw new Error("registry unavailable");
+        }
+        if (call === rejectAtMcpCall) throw new Error("registry refused");
+        mcpRootsCalls.push((args as { roots: Array<{ path: string; name: string }> }).roots);
+      }
+      return undefined as never;
+    });
+    restoreInvoke = () => invokeSpy.mockRestore();
+  });
+  // Set by the test to hold the next mcp_set_roots call; the mock assigns
+  // the resolver to releaseMcp, which the test then calls.
+  let holdMcp: boolean;
+  let releaseMcp: (() => void) | undefined;
+
+  afterEach(() => {
+    restoreInvoke?.();
+    restoreInvoke = undefined;
+    releaseMcp = undefined;
+  });
+
+  function setup(opts: {
+    confirm?: () => Promise<"confirm" | "deny" | "cancel">;
+    onRefused?: (error: unknown, rootId: string) => void;
+    onSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+  } = {}) {
+    let roots = new Map<string, string>();
+    const paneManager = createPaneManager();
+    const state = makeState(paneManager);
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string> | ((previous: Map<string, string>) => Map<string, string>)) => {
+        roots = typeof value === "function" ? value(roots) : value;
+        return roots;
+      }),
+      state,
+      watcher,
+      confirmUnsavedRootClose: opts.confirm,
+      onRootCloseSaveFailed: opts.onSaveFailed,
+      onRootClosed: (rootId, pane) => (pane ?? paneManager.activePane()).tabs.closeTabsByRoot(rootId),
+      ...(opts.onRefused ? { onRootCloseRefused: opts.onRefused } : {}),
+    });
+    return { folder, roots: () => roots, paneManager };
+  }
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) { await Promise.resolve(); flush(); }
+  }
+
+  async function openRoot(folder: ReturnType<typeof setup>["folder"], path: string) {
+    const opening = folder.openFolderPath(path);
+    resolveReadTree!([]);
+    await opening;
+    flush();
+  }
+
+  const persisted = () => JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY) ?? "null") as { id: string; path: string }[];
+
+  it("keeps a folder that was still opening at the start and ended between the loop and the last step", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/plans", path: "/plans" },
+    ]));
+    const { folder, roots } = setup();
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/plans" ? held.promise : Promise.resolve([]));
+    const restoring = folder.restoreOpenRoots();
+    await settle();
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    // Hold the registry answer of the close of /notes, then let /plans finish
+    // reading: its publish queues behind the close in the serial queue, so it
+    // lands between the loop and the last step of Close All.
+    holdMcp = true;
+    flush();
+    const closing = folder.handleCloseAllRoots();
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    flush();
+    await restoring;
+
+    expect(Array.from(roots().keys())).toEqual(["/plans"]);
+    expect(persisted()).toEqual([{ id: "/plans", path: "/plans" }]);
+  });
+
+  it("keeps a saved folder that was closed and was opened while Close All ran", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    // /saved is in the saved list but closed. Open it while the close of
+    // /notes waits for the registry.
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/saved" ? held.promise : Promise.resolve([]));
+    const opening = folder.openFolderPath("/saved");
+    holdMcp = true;
+    flush();
+    const closing = folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    flush();
+    await opening;
+    flush();
+
+    expect(Array.from(roots().keys())).toEqual(["/saved"]);
+    expect(persisted()).toEqual([{ id: "/saved", path: "/saved" }]);
+  });
+
+  it("does not tell a folder that is open again as closed by the user", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/saved" ? held.promise : Promise.resolve([]));
+    const opening = folder.openFolderPath("/saved");
+    holdMcp = true;
+    flush();
+    const closing = folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    flush();
+    await opening;
+    flush();
+    expect(Array.from(roots().keys())).toEqual(["/saved"]);
+    // A restore after Close All still sees /saved as wanted: the final
+    // step did not mark it closed by the user.
+    expect(await folder.restoreOpenRoots()).toEqual(["/saved"]);
+  });
+
+  it("still takes out a saved folder that was not opened (control)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    await folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    expect(Array.from(roots().keys())).toEqual([]);
+    expect(persisted()).toEqual([]);
+  });
+
+  it("tells once when a single close is refused", async () => {
+    const refused: Array<{ error: unknown; rootId: string }> = [];
+    const { folder, roots } = setup({ onRefused: (error, rootId) => { refused.push({ error, rootId }); } });
+    await openRoot(folder, "/notes");
+    rejectNextMcp = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    expect(roots().size).toBe(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.rootId).toBe("/notes");
+  });
+
+  it("logs when a refused close has no callback wired", async () => {
+    const { folder } = setup();
+    await openRoot(folder, "/notes");
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    rejectNextMcp = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    expect(errors.mock.calls.length).toBe(1);
+    expect(String(errors.mock.calls[0]![0])).toContain("Could not close workspace");
+    errors.mockRestore();
+  });
+
+  it("tells once for Close All, refused at the first folder", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 0;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/a"]);
+    expect(Array.from(roots().keys())).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("tells once for Close All, refused in the middle, and stops there", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 1;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/b"]);
+    expect(Array.from(roots().keys())).toEqual(["/b", "/c"]);
+    expect(persisted()).toEqual([{ id: "/b", path: "/b" }, { id: "/c", path: "/c" }]);
+  });
+
+  it("tells once for Close All, refused at the last folder", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 2;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/c"]);
+    expect(Array.from(roots().keys())).toEqual(["/c"]);
+  });
+
+  it("says nothing when the person cancels", async () => {
+    const refused: string[] = [];
+    const { folder, paneManager } = setup({
+      confirm: async () => "cancel",
+      onRefused: (_error, rootId) => { refused.push(rootId); },
+    });
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    flush();
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(refused).toEqual([]);
+    flush();
+    expect(pane.tabs.getTab(id)).toBeDefined();
+  });
+
+  it("Ctrl+S writes the text of a tab typed while its folder closed (MRK-172)", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    // The close waits for the registry; a tab opened and typed in at that
+    // moment is kept by closeCleanRootTabs, with its text.
+    holdMcp = true;
+    flush();
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    releaseMcp?.();
+    await closing;
+    flush();
+    expect(roots().size).toBe(0);
+    expect(folder.rootPathOf("/notes")).toBe("/notes");
+    flush();
+    expect(pane.tabs.getTab(pane.tabs.activeTabId()!)).toBeDefined();
+    flush();
+    const saving = folder.handleEditorSave();
+    await writeStarts();
+    resolveWrite!();
+    await saving;
+    flush();
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    flush();
+    expect(pane.savedContent()).toBe("edited alpha.md");
+  });
+
+  it("the kept tab shows its text again after another tab, never an empty pane (MRK-268)", async () => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    await openRoot(folder, "/other");
+    holdMcp = true;
+    flush();
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    const keptId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    const otherId = pane.tabs.openTab({ name: "other.md", path: "other.md", kind: "file" }, "/other", { background: true });
+    pane.tabs.updateTabContent(otherId, { editorContent: "other", savedContent: "other" });
+    releaseMcp?.();
+    await closing;
+    flush();
+    // Away to the other tab, and back to the one whose folder closed.
+    pane.tabs.activateTab(otherId);
+    flush();
+    expect(pane.editorContent()).toBe("other");
+    pane.tabs.activateTab(keptId);
+    flush();
+    expect(pane.editorContent()).toBe("edited alpha.md");
+    flush();
+    expect(pane.savedContent()).toBe("on disk alpha.md");
+    flush();
+    expect(pane.tabs.getTab(keptId)).toBeDefined();
+  });
+
+  it("Ctrl+S on a tab whose folder closed tells why when somebody else wrote meanwhile (MRK-172)", async () => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    holdMcp = true;
+    flush();
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    releaseMcp?.();
+    await closing;
+    flush();
+    // The disk now has somebody else's text over what the tab was typed over.
+    readFileFor = async () => "of somebody else";
+    const result = await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "/notes", path: "alpha.md" }, "command");
+    expect(result).not.toBeNull();
+    expect(result).not.toBe("saved");
+    expect(writeFileCalls).toEqual([]);
+    flush();
+    expect(pane.editorContent()).toBe("edited alpha.md");
+  });
+
+  it("says nothing when a Save and close write fails", async () => {
+    const refused: string[] = [];
+    const failures: Array<{ error: unknown; tab: UnsavedRootTab }> = [];
+    const { folder, paneManager } = setup({
+      confirm: async () => "confirm",
+      onRefused: (_error, rootId) => { refused.push(rootId); },
+      onSaveFailed: (error, tab) => { failures.push({ error, tab }); },
+    });
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    failWrite = true;
+    flush();
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(refused).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
   });
 });

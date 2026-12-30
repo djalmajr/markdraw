@@ -15,6 +15,24 @@ setDefaultTimeout(60_000);
 
 const FOLDER = "/copies/workspace-1";
 
+test("the storage of the fake page leaves the one of the process as it was, also one that takes no other value", () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const fixed = { configurable: true, enumerable: false, value: { getItem: () => "of the process" }, writable: false };
+  Object.defineProperty(globalThis, "localStorage", fixed);
+  try {
+    const app = fakeApp();
+    expect(() => withStorage(app, () => {
+      localStorage.setItem("a", "42");
+      throw new Error("in the middle");
+    })).toThrow("in the middle");
+    expect(app.storage.get("a")).toBe("42");
+    expect(Object.getOwnPropertyDescriptor(globalThis, "localStorage")).toEqual(fixed);
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
 describe("the start states", () => {
   test("recents: the app opens the folder and closes it, and it stays in the list", async () => {
     const app = fakeApp();

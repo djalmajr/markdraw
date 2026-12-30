@@ -153,6 +153,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
+import { markTold, refusalName, untoldRefusals } from "./lib/watch-refused.ts";
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
@@ -199,6 +200,7 @@ import {
   requestPendingOpenFile,
 } from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
+import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
@@ -241,7 +243,7 @@ import { WindowControls } from "./components/window-controls.tsx";
 // import { FigmaCaptureButton } from "./components/figma-capture-button.tsx";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-const { convertAdoc, convertMarkdown } = createConverter(new ConvertWorker());
+const { convertAdoc, convertMarkdown } = createConverter(() => new ConvertWorker());
 
 // Providers that talk to a localhost server and need no API key — they count
 // as "connected" without a keychain or config credential.
@@ -1853,6 +1855,7 @@ export function App() {
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
     isInTrash: (tab) => folder.isInTrash(tab),
+    editOrder: (tab) => editOrder(tab),
     saveAs: saveAsDeps,
   });
 
@@ -1893,6 +1896,18 @@ export function App() {
       // the user knows what to retry (folder.ts requestCloseRoot/All).
       console.error("Failed to save before closing the workspace:", error);
       tellCloseFailure(m.tree_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
+    },
+    onRootCloseRefused: (error, rootId) => {
+      // The registry refused the close, so the folder stays open. One
+      // message for the gesture: the Close All loop stops at the first
+      // refusal (folder.ts handleCloseRoot).
+      console.error("Could not close workspace: MCP authorization update failed", error);
+      showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
+    },
+    // Every way a folder opens publishes through here, so the check
+    // for a save a crash left without its name runs on each of them.
+    onRootOpened: (root) => {
+      void checkCrashRecoveries(root, { isOpen: (id) => rootPaths().has(id), refresh: folder.refreshRoot });
     },
   });
 
@@ -1986,6 +2001,7 @@ export function App() {
   );
 
   // Watch workspace directories for file tree changes (rename/delete/create)
+  const toldWatchRefusals = new Set<string>();
   createEffect(
     () => Array.from(rootPaths().values()),
     (paths) => {
@@ -1993,7 +2009,15 @@ export function App() {
         void invoke("stop_watching_dirs");
         return;
       }
-      void invoke("watch_dirs", { paths });
+      void invoke<string[]>("watch_dirs", { paths })
+        .then((refused) => {
+          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals, rootPaths().values());
+          markTold(fresh, toldWatchRefusals);
+          for (const path of fresh) {
+            showToast({ title: m.tree_watch_refused({ name: refusalName(path) }), duration: 8000 });
+          }
+        })
+        .catch(() => {});
     },
   );
 
@@ -2055,8 +2079,14 @@ export function App() {
     drawingOf: (tab) => drawingOf(tab),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
+    waiting: () => unsavedBack.waiting(),
     disk: folder.documentDisk,
-    ask: (losses) => confirm({ ...quitQuestion(losses), variant: "destructive" }),
+    ask: async (losses) => {
+      const accepted = await confirm({ ...quitQuestion(losses), variant: "destructive" });
+      // The question named a text that only the notice opens.
+      if (!accepted) showSafeNotice?.();
+      return accepted;
+    },
     isDialogOpen: isConfirmOpen,
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
@@ -2301,7 +2331,7 @@ export function App() {
   // `runColdStart`; the tab restores it settles are `sessionRestores` below.
   onSettled(() => {
     void runColdStart({
-      restoreOpenRoots: folder.restoreOpenRoots,
+      restoreOpenRoots: () => folder.restoreOpenRoots(),
       giveBackUnsaved: async () => {
         const kept = await unsavedBack.kept;
         if (safeOpening || !kept) return;
@@ -2877,10 +2907,18 @@ export function App() {
       restore: createSessionRestore(
         pane,
         (filePath, rootId) => state.findEntryByPath(filePath, rootId),
+        async (filePath, rootId) => {
+          const rootPath = rootPaths().get(rootId);
+          return rootPath !== undefined && await isOnDisk(rootPath, filePath) === false;
+        },
+        () => state.paneManager.panes(),
       ),
     };
   });
   let closedFilesTold: Promise<void> = Promise.resolve();
+  /** On the safe page: shows its notice again, if the person closed it and it still
+   *  has a text to open. */
+  let showSafeNotice: (() => void) | undefined;
   /** The safe page does not open what an earlier page was asked to open: the
    *  notice names it with the tabs. What no page tried was sent while the page
    *  was dead, and does open. */
@@ -2901,23 +2939,34 @@ export function App() {
       closedFilesTold = tellClosedFiles()
         .catch((error: unknown) => console.error("Failed to read the files sent to the app:", error))
         .then(() => unsavedBack.kept)
-        .then(() => showToast({
-          title: m.safe_opening_title(),
-          description: closedFiles.size > 0
-            ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
-            : m.safe_opening_no_files(),
-          variant: "warning",
-          duration: Infinity,
-          // The text may be what ends the page: only the person opens it.
-          action: unsavedBack.count() > 0
-            ? {
-                label: m.safe_opening_unsaved(),
-                onAction: () => {
-                  unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
-                },
-              }
-            : undefined,
-        }));
+        .then(() => {
+          let isShown = false;
+          const show = () => {
+            isShown = true;
+            showToast({
+              title: m.safe_opening_title(),
+              description: closedFiles.size > 0
+                ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
+                : m.safe_opening_no_files(),
+              variant: "warning",
+              duration: Infinity,
+              // The text may be what ends the page: only the person opens it.
+              action: unsavedBack.count() > 0
+                ? {
+                    label: m.safe_opening_unsaved(),
+                    onAction: () => {
+                      unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
+                    },
+                  }
+                : undefined,
+              onDismiss: () => { isShown = false; },
+            });
+          };
+          show();
+          showSafeNotice = () => {
+            if (!isShown && unsavedBack.count() > 0) show();
+          };
+        });
     });
   }
   // The roots those sessions use are parked before the folders write a list.
@@ -3686,9 +3735,10 @@ export function App() {
   function scratchContent(tab: TabState, pane: PaneStore): string {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
-      return scene
-        ? sceneIntoFile(sceneToFile(newDrawing()), scene)
-        : EMPTY_EXCALIDRAW_SCENE;
+      if (!scene) return EMPTY_EXCALIDRAW_SCENE;
+      // With what else is in it: a drawing that came back has the fields of its file.
+      const blank = JSON.parse(sceneToFile(newDrawing()));
+      return sceneIntoFile(JSON.stringify({ ...blank, ...scene, appState: { ...blank.appState, ...scene.appState } }), scene);
     }
     return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
   }

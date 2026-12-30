@@ -1,6 +1,8 @@
-// The page of the app after its process ended too many times in a row (Linux,
-// src-tauri/src/page_ends.rs): it opens without the saved tabs, since one of
-// them may be what ends it, and tells which files were open.
+// The page of the app after its process ended too many times in a row
+// (src-tauri/src/page_rule.rs): it opens without the saved tabs, since one of
+// them may be what ends it, and tells which files were open. On Linux the
+// mark runs before the page's scripts; on Windows and macOS it is a query
+// of the address (`__markdraw_safe` in `page_rule.rs`).
 
 import { createEffect } from "solid-js";
 import { makeTabId, type PersistedTabSession } from "@markdraw/core/tabs.ts";
@@ -15,7 +17,17 @@ export function takeSafeOpening(): boolean {
   const marked = globalThis as Marked;
   const safe = marked.__MARKDRAW_SAFE_OPENING__ === true;
   delete marked.__MARKDRAW_SAFE_OPENING__;
-  return safe;
+  if (safe) return true;
+  // Windows and macOS: the address carries the mark. Drop it at once, so a
+  // load of this address is a usual one again.
+  const params = new URLSearchParams(globalThis.location.search);
+  if (params.get("__markdraw_safe") !== "1") return false;
+  params.delete("__markdraw_safe");
+  const query = params.toString();
+  globalThis.history.replaceState(
+    null, "", globalThis.location.pathname + (query ? `?${query}` : "") + globalThis.location.hash,
+  );
+  return true;
 }
 
 type SavedTab = PersistedTabSession["tabs"][number];

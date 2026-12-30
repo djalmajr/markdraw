@@ -3,6 +3,7 @@
 // both. The orders of the strokes, the deletes, the undo and the notice are in
 // packages/ui/src/composables/desktop-drawing-files.vtest.ts and in
 // packages/ui-races/tests/drawing-both-panes.tear.ts, with no real clock.
+// MRK-372 — a press in a drawing is a press in its pane.
 // MRK-363 — the same drawing by two names, and the canvas that Ctrl+I acts on. A drawing
 // with no file is never in both panes: desktop-drawing-panes.vtest.ts, in that folder.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -85,6 +86,20 @@ async function expectOne(tauri: Tauri, sketch: string, count: number): Promise<s
 }
 
 describe("open-media-and-diagram-files: the same drawing in both panes (MRK-351)", () => {
+  test(
+    "open-media-and-diagram-files: a press in a drawing makes its pane the active one (MRK-372)",
+    { platforms: ["tauri"] },
+    async ({ sketch, tauri }) => {
+      const active = () => tauri.evalJs(`document.querySelector('.pane-view-active')?.dataset.paneIndex`);
+      expect(await active()).toBe("1");
+      await draw(tauri, 0);
+      await expect.poll(active).toBe("0");
+      await expectOne(tauri, sketch, 2);
+      await draw(tauri, 1);
+      await expect.poll(active).toBe("1");
+    },
+  );
+
   test(
     "open-media-and-diagram-files: a stroke of one pane shows in the other, whose view stays, and the file has the strokes of both",
     { platforms: ["tauri"] },

@@ -15,6 +15,8 @@ let asked: string[] = [];
 let refused = new Set<string>();
 let readSecret = async (): Promise<string> => "secret";
 let consent = Promise.resolve();
+/** The `callId` of each `ai_mcp_call_tool` the manager was asked for. */
+let toolCalls: { server: string; callId?: string }[] = [];
 
 function connect({ id, command = "" }: MCPServerConfig) {
   asked.push(command);
@@ -34,7 +36,7 @@ function connect({ id, command = "" }: MCPServerConfig) {
 }
 
 mock.module("./chaos-invoke.ts", () => ({
-  invoke: async (name: string, args: { id: string; server: string; config: MCPServerConfig }) => {
+  invoke: async (name: string, args: { id: string; server: string; config: MCPServerConfig; callId?: string }) => {
     switch (name) {
       case "ai_read_env": return readSecret();
       case "ai_mcp_connect": return connect(args.config);
@@ -48,6 +50,7 @@ mock.module("./chaos-invoke.ts", () => ({
       case "ai_mcp_list_servers":
         return [...live.keys()].map((id) => ({ id, connected: true, toolCount: 1 }));
       case "ai_mcp_call_tool":
+        toolCalls.push({ server: args.server, callId: args.callId });
         if (!live.has(args.server)) throw `MCP server not connected: ${args.server}`;
         return `from ${live.get(args.server)}`;
     }
@@ -93,6 +96,7 @@ beforeEach(() => {
   refused = new Set();
   readSecret = async () => "secret";
   consent = Promise.resolve();
+  toolCalls = [];
   shown = [];
   onMcpListChange(() => void listMcpServers().then((list) => { shown = list.map((it) => it.id); }));
 });
@@ -327,6 +331,17 @@ test("a server that could not start is tried again by the next call", async () =
   await end(call());
   refused.clear();
   expect(await end(call())).toBe("from old");
+});
+
+test("a call without a signal still carries its own number, different from the next", async () => {
+  await connected();
+  expect(await end(call())).toBe("from old");
+  expect(await end(call())).toBe("from old");
+  expect(toolCalls).toHaveLength(2);
+  const [first, second] = toolCalls;
+  expect(first?.callId).toBeTruthy();
+  expect(second?.callId).toBeTruthy();
+  expect(first?.callId).not.toBe(second?.callId);
 });
 
 test("a server that starts again has all its attempts back", async () => {

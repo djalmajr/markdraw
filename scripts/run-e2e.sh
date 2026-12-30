@@ -559,4 +559,4 @@ if [ "${E2E_HOLD:-0}" = "1" ]; then
 fi
 
 echo "▶ Running E2E specs"
-(cd apps/desktop && bun test e2e/specs)
+(cd apps/desktop && bun test --conditions browser e2e/specs)

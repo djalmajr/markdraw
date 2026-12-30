@@ -12,7 +12,7 @@ import { installLocalStorageMock } from "../../../packages/core/src/test-utils.t
 import { setOpenRoots, setTabSession } from "../../../packages/core/src/tabs.ts";
 import { connectBridge, type Bridge } from "../../../apps/desktop/e2e/bridge.ts";
 
-const PORT = 9323;
+export const PORT = 9323;
 /** The app answers within two seconds; the rest is for a slow runner. */
 export const END_MS = 8_000;
 export const READY_MS = 60_000;
@@ -42,13 +42,30 @@ const portIsOpen = () => new Promise<boolean>((done) => {
   socket.once("error", () => done(false));
 });
 
+/** The WebContent processes of this user on macOS: children of launchd, not of the app.
+ *  `ps` tells the whole path of the program there. With no `-a`: the ones of another user
+ *  are not of this app, and the system lets nobody else end them. */
+function webContentPids(): number[] {
+  const child = Bun.spawnSync(["ps", "-x", "-o", "pid=,comm="]);
+  return new TextDecoder().decode(child.stdout)
+    .split("\n")
+    .map((line) => /^\s*(\d+)\s+(?:.*\/)?com\.apple\.WebKit\.WebContent\s*$/.exec(line)?.[1])
+    .filter((pid) => pid !== undefined)
+    .map(Number);
+}
+
 export class App {
   bridge!: Bridge;
+  /** The WebContent processes that were there before this app started. */
+  webContentBefore: number[] | null = null;
   private constructor(readonly process: Bun.Subprocess, readonly file: string) {}
 
   /** The app writes to `output` when there is one, and to a file of its own if not. */
   static async start(program: string, root: string, name: string, output?: number): Promise<App> {
     if (await portIsOpen()) throw new Error(`Port ${PORT} is taken by a program this check did not start.`);
+    // On a Mac, only on the GitHub runner: the page's process is a child of
+    // launchd, so the one this app starts is found by what is new.
+    const webContentBefore = process.platform === "darwin" && process.env.CI === "true" ? webContentPids() : null;
     const folder = join(root, name);
     mkdirSync(folder);
     const file = join(folder, "notes.md");
@@ -68,7 +85,36 @@ export class App {
       // it (linux.ts) must not reach this check.
       detached: process.platform === "linux",
     });
-    return new App(child, file);
+    const app = new App(child, file);
+    app.webContentBefore = webContentBefore;
+    return app;
+  }
+
+  /** Ends the WebContent processes that are there since this app started: its page, and
+   *  the one that WebKit may keep ready for the next page. The system starts them, not the
+   *  app, so nothing tells whose they are: one of another program that started since would
+   *  end too. That is why this is only for the GitHub runner, and refuses elsewhere. */
+  endWebContent(): void {
+    if (this.endNewWebContent() === 0) throw new Error("no WebContent process of the page: this proves nothing");
+  }
+
+  /** The same, with none to end allowed. Returns how many there were. */
+  endNewWebContent(): number {
+    if (process.platform !== "darwin" || process.env.CI !== "true" || !this.webContentBefore) {
+      throw new Error("Ending the page process is only on the GitHub runner (CI=true).");
+    }
+    const fresh = webContentPids().filter((pid) => !this.webContentBefore!.includes(pid));
+    for (const pid of fresh) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        // It ended between the list and the signal.
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") continue;
+        const line = Bun.spawnSync(["ps", "-o", "user=,pid=,ppid=,stat=,comm=", "-p", String(pid)]).stdout.toString().trim();
+        throw new Error(`could not end a process of the page (${line || `${pid} is gone`}): ${error}`);
+      }
+    }
+    return fresh.length;
   }
 
   get pid(): number {
@@ -82,9 +128,15 @@ export class App {
   /** The value of `body`, the inside of a function without `await`. */
   read = (body: string) => this.bridge.evalJs(`(() => { ${body} })()`);
 
+  /** Talks to the page of the app. One that starts in the place of another takes the next
+   *  port: the first one is still taken. */
+  async connect(port = PORT): Promise<void> {
+    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port, handshakeTimeoutMs: 5_000 }));
+  }
+
   /** Opens `notes.md` in the editor, through the session that the app restores. */
   async open(): Promise<void> {
-    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port: PORT, handshakeTimeoutMs: 5_000 }));
+    await this.connect();
     await until("the page", READY_MS, () => this.read("return document.querySelector('[data-pane-index]') !== null;"));
     // The app keeps the path of a folder with these slashes on Windows too.
     const folder = resolve(this.file, "..").replaceAll("\\", "/");
@@ -99,6 +151,10 @@ export class App {
     await until("notes.md in the editor", READY_MS, () => this.read(`if (window.__before) return false; if (${EDITOR}?.textContent === "old") return true; [...document.querySelectorAll('[role="tab"]')].find((el) => el.textContent.trim() === "Edit" && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getAttribute("aria-selected") !== "true")?.click(); return false;`));
   }
 
+  /** The app keeps an unsaved text for the next page half a second after it changes, and
+   *  shows nothing when it did: a page that ends before that loses it. */
+  textIsKept = () => Bun.sleep(2_000);
+
   /** Types at the end of the editor on the screen. */
   async type(text: string): Promise<void> {
     await this.read(`const editor = ${EDITOR}; editor.focus(); getSelection().selectAllChildren(editor); getSelection().collapseToEnd(); return document.execCommand("insertText", false, ${JSON.stringify(text)});`);
@@ -110,6 +166,14 @@ export class App {
     await until("the command of a new draft", 5_000, () => this.read(`const option = [...document.querySelectorAll('[role="option"]')].find((el) => /new scratch.*markdown/i.test(el.textContent)); option?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })); return option !== undefined;`));
     await until("an empty draft", 5_000, () => this.read(`return ${EDITOR}?.textContent === "";`));
     await this.type(DRAFT);
+  }
+
+  /** The draft has its text again, in its tab. The tab in front can be the one of the file:
+   *  a page that ends while it still opens its tabs leaves that one as the last in use. */
+  async draftIsBack(): Promise<void> {
+    // After several ends the page opens without its tabs, and offers the text.
+    await this.read(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Open the unsaved text")?.click(); return true;`);
+    await until("the draft to come back", 15_000, () => this.read(`if (${EDITOR}?.textContent === ${JSON.stringify(DRAFT)}) return true; document.querySelector('[data-tab-id^="__scratch__::"] .tab-bar-item')?.click(); return false;`));
   }
 
   questions = async () => JSON.parse(String(await this.read(

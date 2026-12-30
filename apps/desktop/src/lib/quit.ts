@@ -37,6 +37,9 @@ export interface QuitDeps {
   drawingOf?: (tab: TabState) => string | undefined;
   rootPathOf: (rootId: string) => string | undefined;
   rootNameOf: (rootId: string) => string;
+  /** The texts of a page that ended which are in no tab yet: they are only in memory,
+   *  and nothing here can write them (unsaved-back.ts). Reads signals. */
+  waiting?: () => readonly { id: string; file: UnsavedTab | null }[];
   /** Holds the tabs whose text would replace what somebody else wrote: when the
    *  person stays, the notice is there (folder.ts `documentDisk`). */
   disk: DocumentDisk;
@@ -255,6 +258,7 @@ export function createQuit(deps: QuitDeps) {
       ...drafts().map((copy) => ({ id: JSON.stringify([textId(copy), deps.drawingOf?.(copy.tab)]), file: null })),
       ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
       ...lostDrawings(),
+      ...(deps.waiting?.() ?? []),
     ].filter(({ id }) => !accepted.has(id));
   }
 
@@ -330,9 +334,11 @@ export function createQuit(deps: QuitDeps) {
     }
   }
 
-  /** The app goes on: what the person accepted to lose is saved after all. */
-  function stay(): void {
-    refused = new Set();
+  /** The app goes on: what the person accepted to lose is saved after all.
+   *  `keepRefused` is for an update given up: the person accepted to lose
+   *  those texts for the install, and they stay out until they change. */
+  function stay(keepRefused = false): void {
+    if (!keepRefused) refused = new Set();
     publish();
     // A write that the install cuts would leave half a file.
     if (!deps.isInstalling()) drawingFiles.resume();
@@ -424,7 +430,7 @@ export function createQuit(deps: QuitDeps) {
   /** Whether the app would lose something if it ended now. Reads signals. */
   const isUnsaved = (): boolean =>
     drafts().length > 0 || openCopies().some((copy) => copy.tab.rootId !== SCRATCH_ROOT_ID && isDirty(copy))
-      || drawingFiles.waiting().length > 0;
+      || drawingFiles.waiting().length > 0 || (deps.waiting?.() ?? []).length > 0;
 
   /** Starts an update, which ends in a restart: the question comes before the
    *  download. `install` gets what to run between the download and the install;
@@ -451,11 +457,18 @@ export function createQuit(deps: QuitDeps) {
       end();
     }
     // Text or a draft made during the download was in no question.
+    let givenUp = false;
     try {
-      await install(() => saveBeforeInstall(accepted));
+      await install(async () => {
+        const ok = await saveBeforeInstall(accepted);
+        if (!ok) givenUp = true;
+        return ok;
+      });
     } finally {
-      // Not when the app restarts now.
-      if (!deps.isInstalling()) stay();
+      // Not when the app restarts now. Only a given-up install keeps the
+      // texts accepted to lose out: an update that fails saves them after
+      // all, as a Quit that stays does.
+      if (!deps.isInstalling()) stay(givenUp);
     }
   }
 

@@ -82,12 +82,21 @@ interface FolderDeps {
    *  be saved stays open. The host shows the error (app.tsx toasts it);
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+  /** MRK-128: the registry refused the close of `rootId`, so the root stays
+   *  open. The host tells the person (app.tsx toasts it); without one,
+   *  folder.ts logs it. Called once per refused close, never on a cancel
+   *  or a failed save — those never reach `handleCloseRoot`. */
+  onRootCloseRefused?: (error: unknown, rootId: string) => void;
   /** Learns the outcome of each save, and the new place of a document. */
   saveFailures?: Pick<SaveFailures, "begin" | "moved" | "clear">;
   /** One choice of the notice is about to drop unsaved text that Undo cannot
    *  bring back, because no editor shows it. True when the person accepts.
    *  Without it nothing is dropped. */
   confirmDropText?: (fileName: string) => Promise<boolean>;
+  /** A root was just published by `openRootPath`, by hand or in a restore.
+   *  A folder that was already open publishes nothing, so it does not
+   *  hear again. */
+  onRootOpened?: (root: string) => void;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -197,7 +206,7 @@ const joined = (folder: string, path: string) => path ? `${folder}/${path}` : fo
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -599,6 +608,7 @@ export function createFolder(deps: FolderDeps) {
       select();
       state.setSidebarVisible(true);
       state.pushRecentFolder(path);
+      onRootOpened?.(path);
       return "opened";
     } catch (e) {
       if (e === rootUpdateRejected) return "rejected";
@@ -796,7 +806,12 @@ export function createFolder(deps: FolderDeps) {
         }
       });
     } catch (e) {
-      if (e !== rootUpdateRejected) console.error("Could not close workspace: MCP authorization update failed");
+      if (e === rootUpdateRejected) {
+        if (onRootCloseRefused) onRootCloseRefused(e, rootId);
+        else console.error("Could not close workspace: MCP authorization update failed");
+      } else {
+        console.error("Could not close workspace: MCP authorization update failed");
+      }
       return false;
     }
   }
@@ -846,6 +861,12 @@ export function createFolder(deps: FolderDeps) {
     await serial(async () => {
       const wanted = new Map(desiredRoots());
       for (const rootId of savedSnapshot) {
+        // MRK-109/129: what is open now decides. A folder that ended
+        // opening, or was opened again, between the loop and this step
+        // stays in the list and is not told as closed by the user; a
+        // restore still in flight for one that never published is still
+        // kept out by `closedByUser` below.
+        if (rootPaths().has(rootId)) continue;
         wanted.delete(rootId);
         closedByUser.add(rootId);
       }
@@ -879,11 +900,11 @@ export function createFolder(deps: FolderDeps) {
    *  reads its list and active tab as of the last flush, so a second close in
    *  the same turn would still see the tabs the first one removed and could
    *  leave one of them on screen. */
-  function closeSnapshotRootTabs(rootIds: readonly string[]): void {
+  function closeSnapshotRootTabs(rootIds: readonly string[], discard = false): void {
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       pane.tabs.closeTabs(rootIds.flatMap((rootId) =>
-        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)));
+        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)), { discard });
     }
   }
 
@@ -943,7 +964,7 @@ export function createFolder(deps: FolderDeps) {
       listDestinationless: false,
       reportSaveFailure,
       disk: documentDisk,
-      closeSnapshot: () => closeSnapshotRootTabs(rootIds),
+      closeSnapshot: ({ discard }) => closeSnapshotRootTabs(rootIds, discard),
     };
     if (!confirmUnsavedRootClose) {
       // Without a wired prompt the only safe answer is "abort": closing

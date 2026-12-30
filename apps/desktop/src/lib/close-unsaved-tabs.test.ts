@@ -10,6 +10,7 @@
 // by id); the workspace shape hands it the snapshot roots in EVERY pane.
 
 import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
@@ -55,11 +56,14 @@ import {
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
   runUnsavedCloseGesture,
+  scanUnsavedTabs,
   scratchHasContent,
   type PaneTabsCloseOptions,
   type UnsavedCloseGesture,
+  type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
+import { drawingFiles } from "../components/drawing-files.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 import { createTabActions } from "./tab-actions.ts";
 
@@ -140,6 +144,7 @@ function setupPaneManager(paneCount = 1) {
   const paneManager = createPaneManager();
   for (let i = 1; i < paneCount; i++) paneManager.splitFromActive();
   paneManager.setActivePane(0);
+  flush();
   return paneManager;
 }
 
@@ -153,6 +158,7 @@ function dirtyActiveTab(pane: PaneStore, entry: FSEntry, rootId = "/notes") {
   pane.setSelectedRootId(rootId);
   pane.setEditorContent(`edited ${entry.name}`);
   pane.setSavedContent(`on disk ${entry.name}`);
+  flush();
   return id;
 }
 
@@ -163,6 +169,7 @@ function dirtyDormantTab(pane: PaneStore, entry: FSEntry, rootId = "/notes") {
     editorContent: `edited ${entry.name}`,
     savedContent: `on disk ${entry.name}`,
   });
+  flush();
   return id;
 }
 
@@ -172,6 +179,7 @@ function cleanTab(pane: PaneStore, entry: FSEntry, rootId = "/notes") {
     editorContent: `on disk ${entry.name}`,
     savedContent: `on disk ${entry.name}`,
   });
+  flush();
   return id;
 }
 
@@ -183,13 +191,16 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const b = cleanTab(pane, beta);
     const h = tabGestureHarness(paneManager, [a, b], ["cancel"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
     expect(h.promptCalls).toEqual([]);
     expect(h.failures).toEqual([]);
     expect(h.closeCalls).toEqual([{ discard: false }]);
     expect(writeFileCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(a)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(b)).toBeUndefined();
   });
 
@@ -200,6 +211,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const dirty = dirtyActiveTab(pane, alpha);
     const h = tabGestureHarness(paneManager, [dirty, kept], ["cancel"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     // Exactly one prompt, carrying exactly the dirty snapshot tab.
@@ -213,6 +225,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
       content: "edited alpha.md",
     }]);
     expect(h.closeCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
   });
 
@@ -223,12 +236,15 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const clean = cleanTab(pane, beta);
     const h = tabGestureHarness(paneManager, [dirty, clean], ["cancel"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     expect(h.promptCalls).toHaveLength(1);
     expect(writeFileCalls).toEqual([]);
     expect(h.closeCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(clean)).toBeDefined();
   });
 
@@ -242,6 +258,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const keptBeta = dirtyDormantTab(pane, beta);
     const h = tabGestureHarness(paneManager, [dirtyAlpha, cleanRoadmap], ["deny"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
     expect(h.promptCalls).toHaveLength(1);
@@ -249,10 +266,14 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(writeFileCalls).toEqual([]);
     expect(h.closeCalls).toEqual([{ discard: true }]);
     // The snapshot went; the tab outside it (dirty even) stayed.
+    flush();
     expect(pane.tabs.getTab(dirtyAlpha)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(cleanRoadmap)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(keptBeta)).toBeDefined();
     // The survivor became the active tab and kept its dirty buffer.
+    flush();
     expect(pane.editorContent()).toBe(`edited ${beta.name}`);
     expect(pane.savedContent()).toBe(`on disk ${beta.name}`);
   });
@@ -263,15 +284,23 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const dirty = dirtyActiveTab(pane, alpha);
     const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
     const write = Promise.withResolvers<void>();
-    writeHook = () => write.promise;
+    const started = Promise.withResolvers<void>();
+    writeHook = () => {
+      started.resolve();
+      return write.promise;
+    };
 
+    flush();
     const running = runUnsavedCloseGesture(h.gesture);
-    // The disk is read before the write (MRK-198).
+    // The disk is read before the write (MRK-198), and that takes as long as it takes.
+    await Promise.race([started.promise, running]);
+    // A close that does not wait for the write has the time to happen.
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
 
     // The write is pending: nothing closed yet (order, not final state).
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
     expect(h.closeCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
 
     write.resolve();
@@ -280,6 +309,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     // One write, then the close — and the saved mark caught up.
     expect(writeFileCalls).toHaveLength(1);
     expect(h.closeCalls).toEqual([{ discard: false }]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
   });
 
@@ -290,12 +320,14 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
     onDisk = () => "the text of somebody else";
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     expect(writeFileCalls).toEqual([]);
     expect(heldBack).toEqual(["/notes/alpha.md"]);
     expect(h.failures.map(({ error }) => (error as Error).message)).toEqual(["The file was changed by someone else after the last save"]);
     expect(h.closeCalls).toEqual([]);
+    flush();
     expect(pane.editorContent()).toBe("edited alpha.md");
   });
 
@@ -308,6 +340,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
     onDisk = () => "one\r\ntwo\r\n";
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "one\r\n2\r\n" }]);
@@ -321,6 +354,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
     failWrite = true;
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     expect(h.failures).toHaveLength(1);
@@ -329,7 +363,9 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(h.closeCalls).toEqual([]);
     // The tab is still there, still dirty: the active tab's buffer lives in
     // the pane's live signals (typing edits those), and they were untouched.
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
+    flush();
     expect(pane.editorContent()).toBe(`edited ${alpha.name}`);
     expect(pane.savedContent()).toBe(`on disk ${alpha.name}`);
   });
@@ -360,6 +396,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
       },
     };
 
+    flush();
     const running = runUnsavedCloseGesture(gesture);
     await Promise.resolve();
     // While the prompt is up, a new dirty tab appears — outside the snapshot.
@@ -372,7 +409,9 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(promptCalls).toHaveLength(1);
     expect(promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md"]);
     expect(closeCalls).toEqual([{ discard: false }]);
+    flush();
     expect(pane.tabs.getTab(opened)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
   });
 
@@ -384,6 +423,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const write = Promise.withResolvers<void>();
     writeHook = () => write.promise;
 
+    flush();
     const running = runUnsavedCloseGesture(h.gesture);
     await Promise.resolve();
     await Promise.resolve();
@@ -400,6 +440,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(h.promptCalls[1][0].content).toBe("newer edit");
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
     expect(h.closeCalls).toEqual([{ discard: true }]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
   });
 
@@ -416,6 +457,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     });
     const h = tabGestureHarness(paneManager, [first, second], ["confirm"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     expect(h.promptCalls).toHaveLength(1);
@@ -424,7 +466,9 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(h.failures).toHaveLength(1);
     expect(String(h.failures[0].error)).toContain("/notes/alpha.md");
     expect(h.closeCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(first)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(second)).toBeDefined();
   });
 
@@ -439,11 +483,14 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     });
     const h = tabGestureHarness(paneManager, [first, second], ["confirm"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
     expect(h.failures).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(first)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(second)).toBeUndefined();
   });
 
@@ -458,10 +505,12 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     });
     const h = tabGestureHarness(paneManager, [stale], ["cancel"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
     expect(h.promptCalls).toEqual([]);
     expect(h.closeCalls).toEqual([{ discard: false }]);
+    flush();
     expect(pane.tabs.getTab(stale)).toBeUndefined();
   });
 
@@ -477,6 +526,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     pane.setEditorContent("typed, not yet saved");
     const h = tabGestureHarness(paneManager, [id], ["cancel"]);
 
+    flush();
     expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
 
     expect(h.promptCalls).toHaveLength(1);
@@ -505,11 +555,13 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
       closeSnapshot: () => {},
     };
 
+    flush();
     expect(await runUnsavedCloseGesture(gesture)).toBe("proceed");
 
     expect(promptCalls).toHaveLength(1);
     expect(promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md"]);
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    flush();
     expect(other.tabs.getTab(dormant)).toBeDefined(); // closeSnapshot is the host's step here
   });
 
@@ -530,12 +582,14 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
         listDestinationless: true,
         closeThroughStore: false,
       });
+      flush();
       return { paneManager, pane, id, h };
     }
 
     it("are listed in the prompt; Save and close neither writes nor re-prompts them and closes with discard:false", async () => {
       const { pane, id, h } = scratchHarness(["confirm"]);
 
+      flush();
       expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
       expect(h.promptCalls).toHaveLength(1);
@@ -555,14 +609,18 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
       // The gesture left the buffer alone: the tab is still there, still
       // dirty (its content lives in the pane's live signals — the active
       // slot) — the host filter (below) is what keeps it open.
+      flush();
       expect(pane.tabs.getTab(id)).toBeDefined();
+      flush();
       expect(pane.editorContent()).toBe("a draft");
+      flush();
       expect(pane.tabs.getTab(id)!.savedContent).toBe("");
     });
 
     it("close on Discard without saving", async () => {
       const { h } = scratchHarness(["deny"]);
 
+      flush();
       expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
       expect(writeFileCalls).toEqual([]);
@@ -572,6 +630,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     it("an empty scratch is not unsaved: it closes as today, unlisted", async () => {
       const { h } = scratchHarness(["cancel"], "");
 
+      flush();
       expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
 
       expect(h.promptCalls).toEqual([]);
@@ -758,6 +817,7 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
     expect(rightNotesId).toBe(leftNotes); // ids collide across panes by design
     const h = paneGestureHarness(paneManager, left, [leftNotes, leftGuide]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("deny"); // Discard
@@ -768,7 +828,9 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
     expect(h.promptCalls[0]).toHaveLength(1);
     expect(h.promptCalls[0][0].content).toBe("edited notes.md");
     // Discard closed the left snapshot; the right twin stays, buffer intact.
+    flush();
     expect(left.tabs.getTab(leftNotes)).toBeUndefined();
+    flush();
     expect(left.tabs.getTab(leftGuide)).toBeUndefined();
     const twin = right.tabs.getTab(rightNotesId);
     expect(twin).toBeDefined();
@@ -785,6 +847,7 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
     const leftNotes = dirtyActiveTab(left, notesEntry);
     const h = paneGestureHarness(paneManager, left, [leftNotes]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // The reviewer's dynamic variant: the user opens the same file in the
@@ -795,6 +858,7 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
 
     expect(h.promptCalls).toHaveLength(1);
     expect(h.promptCalls[0]).toHaveLength(1);
+    flush();
     expect(left.tabs.getTab(leftNotes)).toBeUndefined();
     const twin = right.tabs.getTab(rightNotes);
     expect(twin).toBeDefined();
@@ -809,6 +873,7 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
     const clean = cleanTab(pane, beta);
     const h = paneGestureHarness(paneManager, pane, [dirty, clean]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // While the prompt is up, the clean snapshot tab closes by other means.
@@ -817,7 +882,9 @@ describe("MRK-131 round 2 F1 — the snapshot is the origin pane + its ids", () 
     await running;
 
     expect(h.promptCalls).toHaveLength(1);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(clean)).toBeUndefined();
     expect(h.failures).toEqual([]);
   });
@@ -832,6 +899,7 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
     const entries = new Map([["/notes:alpha.md", alpha], ["/notes:beta.md", beta]]);
     const h = paneGestureHarness(paneManager, pane, [dirty, outside]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // The reviewer's F2 caminho normal: split, then move the snapshot tab
@@ -861,6 +929,7 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
     const keptRight = cleanTab(right, beta);
     const h = paneGestureHarness(paneManager, right, [dirty, keptRight]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // The collapse merges the right pane's tabs into the survivor and
@@ -891,6 +960,7 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
     const otherDirty = dirtyDormantTab(right, beta);
     const h = paneGestureHarness(paneManager, left, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     paneManager.collapseRightPane();
@@ -920,6 +990,7 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
     const write = Promise.withResolvers<void>();
     writeHook = () => write.promise;
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // The prompt is answered; the write starts and parks…
@@ -934,7 +1005,9 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
     // Rule 2 after the write: the files already written stay written…
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
     // …and nothing more closes — not the written tab, not the outside one.
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(outside)).toBeDefined();
     expect(paneManager.panes()).toHaveLength(2);
   });
@@ -956,6 +1029,7 @@ describe("MRK-131 slice 2 F2 — twin detection spans every pane", () => {
     });
     const h = paneGestureHarness(paneManager, left, [leftId]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("confirm"); // Save and close
@@ -968,9 +1042,13 @@ describe("MRK-131 slice 2 F2 — twin detection spans every pane", () => {
     expect(h.failures[0].tab.fileName).toBe("alpha.md");
     expect(String(h.failures[0].error)).toContain("/notes/alpha.md");
     // …and both tabs stay open, buffers intact.
+    flush();
     expect(left.tabs.getTab(leftId)).toBeDefined();
+    flush();
     expect(left.editorContent()).toBe("edited alpha.md");
+    flush();
     expect(right.tabs.getTab(rightId)).toBeDefined();
+    flush();
     expect(right.tabs.getTab(rightId)!.editorContent).toBe("other edit");
     expect(h.promptCalls).toHaveLength(1);
   });
@@ -990,6 +1068,7 @@ describe("MRK-131 slice 2 F2 — twin detection spans every pane", () => {
     });
     const h = paneGestureHarness(paneManager, left, [leftId]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("confirm");
@@ -997,8 +1076,10 @@ describe("MRK-131 slice 2 F2 — twin detection spans every pane", () => {
 
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
     expect(h.failures).toEqual([]);
+    flush();
     expect(left.tabs.getTab(leftId)).toBeUndefined();
     // The other pane's twin got its saved mark from the same write.
+    flush();
     expect(right.tabs.getTab(rightId)!.savedContent).toBe("edited alpha.md");
   });
 });
@@ -1034,6 +1115,7 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
     const id = openSceneScratch(pane, scenes);
     const h = paneGestureHarness(paneManager, pane, [id], sceneOpts(scenes));
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("deny");
@@ -1049,6 +1131,7 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
       path: "",
       content: "",
     }]);
+    flush();
     expect(pane.tabs.getTab(id)).toBeUndefined();
     // The host got told to drop the scene (as the single Close does).
     expect(h.scratchClosed.map((tab) => tab.id)).toEqual([id]);
@@ -1063,6 +1146,7 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
     const scratch = openSceneScratch(pane, scenes);
     const h = paneGestureHarness(paneManager, pane, [dirty, scratch], sceneOpts(scenes));
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("deny");
@@ -1071,7 +1155,9 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
     // The unlisted-scene defect: the note was listed and the scene was not.
     expect(h.promptCalls).toHaveLength(1);
     expect(h.promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md", "Untitled-1.excalidraw"]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(scratch)).toBeUndefined();
     expect(h.scratchClosed.map((tab) => tab.id)).toEqual([scratch]);
     expect(writeFileCalls).toEqual([]);
@@ -1085,6 +1171,7 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
     const scratch = openSceneScratch(pane, scenes);
     const h = paneGestureHarness(paneManager, pane, [dirty, scratch], sceneOpts(scenes));
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("confirm");
@@ -1093,7 +1180,9 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
     // The note reached the disk and closed; the scratch has no destination:
     // it stays open with its scene, and nothing was written for it.
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    flush();
     expect(pane.tabs.getTab(scratch)).toBeDefined();
     expect(h.scratchClosed).toEqual([]);
     expect(scenes.get(sceneEntry.path)).toBe(5);
@@ -1108,6 +1197,7 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     const b = cleanTab(pane, beta);
     const h = paneGestureHarness(paneManager, pane, [a, b], { reopenHistory: false });
 
+    flush();
     await runPaneTabsCloseGesture(h.opts);
 
     expect(h.promptCalls).toEqual([]);
@@ -1115,6 +1205,23 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     // The baseline closeAllTabs never fed the reopen stack; neither does the
     // gesture — a discarded draft or a clean tab cannot come back.
     expect(pane.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it.each([["deny", "on disk"], ["confirm", "edited"]] as const)("after %s, the closed tab opens again with the text %s of its file (MRK-165)", async (answer, text) => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const edited = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [edited]);
+
+    flush();
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve(answer);
+    await running;
+
+    flush();
+    expect(pane.tabs.getTab(edited)).toBeUndefined();
+    expect(pane.tabs.reopenClosedTab()?.editorContent).toBe(`${text} ${alpha.name}`);
   });
 
   it("Close Others matches the baseline: the closed tab reopens", async () => {
@@ -1134,6 +1241,7 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     const closed = cleanTab(pane, beta);
     const h = paneGestureHarness(paneManager, pane, [closed], { reopenHistory: true });
 
+    flush();
     await runPaneTabsCloseGesture(h.opts);
 
     expect(pane.tabs.tabs().map((tab) => tab.id)).toEqual([anchor]);
@@ -1199,6 +1307,7 @@ describe("MRK-131 round 1 F4 — the prompt lists every tab, duplicates labelled
     const second = dirtyDormantTab(pane, notesEntry, "/work/other");
     const h = paneGestureHarness(paneManager, pane, [first, second]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("cancel");
@@ -1210,7 +1319,9 @@ describe("MRK-131 round 1 F4 — the prompt lists every tab, duplicates labelled
     const list = formatUnsavedTabList(h.promptCalls[0]);
     expect(list).toContain("/work/notes/docs/notes.md");
     expect(list).toContain("/work/other/docs/notes.md");
+    flush();
     expect(pane.tabs.getTab(first)).toBeDefined();
+    flush();
     expect(pane.tabs.getTab(second)).toBeDefined();
   });
 });
@@ -1234,6 +1345,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const dirty = dirtyActiveTab(pane, alpha);
     const h = paneGestureHarness(paneManager, pane, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("confirm"); // Save and close
@@ -1250,6 +1362,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     }]);
     // The write precedes the close, and the closed tab's file holds the buffer.
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
   });
 
@@ -1259,6 +1372,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const dirty = dirtyActiveTab(pane, alpha);
     const h = paneGestureHarness(paneManager, pane, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("deny"); // Discard
@@ -1266,6 +1380,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
 
     expect(h.promptCalls).toHaveLength(1);
     expect(writeFileCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
   });
 
@@ -1275,6 +1390,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const dirty = dirtyActiveTab(pane, alpha);
     const h = paneGestureHarness(paneManager, pane, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     h.gate.resolve("cancel");
@@ -1282,7 +1398,9 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
 
     expect(h.promptCalls).toHaveLength(1);
     expect(writeFileCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined();
+    flush();
     expect(pane.editorContent()).toBe("edited alpha.md");
   });
 
@@ -1292,10 +1410,12 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const clean = cleanTab(pane, alpha);
     const h = paneGestureHarness(paneManager, pane, [clean]);
 
+    flush();
     await runPaneTabsCloseGesture(h.opts);
 
     expect(h.promptCalls).toEqual([]);
     expect(writeFileCalls).toEqual([]);
+    flush();
     expect(pane.tabs.getTab(clean)).toBeUndefined();
   });
 
@@ -1305,6 +1425,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const dirty = dirtyActiveTab(pane, alpha);
     const h = paneGestureHarness(paneManager, pane, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // A split changes the pane list while the prompt is up — the gesture's
@@ -1316,8 +1437,11 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     await running;
 
     expect(paneManager.panes()).toHaveLength(2);
+    flush();
     expect(pane.tabs.getTab(dirty)).toBeDefined(); // nothing closed
+    flush();
     expect(pane.editorContent()).toBe("edited alpha.md");
+    flush();
     expect(pane.editorContent()).not.toBe(pane.savedContent());
     expect(h.promptCalls).toHaveLength(1);
     expect(writeFileCalls).toEqual([]);
@@ -1330,6 +1454,7 @@ describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", ()
     const dirty = dirtyActiveTab(right, alpha);
     const h = paneGestureHarness(paneManager, right, [dirty]);
 
+    flush();
     const running = runPaneTabsCloseGesture(h.opts);
     await Promise.resolve();
     // The origin pane merges into the survivor while the prompt is up —
@@ -1355,6 +1480,7 @@ describe("MRK-134 — capturedPaneStillHoldsTab (the scratch post-prompt guard)"
     const paneManager = setupPaneManager();
     const pane = paneManager.activePane();
     const id = pane.tabs.openTab(alpha, "/notes");
+    flush();
 
     expect(capturedPaneStillHoldsTab(paneManager.panes(), pane, id, "alpha.md")).toBe(true);
   });
@@ -1364,6 +1490,7 @@ describe("MRK-134 — capturedPaneStillHoldsTab (the scratch post-prompt guard)"
     const right = paneManager.panes()[1]!;
     const id = dirtyActiveTab(right, alpha);
     paneManager.collapseRightPane(); // merges right's tabs into the survivor
+    flush();
     expect(paneManager.panes()).toHaveLength(1);
     expect(paneManager.panes()[0]!.tabs.getTab(id)).toBeDefined(); // the survivor holds it…
     // …but the CAPTURED pane is gone: the single-close host must not close.
@@ -1375,6 +1502,7 @@ describe("MRK-134 — capturedPaneStillHoldsTab (the scratch post-prompt guard)"
     const pane = paneManager.activePane();
     const id = pane.tabs.openTab(alpha, "/notes");
     pane.tabs.closeTabs([id]);
+    flush();
 
     expect(capturedPaneStillHoldsTab(paneManager.panes(), pane, id, "alpha.md")).toBe(false);
   });
@@ -1408,6 +1536,7 @@ describe("MRK-150 — quitting asks about a draft in any pane", () => {
     pane.setSelectedRootId(SCRATCH_ROOT_ID);
     pane.setEditorContent(liveText);
     pane.setSavedContent("");
+    flush();
     return id;
   }
 
@@ -1420,6 +1549,7 @@ describe("MRK-150 — quitting asks about a draft in any pane", () => {
     pane.setSelectedRootId("/notes");
     pane.setEditorContent(`on disk ${entry.name}`);
     pane.setSavedContent(`on disk ${entry.name}`);
+    flush();
     return id;
   }
 
@@ -1509,5 +1639,129 @@ describe("MRK-150 — quitting asks about a draft in any pane", () => {
     expect(quitAsks(paneManager)).toBe(false);
     openSaved(right!, beta); // the spaces are now in the record
     expect(quitAsks(paneManager)).toBe(false);
+  });
+});
+
+// MRK-172: a tab whose folder already closed keeps its text; "Save and
+// close" writes it through the closed root's place, and a failed write
+// keeps the tab open and reports the failure.
+describe("Save and close of a tab whose folder is closed (MRK-172)", () => {
+  function closedRootGesture(paneManager: ReturnType<typeof createPaneManager>, choices: Array<"confirm" | "deny" | "cancel">) {
+    const pane = paneManager.panes()[0]!;
+    const tabId = dirtyActiveTab(pane, alpha, "/closed");
+    const harness = tabGestureHarness(paneManager, [tabId], choices);
+    // The folder is closed, but its place is still known (folder.ts
+    // rootPathOf answers from closedRoots): the scan and the write use it.
+    harness.gesture.rootPathOf = (tab) => (tab.rootId === "/closed" ? "/closed" : undefined);
+    return { ...harness, pane, tabId };
+  }
+
+  it("Save and close writes the text and closes the tab", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "on disk alpha.md";
+    flush();
+    await runUnsavedCloseGesture(gesture);
+    expect(writeFileCalls).toEqual([{ path: "/closed/alpha.md", content: "edited alpha.md" }]);
+    flush();
+    expect(pane.tabs.getTab(tabId)).toBeUndefined();
+  });
+
+  it("a failed write keeps the tab open and reports the failure", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId, failures } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "on disk alpha.md";
+    failWrite = true;
+    flush();
+    await runUnsavedCloseGesture(gesture);
+    flush();
+    expect(pane.tabs.getTab(tabId)).toBeDefined();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+
+  it("when somebody else wrote meanwhile, nothing is written over their text and the failure is reported", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId, failures } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "of somebody else";
+    flush();
+    await runUnsavedCloseGesture(gesture);
+    expect(writeFileCalls).toEqual([]);
+    flush();
+    expect(pane.tabs.getTab(tabId)).toBeDefined();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+});
+
+// MRK-314 part 1: a drawing with no tab belongs to the nearest open folder
+// of its file. Closing a folder above it does not ask when the nearer
+// folder stays open; closing the nearer one (or both) does.
+describe("a drawing with no tab in nested open folders (MRK-314)", () => {
+  const SCENE = '{"type":"excalidraw","elements":[{"id":"box"}]}';
+
+  function workspaceGesture(closing: readonly string[]) {
+    const open = new Map([["/workspace", "/workspace"], ["/workspace/sub", "/workspace/sub"]]);
+    const wanted = new Set(closing);
+    const gesture: UnsavedCloseScanDeps = {
+      panes: () => [],
+      scanPanes: () => [],
+      inSnapshot: (tab) => wanted.has(tab.rootId),
+      rootPathOf: (tab) => open.get(tab.rootId),
+      rootNameOf: (rootId) => rootId.split("/").filter(Boolean).pop() ?? rootId,
+      listDestinationless: false,
+      reportSaveFailure: () => {},
+      closeSnapshot: () => {},
+      disk,
+    };
+    return gesture;
+  }
+
+  function draw(path: string) {
+    const file = drawingFiles.open(path, () => {});
+    file.change(SCENE);
+    return () => drawingFiles.replaced(path);
+  }
+
+  it("does not ask when only the folder above the nearest open folder closes", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace"]))).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("asks under the nearest folder when that folder closes", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace/sub"]))).toEqual([{
+        rootId: "/workspace/sub", rootName: "sub", filePath: "drawing.excalidraw",
+        fileName: "drawing.excalidraw", path: "/workspace/sub/drawing.excalidraw", content: "",
+      }]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("asks under the nearest folder when both close", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace", "/workspace/sub"]))).toEqual([{
+        rootId: "/workspace/sub", rootName: "sub", filePath: "drawing.excalidraw",
+        fileName: "drawing.excalidraw", path: "/workspace/sub/drawing.excalidraw", content: "",
+      }]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("does not ask for a drawing of the outer folder when only the inner one closes (control)", () => {
+    const cleanup = draw("/workspace/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace/sub"]))).toEqual([]);
+    } finally {
+      cleanup();
+    }
   });
 });

@@ -37,7 +37,7 @@
     "release:smoke": "bash scripts/release-smoke.sh",
     "coverage:snapshot": "bash scripts/coverage-snapshot.sh",
     "e2e": "bash scripts/run-e2e.sh",
-    "test:approve": "APPROVE=1 bun test packages/core/src/__golden__",
+    "test:approve": "APPROVE=1 bun test --conditions browser packages/core/src/__golden__",
     "test:contract": "bash scripts/check-ipc-contract.sh",
     "prepare": "lefthook install",
     "e2e:cli": "bunx e2e run",
@@ -48,14 +48,16 @@
     "@e2e-dev/web": "0.17.2",
     "ai": "7.1.7",
     "e2e": "0.26.1",
-    "e2e-tauri": "^0.8.2",
+    "e2e-tauri": "0.10.2",
     "istanbul-lib-instrument": "6.0.3",
     "lefthook": "^2.2.2",
     "type-coverage": "^2.31.2"
   },
   "overrides": {
     "jiti": "2.7.0",
-    "entities": "6.0.1"
+    "entities": "6.0.1",
+    "katex": "0.19.1",
+    "lodash-es": "4.18.0"
   },
   "patchedDependencies": {
     "@dnd-kit/dom@0.5.3": "patches/@dnd-kit%2Fdom@0.5.3.patch"

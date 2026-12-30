@@ -4,14 +4,16 @@
 // Rust process, which outlives the pages (src-tauri/src/unsaved_text.rs has its own
 // tests). What this does not prove: that a real page process that ends leaves the
 // list as it was, and that WebKit loads the page again.
-import { createComponent, flush } from "solid-js";
+import { createComponent, createRoot, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { toast } from "@ui-sdk/solid/toast";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { drawingFiles } from "../../../../apps/desktop/src/components/drawing-files.ts";
+import { createUnsavedBack } from "../../../../apps/desktop/src/lib/unsaved-back.ts";
 
 const ONE = "/one";
 const PLAN = `${ONE}/plan.excalidraw`;
@@ -559,6 +561,78 @@ describe("a page that comes back after its process ended", () => {
     expect(isDirty("alpha.md")).toBe(false);
   }, TIMEOUT);
 
+  it("once it was saved, an undo that brings the same text back is saved by itself too", async () => {
+    await mount(["alpha.md"]);
+    type(" typed");
+    await wait(500);
+    end();
+    await comeBack();
+    await key("s");
+    await settle();
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    // Back to the text it was typed over, which the autosave writes.
+    await wait(600);
+    replaceAll("alpha");
+    await wait(1_100);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    undo(editorOf(0)!);
+    await settle();
+    expect(textIn()).toBe("alpha typed");
+    await wait(1_100);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect(isDirty("alpha.md")).toBe(false);
+  }, TIMEOUT);
+
+  it("the same in the other pane, which has the same text", async () => {
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" typed", 0);
+    type(" typed", 1);
+    await wait(500);
+    end();
+    await comeBack();
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([true, true]);
+    await wait(3_000);
+    expect(writes).toEqual([]);
+    await key("s");
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([false, false]);
+  }, TIMEOUT);
+
+  it("a save that fails keeps the text that came back to the person", async () => {
+    await mount(["alpha.md"]);
+    type(" typed");
+    await wait(500);
+    end();
+    await comeBack();
+    hold = (command) => (command === "write_file" ? Promise.reject(new Error("No space left on device")) : undefined);
+    await key("s");
+    await settle();
+    hold = undefined;
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    expect(isDirty("alpha.md")).toBe(true);
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha");
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+
+  it("Save and close of the text that came back cleans the same text in the other pane", async () => {
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" typed", 0);
+    type(" typed", 1);
+    await wait(500);
+    end();
+    await comeBack();
+    expect([isDirty("alpha.md", 0), isDirty("alpha.md", 1)]).toEqual([true, true]);
+    await click(tabEl("alpha.md", 0).querySelector<HTMLElement>(".tab-bar-item-close")!);
+    await settle();
+    await click(button("Save and close", dialog()!)!);
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha typed");
+    expect(isDirty("alpha.md", 1)).toBe(false);
+    expect(writes).toHaveLength(1);
+  }, TIMEOUT);
+
   it("a text in the background is there too, unsaved, before anybody looks at it", async () => {
     await mount(["alpha.md", "beta.md"]);
     type(" typed");
@@ -886,6 +960,75 @@ describe("a safe opening", () => {
     end();
     await comeBack();
     expect(textIn()).toBe("a draft");
+  }, TIMEOUT);
+});
+
+describe("leaving a safe opening with a text that nobody opened", () => {
+  const draft: Sent = {
+    key: "draft",
+    place: { kind: "draft", pane: 0, index: 0, active: true, mode: "edit", tabId: "__scratch__::scratch://Untitled-700.md", rootId: "__scratch__", rootPath: "", path: "scratch://Untitled-700.md", name: "Untitled-700.md", held: false },
+    content: { text: "a draft", base: "" },
+  };
+  const openSafe = async (...tabs: Sent[]) => {
+    endedWith(...tabs);
+    mark.__MARKDRAW_SAFE_OPENING__ = true;
+    await mount([]);
+  };
+  const close = async () => {
+    await emit("tauri://close-requested", null);
+    await wait(3_000);
+  };
+  const exits = () => invoke.mock.calls.filter(([command]) => command === "plugin:process|exit").length;
+  const told = () => invoke.mock.calls.filter(([command]) => command === "session_unsaved").map(([, { reason }]) => reason !== null);
+
+  it.each([["a file", keptText("alpha typed"), "alpha.md"], ["a draft", draft, "unsaved drafts"]])("asks about %s, and quits only when the person accepts to lose it", async (_what, sent, words) => {
+    await openSafe(sent);
+    await close();
+    expect(dialog()?.textContent).toContain(words);
+    expect(exits()).toBe(0);
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    expect([exits(), kept()]).toEqual([0, [sent.content!.text]]);
+    await close();
+    await click(button("Quit", dialog()!)!);
+    await wait(100);
+    expect([exits(), writes]).toEqual([1, []]);
+  }, TIMEOUT);
+
+  it("the notice comes back after Cancel when the person had closed it, once, and opens the text", async () => {
+    await openSafe(keptText("alpha typed"));
+    await close();
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    const actions = () => Array.from(document.querySelectorAll("button")).filter((el) => el.textContent?.trim() === "Open the unsaved text");
+    expect(actions()).toHaveLength(1);
+    toast.dismiss();
+    await wait(1_000);
+    expect(actions()).toHaveLength(0);
+    await close();
+    await click(button("Cancel", dialog()!)!);
+    await wait(100);
+    expect(actions()).toHaveLength(1);
+    await click(actions()[0]!);
+    await wait(400);
+    expect(textIn()).toBe("alpha typed");
+  }, TIMEOUT);
+
+  it("the system hears that there is unsaved text, before and after it is opened", async () => {
+    hold = (command) => (command === "session_unsaved" ? Promise.resolve(true) : undefined);
+    await openSafe(keptText("alpha typed"));
+    await wait(100);
+    expect(told().at(-1)).toBe(true);
+    const before = told().length;
+    await click(button("Open the unsaved text")!);
+    await wait(400);
+    expect(told().slice(before)).not.toContain(false);
+  }, TIMEOUT);
+
+  it("quits with no question when nothing was kept", async () => {
+    await openSafe();
+    await close();
+    expect([dialog(), exits()]).toEqual([null, 1]);
   }, TIMEOUT);
 });
 
@@ -1376,6 +1519,40 @@ describe("the button of a safe opening, after the person worked", () => {
     await show("plan (recovered 1).excalidraw");
     expect(drawnIn()).toEqual(["box"]);
   }, TIMEOUT);
+
+  it("the kept drawing that opens apart keeps the grid and the fields of its file", async () => {
+    const base = JSON.stringify({
+      type: "excalidraw", version: 2, source: "other",
+      appState: { gridSize: 20, gridStep: 5, gridModeEnabled: true, viewBackgroundColor: "#eeeeee" },
+      "x-program": ["kept"],
+    });
+    const keptGridded: Sent = {
+      key: "drawing",
+      place: { kind: "drawing", pane: 0, index: 0, active: true, mode: "preview", tabId: `${ONE}::plan.excalidraw`, rootId: ONE, rootPath: ONE, path: "plan.excalidraw", name: "plan.excalidraw", held: false },
+      content: { text: BOX, base },
+    };
+    disk.set(PLAN, EMPTY);
+    await openSafe(keptGridded);
+    await openFromTree("plan.excalidraw");
+    await guestIn().save({ elements: [{ id: "mine" }] });
+    await wait(100);
+    await giveBack();
+    await wait(1_000);
+    expect(tabsOf().map((name) => name.replace(/[[\]]/g, "")).sort()).toEqual(["plan (recovered 1).excalidraw", "plan.excalidraw"]);
+    await show("plan (recovered 1).excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    expect(guestIn().drawingData).toMatchObject({
+      appState: { gridSize: 20, gridStep: 5, gridModeEnabled: true, viewBackgroundColor: "#eeeeee" },
+    });
+    // A "Save as" of the draft, with no stroke, has all of it.
+    saveDialog = `${ONE}/recovered.excalidraw`;
+    await key("s");
+    await wait(1_000);
+    const savedAs = JSON.parse(disk.get(`${ONE}/recovered.excalidraw`)!);
+    expect(savedAs.elements).toEqual([{ id: "box" }]);
+    expect(savedAs.appState).toMatchObject({ gridSize: 20, gridStep: 5, gridModeEnabled: true });
+    expect(savedAs["x-program"]).toEqual(["kept"]);
+  }, TIMEOUT);
 });
 
 describe("a page that did not come after an end", () => {
@@ -1476,4 +1653,72 @@ describe("two texts of one file in a page with one pane", () => {
     expect(kept().sort()).toEqual(["alpha left", "alpha right"]);
     expect(writes).toEqual([]);
   }, TIMEOUT);
+});
+
+// MRK-314 part 2 (unsaved-back): the copy of a page that ends places a
+// drawing with no tab under the nearest folder that is still open, and
+// the pinning of a late drawing counts the name it is getting (`to`).
+describe("the copy of a page that ends (MRK-314)", () => {
+  const BOX = '{"type":"excalidraw","elements":[{"id":"box"}]}';
+
+  function fakePane(tabs: unknown[]) {
+    const pinned: string[] = [];
+    return {
+      pinned,
+      pane: {
+        tabs: {
+          tabs: () => tabs,
+          activeTabId: () => tabs[0]?.id ?? null,
+          pinTab: (id: string) => { pinned.push(id); },
+        },
+        editorContent: () => "",
+        savedContent: () => "",
+        editorMode: () => "preview" as const,
+      },
+    };
+  }
+
+  function startBack(opts: { waiting: unknown[]; tabs?: unknown[]; isRootOpen?: (id: string) => boolean }) {
+    const { pane, pinned } = fakePane(opts.tabs ?? []);
+    const dispose = createRoot((d) => {
+      createUnsavedBack({
+        state: { paneManager: { panes: () => [pane] } } as never,
+        rootPathOf: (id: string) => id,
+        isRootOpen: opts.isRootOpen ?? (() => true),
+        adoptClosedRoot: () => {},
+        lookAtReturned: async () => {},
+        activateTab: () => {},
+        drafts: { isOnDisk: () => false, sceneOf: () => undefined, setScene: () => {}, recoveredPath: (name: string) => `scratch://${name}` },
+        drawings: { waiting: () => opts.waiting, giveBack: async () => {}, isDrawnHere: () => false },
+        onDrawingError: () => {},
+      });
+      return d;
+    });
+    return { dispose, pinned };
+  }
+
+  it("places a drawing under the nearest open folder, ignoring one that is not open any more", async () => {
+    const { dispose } = startBack({
+      waiting: [{ path: `${ONE}/sub/drawing.excalidraw`, to: `${ONE}/closed/drawing.excalidraw`, scene: BOX, seen: EMPTY, late: false }],
+      isRootOpen: (id) => id === ONE,
+    });
+    await wait(600);
+    dispose();
+    expect(rust.tabs).toHaveLength(1);
+    expect(rust.tabs[0]!.place).toMatchObject({ kind: "drawing", rootId: ONE, rootPath: ONE, path: "closed/drawing.excalidraw" });
+  });
+
+  it("pins an unpinned tab by the name the file is getting, and leaves a fixed one alone", async () => {
+    const tabOf = (id: string, filePath: string, isPinned: boolean) => ({
+      id, rootId: ONE, filePath, fileName: filePath.split("/").pop(), editorContent: "", savedContent: "",
+      needsLoad: false, held: false, isPinned, editorMode: "preview" as const,
+    });
+    const { dispose, pinned } = startBack({
+      waiting: [{ path: PLAN, to: `${ONE}/renamed.excalidraw`, scene: BOX, seen: EMPTY, late: true }],
+      tabs: [tabOf("fixed", "renamed.excalidraw", true), tabOf("loose", "renamed.excalidraw", false)],
+    });
+    await settle();
+    dispose();
+    expect(pinned).toEqual(["loose"]);
+  });
 });

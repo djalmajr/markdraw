@@ -14,7 +14,7 @@
 // which it is gone all the same. No session ends here.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, DRAFT, EDITOR, until, type App } from "./app.ts";
+import { check, DRAFT, EDITOR, END_MS, PORT, READY_MS, until, type App } from "./app.ts";
 
 const FORCED = { closeApp: 0x1, critical: 0x4000_0000 };
 /** The answer must not wait for the page. */
@@ -123,6 +123,64 @@ async function typeLast(app: App): Promise<void> {
   if (textOf(app) !== "old\n") throw new Error("the autosave came first: this proves nothing");
 }
 
+/** Ends only the render process of the page of this app, by its parent. */
+async function endRender(app: App, windows: Windows): Promise<void> {
+  const ended = Number(await windows.tell("end-render"));
+  if (!(ended > 0)) throw new Error("no render process of the page: this proves nothing");
+  expect("the app runs without its page", app.isRunning, true);
+}
+
+/** The buttons of a question of the system: `rfd` numbers its own from 1000 on. */
+const QUIT = 1000;
+const KEEP_WAITING = 1001;
+
+/** A first close finds no page, and none comes back for longer than the app waits for it
+ *  (`COMING_BACK` in `page_rule.rs`): each new page is ended before it asks for its text,
+ *  by a helper of its own. The next closes then find one question of the system. `run` gets
+ *  a function that ends the page one last time: the next load of the app by itself is then
+ *  sixteen seconds away or more, so a page that is there before that comes from the button. */
+async function withNoPage(app: App, windows: Windows, run: (endOnceMore: () => Promise<void>) => Promise<string>): Promise<string> {
+  await app.openDraft();
+  await app.textIsKept();
+  const helper = await Windows.start(app.pid, "first");
+  let isEnding = true;
+  let ended = 0;
+  let failure: unknown;
+  const ending = (async () => {
+    while (isEnding && app.isRunning) ended += Number(await helper.tell("end-render"));
+  })().catch((error) => { failure = error; });
+  const endOnceMore = async () => {
+    const before = ended;
+    await until("one more end of the page", 40_000, () => failure !== undefined || ended > before);
+    isEnding = false;
+    await ending;
+    if (failure) throw failure;
+  };
+  try {
+    await Bun.sleep(1_500);
+    await windows.tell("close-window");
+    await Bun.sleep(11_000);
+    expect("the app runs while no page comes", app.isRunning, true);
+    expect("the questions before the second close", await windows.tell("questions"), "0");
+    await windows.tell("close-window");
+    await until("the question of the system", 10_000, async () => (await windows.tell("questions")) === "1");
+    await windows.tell("close-window");
+    await Bun.sleep(1_000);
+    expect("the questions after one more close", await windows.tell("questions"), "1");
+    expect("the app runs with the question open", app.isRunning, true);
+    return await run(endOnceMore);
+  } finally {
+    isEnding = false;
+    await ending;
+    await helper.stop();
+  }
+}
+
+/** The page answers again, with its panes on the screen. */
+async function pageBack(app: App, limit = READY_MS): Promise<void> {
+  await until("the page to come back", limit, () => app.read("return document.querySelector('[data-pane-index]') !== null;"));
+}
+
 function savedLast(app: App): void {
   if (!textOf(app).includes("typed just now")) throw new Error(`the disk has ${JSON.stringify(textOf(app))}`);
 }
@@ -197,6 +255,31 @@ async function endPage(app: App, windows: Windows): Promise<void> {
   const ended = Number(await windows.tell("end-page"));
   if (!(ended > 0)) throw new Error("no process of the page: this proves nothing");
   expect("the app runs without its page", app.isRunning, true);
+}
+
+/** The process ends, and one more of the app shows its window. A second end of its page
+ *  in the same minute ends that one, with no other in its place. */
+async function startsAgain(app: App, windows: Windows): Promise<string> {
+  await app.ends();
+  let pid = 0;
+  await until("the app that starts again", READY_MS, async () => (pid = Number(await windows.tell("copy"))) > 0);
+  const isRunning = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    await app.connect(PORT + 1);
+    await pageBack(app);
+    const copy = await Windows.start(pid, "first");
+    try {
+      if (!(Number(await copy.tell("end-page")) > 0)) throw new Error("no process of the page: this proves nothing");
+      await until("the end of the second one", END_MS, () => !isRunning());
+      await Bun.sleep(2_000);
+      expect("the copy of the second one", await copy.tell("copy"), "0");
+    } finally {
+      await copy.stop();
+    }
+    return "the app started again, and only once";
+  } finally {
+    if (isRunning()) process.kill(pid);
+  }
 }
 
 const stillStarting = (order: Order) => async (app: App) => {
@@ -298,19 +381,134 @@ await check("win32", "session-end", {
     await Bun.sleep(500);
     return staysUntilThePersonEndsIt(app, windows);
   }),
+  // Windows ends the page while the app holds the shut down: the app holds it still.
   "page-that-is-gone": withWindows(async (app, windows) => {
     await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
     await endPage(app, windows);
-    return staysUntilThePersonEndsIt(app, windows);
+    await Bun.sleep(5_000);
+    expect("the app runs after 5 s", app.isRunning, true);
+    expect("the reason after 5 s", await windows.reason(), REASON);
+    expect("the copy of the app", await windows.tell("copy"), "0");
+    const since = Date.now();
+    await windows.end(true);
+    return `stayed for 5 s, and ${await endsInTime(app, since)}`;
   }),
   // Nothing to lose holds nothing.
   "page-that-is-gone-clean": withWindows(async (app, windows) => {
-    await endPage(app, windows);
     expect("the session may end", await windows.mayEnd(), true);
     expect("the reason", await windows.reason(), "");
+    await endPage(app, windows);
     const since = Date.now();
     await windows.end(true);
     return endsInTime(app, since);
+  }),
+  "page-that-is-gone-then-cancel": withWindows(async (app, windows) => {
+    await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
+    await endPage(app, windows);
+    await windows.end(false);
+    return startsAgain(app, windows);
+  }),
+  // The app starts again by itself, and a second end of that kind at once ends it for good.
+  "browser-dies": withWindows(async (app, windows) => {
+    if (!(Number(await windows.tell("end-page")) > 0)) throw new Error("no process of the page: this proves nothing");
+    return startsAgain(app, windows);
+  }),
+  // The render process ends: the window comes back with the unsaved text.
+  "page-dies-comes-back": withWindows(async (app, windows) => {
+    await app.openDraft();
+    await app.textIsKept();
+    await endRender(app, windows);
+    await pageBack(app);
+    await until("the draft to come back", 10_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    return "the page came back with the unsaved text";
+  }),
+  // Four ends in a row: the rule opens the last one without the tabs, and
+  // the page still comes back each time, with no loop.
+  "page-dies-four-times": withWindows(async (app, windows) => {
+    for (let end = 1; end <= 4; end += 1) {
+      await endRender(app, windows);
+      await pageBack(app);
+      expect(`the app runs after ${end} ends`, app.isRunning, true);
+    }
+    return "the page came back four times";
+  }),
+  // After several ends the rule waits before loading again: close during
+  // that wait, with nothing kept, and the app ends in time.
+  "page-dies-then-close": withWindows(async (app, windows) => {
+    for (let end = 1; end <= 3; end += 1) {
+      await endRender(app, windows);
+      await pageBack(app);
+    }
+    // The fourth end opens the page again after a wait: close inside it.
+    await endRender(app, windows);
+    await windows.tell("close-window");
+    return await endsInTime(app, Date.now());
+  }),
+  // With kept text, the first close brings the page back with the text in its tab, also
+  // after several ends: only a text in a tab makes the app ask before it ends.
+  "page-dies-then-close-keeps": withWindows(async (app, windows) => {
+    await app.openDraft();
+    await app.textIsKept();
+    for (let end = 1; end <= 3; end += 1) {
+      await endRender(app, windows);
+      await pageBack(app);
+    }
+    await endRender(app, windows);
+    // A double click: the second one must not end the app before the page is there.
+    await windows.tell("close-window");
+    await windows.tell("close-window");
+    await pageBack(app);
+    expect("the app runs after the close", app.isRunning, true);
+    await app.draftIsBack();
+    // The close button now hides the window, as on any page. The end of the session asks.
+    expect("the session may end", await windows.mayEnd(), false);
+    await windows.end(false);
+    await app.staysWithOneQuestion("draft");
+    return "the close brought the page back with the unsaved text, and the end of the session asked";
+  }),
+  // The page does not come back in time, with kept text: the system asks, once, and the
+  // page comes back with the text when the person waits.
+  "page-never-comes-then-waits": withWindows((app, windows) => withNoPage(app, windows, async (endOnceMore) => {
+    await endOnceMore();
+    await windows.tell(`press ${KEEP_WAITING}`);
+    await pageBack(app, 12_000);
+    await app.draftIsBack();
+    return "the system asked, and the page came back with the draft";
+  })),
+  "page-never-comes-then-quits": withWindows((app, windows) => withNoPage(app, windows, async () => {
+    await windows.tell(`press ${QUIT}`);
+    return `the system asked, and it ended after ${await app.ends()} ms`;
+  })),
+  // The page was stuck past the two seconds, the person canceled the shut
+  // down, and the page comes back, writes, and answers the old request: the
+  // app stays open. A second shut down then ends it.
+  "cancel-page-writes-stays-open": withWindows(async (app, windows) => {
+    await typeLast(app);
+    await app.read("setTimeout(() => { const started = Date.now(); while (Date.now() - started < 5000); }, 100); return true;");
+    // It is stuck by now: before that, it writes at once and the app goes.
+    await Bun.sleep(500);
+    expect("the session may end", await windows.mayEnd(), false);
+    await Bun.sleep(2_500);
+    await windows.end(false);
+    await Bun.sleep(5_000);
+    expect("the app runs after the cancel", app.isRunning, true);
+    savedLast(app);
+    const since = Date.now();
+    await windows.end(true);
+    return await endsInTime(app, since);
+  }),
+  // The question was already on the screen, and a click on Quit after the
+  // cancel still ends the app.
+  "cancel-then-quit-ends": withWindows(async (app, windows) => {
+    await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
+    await windows.end(false);
+    await app.staysWithOneQuestion("draft");
+    const since = Date.now();
+    await app.press("Quit");
+    return await endsInTime(app, since);
   }),
   // The page says nothing, and the windows share one limit.
   "page-that-hangs-critical": criticalWithPageThatHangs("first"),

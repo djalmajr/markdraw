@@ -1,9 +1,9 @@
 // MRK-249 — the real page of the drawing in the real app: another program changes the
 // file of a drawing that is open with nothing unsaved, and the board shows it.
 //
-// The view stays, and so does a background or a grid that the person chose and that is
-// not saved; an undo brings nothing of the older file back, and a file that is only half
-// written changes nothing. The orders of a stroke and a change of the file
+// The view stays, and so does a grid that the person chose, which is never saved; an undo
+// brings nothing of the older file back, and a file that is only half written changes
+// nothing. The orders of a stroke and a change of the file
 // are in packages/ui/src/composables/desktop-drawing-files.vtest.ts, with no real clock.
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -136,24 +136,28 @@ describe("open-media-and-diagram-files: another program changes an open drawing 
   );
 
   test(
-    "open-media-and-diagram-files: a background and a grid that the person chose stay on the board, and the next stroke saves the background",
+    "open-media-and-diagram-files: a background that the person chose gets to the file with no stroke, and the grid stays over what another program writes (MRK-302)",
     { platforms: ["tauri"] },
     async ({ screen, tauri, sketch }) => {
-      const before = await settings(tauri);
-      expect(before).toEqual(["#ffffff", false]);
+      const onDisk = () => {
+        const text = readFileSync(sketch, "utf8");
+        return text === "" ? undefined : (JSON.parse(text) as { appState: Record<string, unknown> }).appState.viewBackgroundColor;
+      };
+      expect(await settings(tauri)).toEqual(["#ffffff", false]);
       await chooseSettings(tauri);
       await expect.poll(async () => (await settings(tauri))[1], { timeout: 10_000 }).toBe(true);
-      const chosen = await settings(tauri);
-      expect(chosen[0]).not.toBe("#ffffff");
+      const [chosen] = await settings(tauri);
+      expect(chosen).not.toBe("#ffffff");
+      await expect.poll(onDisk, { timeout: 10_000 }).toBe(chosen);
+      // Later than one more write, if there was one.
+      expect(await settled(async () => [onDisk(), elementIds(sketch)], { quietMs: 2_000 })).toEqual([chosen, ["original"]]);
 
-      writeFileSync(sketch, drawing("theirs", { viewBackgroundColor: "#ffc9c9", gridModeEnabled: false }));
+      // The background is in the file, so the one of the other program is newer.
+      const theirs = drawing("theirs", { viewBackgroundColor: "#ffc9c9", gridModeEnabled: false });
+      writeFileSync(sketch, theirs);
       await expect.poll(async () => (await board(tauri)).ids, { timeout: 15_000 }).toEqual(["theirs"]);
-      expect(await settings(tauri)).toEqual(chosen);
-
-      await drawRectangle(tauri);
-      await expect.poll(() => elementIds(sketch).length, { timeout: 10_000 }).toBe(2);
-      const saved = JSON.parse(readFileSync(sketch, "utf8")) as { appState: Record<string, unknown> };
-      expect(saved.appState.viewBackgroundColor).toBe(chosen[0]);
+      expect(await settled(() => settings(tauri), { quietMs: 2_000 })).toEqual(["#ffc9c9", true]);
+      expect(readFileSync(sketch, "utf8")).toBe(theirs);
       await expect(screen.getByRole("button", "Keep mine")).toHaveCount(0);
     },
   );

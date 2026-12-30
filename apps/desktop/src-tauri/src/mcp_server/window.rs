@@ -80,7 +80,8 @@ fn texts(locale: &str) -> Texts {
         }
     }
 }
-fn system_locale() -> String {
+/// The language of the questions that the app asks with no page.
+pub(crate) fn system_locale() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())

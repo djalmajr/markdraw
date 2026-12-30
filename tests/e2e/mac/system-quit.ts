@@ -40,6 +40,118 @@ async function ask(app: App, justBefore?: () => Promise<void>): Promise<void> {
   if (said !== "true") throw new Error(`The system did not send the request: ${said}`);
 }
 
+/** Clicks the close button of the window, as the person does. `justBefore` runs when only
+ *  the click is left, for the same reason as in `askToEnd`. */
+async function closeWindow(pid: number, justBefore: () => void): Promise<void> {
+  const script = `ObjC.import("Foundation");
+    const button = Application("System Events").processes.whose({ unixId: ${pid} })[0].windows[0].buttons.whose({ subrole: "AXCloseButton" })[0];
+    if (!button.exists()) throw new Error("no close button");
+    console.log("ready");
+    $.NSFileHandle.fileHandleWithStandardInput.availableData;
+    button.click();`;
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdin: "pipe", stdout: "ignore", stderr: "pipe" });
+  // `console.log` of a script writes to the error output.
+  let said = "";
+  const reading = (async () => {
+    for await (const chunk of child.stderr) said += new TextDecoder().decode(chunk);
+  })();
+  await until("the close button", 15_000, () => {
+    if (child.exitCode !== null) throw new Error(said);
+    return said.includes("ready");
+  });
+  justBefore();
+  child.stdin.write("now\n");
+  await child.stdin.end();
+  await child.exited;
+  await reading;
+  if (child.exitCode !== 0) throw new Error(`closing the window failed with ${child.exitCode}: ${said}`);
+}
+
+/** Ends the page until the next load waits for four seconds (`page_rule.rs`), and leaves
+ *  the last end to the caller: what it does in that wait finds no page. */
+async function untilLoadsWait(app: App): Promise<void> {
+  for (let end = 1; end <= 5; end += 1) {
+    app.endWebContent();
+    await pageBack(app);
+  }
+}
+
+/** The page answers again, with its panes on the screen. */
+async function pageBack(app: App, limit = READY_MS): Promise<void> {
+  await until("the page to come back", limit, () => app.read("return document.querySelector('[data-pane-index]') !== null;"));
+}
+
+/** The first request found no page, and none comes back for longer than the app waits for
+ *  it (`COMING_BACK` in `page_rule.rs`): each new page is ended before it asks for its
+ *  text. The next request then finds a question of the system. `run` gets a function that
+ *  presses one of its buttons, and one that ends the page one last time: the next load of
+ *  the app by itself is then sixteen seconds away or more, so a page that is there before
+ *  that comes from the button. */
+async function withNoPage(app: App, request: () => Promise<void>, run: (press: (label: string) => Promise<void>, endOnceMore: () => Promise<void>) => Promise<string>): Promise<string> {
+  let isEnding = true;
+  let ended = 0;
+  let failure: unknown;
+  const ending = (async () => {
+    while (isEnding && app.isRunning) {
+      ended += app.endNewWebContent();
+      await Bun.sleep(30);
+    }
+  })().catch((error) => { failure = error; });
+  const endOnceMore = async () => {
+    const before = ended;
+    await until("one more end of the page", 40_000, () => failure !== undefined || ended > before);
+    isEnding = false;
+    await ending;
+    if (failure) throw failure;
+  };
+  try {
+    if (await question("Keep waiting", false)) throw new Error("a question is there from before: this proves nothing");
+    await request();
+    await Bun.sleep(11_000);
+    if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
+    await request();
+    try {
+      await until("the question of the system", 15_000, () => question("Keep waiting", false));
+    } catch (error) {
+      const png = resolve(app.file, "..", "..", "question.png");
+      await Bun.spawn(["screencapture", "-x", png]).exited;
+      throw new Error(`${(error as Error).message}; the questions of the system have ${await buttonsOnScreen()}`);
+    }
+    if (!app.isRunning) throw new Error("the process ended with the question open");
+    return await run(async (label) => { await question(label, true); }, endOnceMore);
+  } finally {
+    isEnding = false;
+    await ending;
+  }
+}
+
+/** With no window of the app to belong to, a program of the system draws the question
+ *  (`CFUserNotificationDisplayAlert`, in `user_alert.rs` of `rfd`). It is not there before
+ *  the first one. */
+const BUTTONS = `const windows = Application("System Events").processes.whose({ name: "UserNotificationCenter" })().flatMap((each) => each.windows());
+    const buttons = windows.flatMap((each) => each.buttons());`;
+
+/** The names of the buttons, for the log of a failure. */
+async function buttonsOnScreen(): Promise<string> {
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", `${BUTTONS}
+    JSON.stringify([windows.length, buttons.map((each) => each.title())]);`], { stdout: "pipe", stderr: "inherit" });
+  return (await new Response(child.stdout).text()).trim();
+}
+
+/** Whether a question of the system has the button `label`, which this presses when asked to. */
+async function question(label: string, press: boolean): Promise<boolean> {
+  const script = `${BUTTONS}
+    const button = buttons.find((each) => each.title() === ${JSON.stringify(label)});
+    if (button && ${press}) button.click();
+    button !== undefined;`;
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "pipe" });
+  const [said, error] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  await child.exited;
+  if (child.exitCode !== 0) throw new Error(`reading the question failed with ${child.exitCode}: ${error}`);
+  if (press && said.trim() !== "true") throw new Error(`The question has no "${label}" button`);
+  return said.trim() === "true";
+}
+
 await check("darwin", "mac-quit", {
   async "clean-app"(app) {
     await app.open();
@@ -107,6 +219,70 @@ await check("darwin", "mac-quit", {
     await Bun.sleep(500);
     await ask(app);
     return `ended after ${await app.ends()} ms`;
+  },
+  // The page process ends: the window comes back with the unsaved text.
+  async "page-dies-comes-back-with-text"(app) {
+    await app.open();
+    // The autosave never writes a draft: it is in the memory of the app alone.
+    await app.openDraft();
+    await app.textIsKept();
+    app.endWebContent();
+    await pageBack(app);
+    await app.draftIsBack();
+    return "the page came back with the draft";
+  },
+  // After several ends the rule waits before loading again: close during
+  // that wait, with nothing kept, and the app ends in time.
+  async "page-dies-waits-close-ends"(app) {
+    await app.open();
+    await untilLoadsWait(app);
+    await closeWindow(app.pid, () => app.endWebContent());
+    return `ended after ${await app.ends()} ms`;
+  },
+  // The same with "Quit" of the Dock, which has a way of its own (`mac_quit.rs`).
+  async "page-dies-waits-quit-ends"(app) {
+    await app.open();
+    await untilLoadsWait(app);
+    await ask(app, async () => app.endWebContent());
+    return `ended after ${await app.ends()} ms`;
+  },
+  // With kept text, that "Quit" brings the page back with it, and the next one asks.
+  async "page-dies-waits-quit-keeps"(app) {
+    await app.open();
+    await app.openDraft();
+    await app.textIsKept();
+    await untilLoadsWait(app);
+    await ask(app, async () => app.endWebContent());
+    await pageBack(app);
+    if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
+    await app.draftIsBack();
+    await ask(app);
+    await app.staysWithOneQuestion("draft");
+    return "the page came back with the draft, and the next one asked";
+  },
+  // The page does not come back in time, with kept text: the system asks. "Keep waiting"
+  // brings the page back with the text.
+  "page-never-comes-quit-then-waits": async (app) => {
+    await app.open();
+    await app.openDraft();
+    await app.textIsKept();
+    return withNoPage(app, () => ask(app), async (press, endOnceMore) => {
+      await endOnceMore();
+      await press("Keep waiting");
+      await pageBack(app, 12_000);
+      await app.draftIsBack();
+      return "the system asked, and the page came back with the draft";
+    });
+  },
+  // The same with the close button of the window, and the person quits all the same.
+  "page-never-comes-close-then-quits": async (app) => {
+    await app.open();
+    await app.openDraft();
+    await app.textIsKept();
+    return withNoPage(app, () => closeWindow(app.pid, () => {}), async (press) => {
+      await press("Quit");
+      return `the system asked, and it ended after ${await app.ends()} ms`;
+    });
   },
   // As early as the system knows the app: its page may not listen yet.
   async "still-starting"(app) {

@@ -33,11 +33,11 @@ use std::{
     time::Duration,
 };
 
-const PREFIX: &str = ".markdraw-save-";
+pub(crate) const PREFIX: &str = ".markdraw-save-";
 /// The new content, until it replaces the target.
-const NEW: &str = ".tmp";
+pub(crate) const NEW: &str = ".tmp";
 /// Windows only: the old content, for the moment the replacement takes.
-const OLD: &str = ".bak";
+pub(crate) const OLD: &str = ".bak";
 const ID_LENGTH: usize = 16;
 /// A temporary file this old belongs to no save in progress.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -101,16 +101,88 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Which file or folder `path` names now, or `None` when there is none. Two
+/// answers differ when it was deleted and made again.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn place_on_disk(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    let found = identity_of(&fs::metadata(path).ok()?);
+    #[cfg(windows)]
+    let found = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        // No access is asked for, only who it is. The flag is for folders.
+        let mut options = fs::OpenOptions::new();
+        options.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        identity(&options.open(path).ok()?).ok()?
+    };
+    Some((found.volume, found.file))
+}
+
+/// A name of ours, split: the save's id, and the name of the document it
+/// writes when the temporary carries it. Anonymous names (left by an older
+/// version, or too long to carry a name) have no document.
+pub(crate) struct TemporaryName<'a> {
+    pub id: &'a str,
+    pub document: Option<&'a str>,
+}
+
+fn is_hex_id(text: &str) -> bool {
+    text.len() == ID_LENGTH && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn parse<'a>(name: &'a OsStr, suffix: &str) -> Option<TemporaryName<'a>> {
+    let rest = name.to_str()?.strip_prefix(PREFIX)?.strip_suffix(suffix)?;
+    if is_hex_id(rest) {
+        return Some(TemporaryName { id: rest, document: None });
+    }
+    // Named: `<id>-<document>`. The document may itself hold `-` and `.`.
+    let (id, document) = rest.split_once('-')?;
+    if is_hex_id(id) && !document.is_empty() {
+        Some(TemporaryName { id, document: Some(document) })
+    } else {
+        None
+    }
+}
+
+/// The same temporary, with the other suffix: the new content's `.bak`, or
+/// the old content's `.tmp`.
+pub(crate) fn with_suffix(parsed: TemporaryName<'_>, suffix: &str) -> String {
+    match parsed.document {
+        Some(document) => format!("{PREFIX}{}-{document}{suffix}", parsed.id),
+        None => format!("{PREFIX}{}{suffix}", parsed.id),
+    }
+}
+
 /// Is this the name of a file that only exists during a save (or was left by a
 /// crash in the middle of one)? The tree, the search and the watchers skip it.
 pub(crate) fn is_temporary(name: &OsStr) -> bool {
-    id_of(name, NEW).or_else(|| id_of(name, OLD)).is_some()
+    parse(name, NEW).or_else(|| parse(name, OLD)).is_some()
 }
 
-fn id_of<'a>(name: &'a OsStr, suffix: &str) -> Option<&'a str> {
-    let id = name.to_str()?.strip_prefix(PREFIX)?.strip_suffix(suffix)?;
-    let ours = id.len() == ID_LENGTH && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    ours.then_some(id)
+fn fits(name: &str) -> bool {
+    // One name per system: 255 bytes, or 255 UTF-16 units on Windows.
+    #[cfg(windows)]
+    {
+        name.encode_utf16().count() <= 255
+    }
+    #[cfg(not(windows))]
+    {
+        name.len() <= 255
+    }
+}
+
+/// The temporary's name for `id`. Carries the document's name so a crash
+/// between the two renames of `ReplaceFileW` still says what it was; when
+/// that would not fit, the anonymous name of today, with no recovery for it.
+fn temporary_name(id: &str, document: Option<&str>, suffix: &str) -> String {
+    if let Some(document) = document {
+        let named = format!("{PREFIX}{id}-{document}{suffix}");
+        if fits(&named) {
+            return named;
+        }
+    }
+    format!("{PREFIX}{id}{suffix}")
 }
 
 /// Removes the new content unless the save took it. It stays while the old one
@@ -190,7 +262,7 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
         Err(error) => return Err(error.into()),
     };
     let folder = real.parent().ok_or(Stop::InPlace)?;
-    let (temporary, file) = create(folder, old.is_some())?;
+    let (temporary, file) = create(folder, old.is_some(), real.file_name())?;
     // `file` moves in, so it is closed before the replacement and the removal.
     fill(file, old.as_ref(), content)?;
 
@@ -286,11 +358,20 @@ fn unchanged(real: &Path, old: Option<&File>) -> Result<(), Stop> {
     }
 }
 
-fn create(folder: &Path, private: bool) -> Result<(Temporary, File), Stop> {
+fn create(folder: &Path, private: bool, document: Option<&OsStr>) -> Result<(Temporary, File), Stop> {
+    create_with(folder, private, document, |options, path| options.open(path))
+}
+
+fn create_with(
+    folder: &Path,
+    private: bool,
+    document: Option<&OsStr>,
+    mut open: impl FnMut(&mut OpenOptions, &Path) -> io::Result<File>,
+) -> Result<(Temporary, File), Stop> {
     let mut random = [0u8; ID_LENGTH / 2];
     getrandom::fill(&mut random).map_err(|e| Stop::Failed(io::Error::other(e.to_string())))?;
     let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let path = folder.join(format!("{PREFIX}{id}{NEW}"));
+    let named = document.and_then(OsStr::to_str);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // Until it gets the permissions of the old file, nobody else reads it. A
@@ -301,8 +382,20 @@ fn create(folder: &Path, private: bool) -> Result<(Temporary, File), Stop> {
     }
     #[cfg(not(unix))]
     let _ = private;
-    match options.open(&path) {
+    let path = folder.join(temporary_name(&id, named, NEW));
+    match open(&mut options, &path) {
         Ok(file) => Ok((Temporary(path), file)),
+        // Some folders take names shorter than the 255 `fits` knows
+        // (an encrypted folder on Linux takes 143 bytes): a save that
+        // worked before must not fail over the longer name. Try once
+        // with the short, anonymous name of before.
+        Err(error) if error.kind() == ErrorKind::InvalidFilename && named.is_some() => {
+            let short = folder.join(temporary_name(&id, None, NEW));
+            match open(&mut options, &short) {
+                Ok(file) => Ok((Temporary(short), file)),
+                Err(error) => Err(error.into()),
+            }
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -326,7 +419,72 @@ fn fill(mut file: File, old: Option<&File>, content: &[u8]) -> Result<(), Stop> 
         .map_err(Stop::Failed)
 }
 
-fn flush(file: &File) -> io::Result<()> {
+/// Copy `from` to `to` and put the copy on the disk before answering. A
+/// failed copy or flush leaves no `to` behind. `fs::copy` follows a link,
+/// so a link to a file is copied through, and a link to a folder or to
+/// nothing is an error.
+pub(crate) fn copy_file_flushed(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to)?;
+    if let Err(error) = flush_copy(to) {
+        let _ = fs::remove_file(to);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Flush the copy that `fs::copy` just made, opened for writing:
+/// `FlushFileBuffers` on Windows asks for write access, and a read-only
+/// copy (which `fs::copy` gives a read-only source) is made writable for
+/// the flush and put back as it was.
+fn flush_copy(to: &Path) -> io::Result<()> {
+    let perms = fs::metadata(to)?.permissions();
+    let was_readonly = perms.readonly();
+    if was_readonly {
+        fs::set_permissions(to, writable_permissions(perms.clone()))?;
+    }
+    let flushed = OpenOptions::new()
+        .write(true)
+        .open(to)
+        .and_then(|file| flush(&file));
+    if was_readonly {
+        let _ = fs::set_permissions(to, perms);
+    }
+    flushed
+}
+
+#[cfg(unix)]
+fn writable_permissions(perms: fs::Permissions) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    fs::Permissions::from_mode(perms.mode() | 0o200)
+}
+
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn writable_permissions(mut perms: fs::Permissions) -> fs::Permissions {
+    perms.set_readonly(false);
+    perms
+}
+
+#[cfg(not(any(unix, windows)))]
+fn writable_permissions(perms: fs::Permissions) -> fs::Permissions {
+    perms
+}
+
+/// Put a folder's new entry on the disk. Unix only: Windows has no flush
+/// for a folder, and the copies there answer the same way as before.
+pub(crate) fn flush_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        flush(&File::open(path)?)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+pub(crate) fn flush(file: &File) -> io::Result<()> {
     let Err(error) = file.sync_all() else {
         return Ok(());
     };
@@ -362,7 +520,7 @@ fn cannot_flush(error: &io::Error) -> bool {
 }
 
 /// Not permitted, or not supported there.
-fn not_allowed(error: &io::Error) -> bool {
+pub(crate) fn not_allowed(error: &io::Error) -> bool {
     // macOS has two codes for "not supported", and `ErrorKind` knows one.
     #[cfg(unix)]
     if error.raw_os_error() == Some(libc::ENOTSUP) {
@@ -632,25 +790,24 @@ fn remove_leftovers(folder: &Path) {
     if !first {
         return;
     }
-    let absent = |id: &str, suffix: &str| {
-        let other = folder.join(format!("{PREFIX}{id}{suffix}"));
-        fs::symlink_metadata(other).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-    };
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
+        let (parsed, is_new) = if let Some(parsed) = parse(&name, NEW) {
+            (parsed, true)
+        } else if let Some(parsed) = parse(&name, OLD) {
+            (parsed, false)
+        } else {
+            continue;
+        };
         let is_old = || {
             entry
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
         };
-        let useless = if let Some(id) = id_of(&name, NEW) {
-            is_old() && absent(id, OLD)
-        } else if let Some(id) = id_of(&name, OLD) {
-            absent(id, NEW)
-        } else {
-            false
-        };
+        let other = folder.join(with_suffix(parsed, if is_new { OLD } else { NEW }));
+        let absent = fs::symlink_metadata(other).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        let useless = if is_new { is_old() && absent } else { absent };
         if useless && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
@@ -829,6 +986,10 @@ mod tests {
         for ours in [
             ".markdraw-save-0123456789abcdef.tmp",
             ".markdraw-save-0123456789abcdef.bak",
+            ".markdraw-save-0123456789abcdef-notes.md.tmp",
+            ".markdraw-save-0123456789abcdef-notes.md.bak",
+            ".markdraw-save-0123456789abcdef-my file.v2.md.tmp",
+            ".markdraw-save-0123456789abcdef-ümlaut.md.tmp",
         ] {
             assert!(is_temporary(OsStr::new(ours)), "{ours}");
         }
@@ -840,9 +1001,153 @@ mod tests {
             ".markdraw-save-0123456789abcdef0.tmp",
             ".markdraw-save-0123456789abcdef.tmp.md",
             "markdraw-save-0123456789abcdef.tmp",
+            ".markdraw-save-0123456789abcdef-.tmp",
+            ".markdraw-save-0123456789abcdefnotes.md.tmp",
+            ".markdraw-save-0123456789abcdef-notes.md.tmp.md",
         ] {
             assert!(!is_temporary(OsStr::new(theirs)), "{theirs}");
         }
+    }
+
+    #[test]
+    fn the_temporary_carries_the_document_name_when_it_fits() {
+        let id = "0123456789abcdef";
+        assert_eq!(
+            temporary_name(id, Some("notes.md"), NEW),
+            ".markdraw-save-0123456789abcdef-notes.md.tmp"
+        );
+        assert_eq!(
+            temporary_name(id, Some("my file.v2.md"), OLD),
+            ".markdraw-save-0123456789abcdef-my file.v2.md.bak"
+        );
+        assert_eq!(
+            temporary_name(id, None, NEW),
+            ".markdraw-save-0123456789abcdef.tmp"
+        );
+        // 15 (prefix) + 16 (id) + 1 (dash) + 219 + 4 (suffix) = 255 bytes.
+        let fits = "n".repeat(219);
+        assert_eq!(
+            temporary_name(id, Some(&fits), NEW),
+            format!(".markdraw-save-{id}-{fits}.tmp")
+        );
+        // One byte over: the anonymous name, with no recovery for it.
+        let over = "n".repeat(220);
+        assert_eq!(
+            temporary_name(id, Some(&over), NEW),
+            ".markdraw-save-0123456789abcdef.tmp"
+        );
+    }
+
+    #[test]
+    fn an_emoji_document_name_fits_by_units_on_windows_and_bytes_elsewhere() {
+        let id = "0123456789abcdef";
+        // 36 fixed units/bytes: prefix 15 + id 16 + dash 1 + suffix 4.
+        // Windows counts UTF-16 units (an emoji is two), other systems
+        // count bytes (an emoji is four): 109/54 fit, one more does not.
+        #[cfg(windows)]
+        let (fits, over) = (109, 110);
+        #[cfg(not(windows))]
+        let (fits, over) = (54, 55);
+        let emoji = "🦀".repeat(fits);
+        assert_eq!(
+            temporary_name(id, Some(&emoji), NEW),
+            format!(".markdraw-save-{id}-{emoji}.tmp")
+        );
+        let emoji = "🦀".repeat(over);
+        assert_eq!(
+            temporary_name(id, Some(&emoji), NEW),
+            ".markdraw-save-0123456789abcdef.tmp"
+        );
+    }
+
+    #[test]
+    fn a_name_the_disk_refuses_tries_once_with_the_short_name() {
+        let dir = tempdir().unwrap();
+        let mut attempts: Vec<String> = Vec::new();
+        let mut calls = 0;
+        let (temporary, file) = create_with(
+            dir.path(),
+            false,
+            Some(OsStr::new("notes.md")),
+            |options, path| {
+                calls += 1;
+                attempts.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                if calls == 1 {
+                    // The system call's answer for a name that is too
+                    // long for this folder.
+                    #[cfg(unix)]
+                    let errno = libc::ENAMETOOLONG;
+                    #[cfg(windows)]
+                    let errno = 206; // ERROR_FILENAME_EXCED_RANGE
+                    #[cfg(not(any(unix, windows)))]
+                    let errno = 36;
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+                options.open(path)
+            },
+        )
+        .unwrap_or_else(|_| panic!("the short name accepts a new file"));
+        assert_eq!(calls, 2);
+        assert!(attempts[0].ends_with("-notes.md.tmp"), "{attempts:?}");
+        // The short name is the same id, anonymous: no document name.
+        let id = attempts[0].trim_start_matches(".markdraw-save-").split_once('-').unwrap().0;
+        assert_eq!(attempts[1], format!(".markdraw-save-{id}.tmp"));
+        assert_eq!(attempts[1], temporary.0.file_name().unwrap().to_string_lossy());
+        drop(file);
+        drop(temporary);
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_short_name_refused_too_is_an_error() {
+        let dir = tempdir().unwrap();
+        let mut calls = 0;
+        let result = create_with(dir.path(), false, Some(OsStr::new("notes.md")), |_options, _path| {
+            calls += 1;
+            #[cfg(unix)]
+            let errno = libc::ENAMETOOLONG;
+            #[cfg(windows)]
+            let errno = 206;
+            #[cfg(not(any(unix, windows)))]
+            let errno = 36;
+            Err(io::Error::from_raw_os_error(errno))
+        });
+        assert!(result.is_err());
+        // One retry only: the named name, then the short one.
+        assert_eq!(calls, 2);
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_save_makes_a_named_temporary() {
+        let dir = tempdir().unwrap();
+        let Ok((temporary, _file)) =
+            create(dir.path(), false, Some(OsStr::new("notes.md")))
+        else {
+            panic!("the folder accepts a new file");
+        };
+        let name = temporary.0.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with(".markdraw-save-"), "{name}");
+        assert!(name.ends_with("-notes.md.tmp"), "{name}");
+        assert!(is_temporary(OsStr::new(&name)), "{name}");
+        let parsed = parse(OsStr::new(&name), NEW).unwrap();
+        assert_eq!(parsed.document, Some("notes.md"));
+        drop(temporary);
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_only_copy_stays_read_only_and_is_flushed() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("note.md");
+        fs::write(&source, "hi").unwrap();
+        let mut readonly = fs::metadata(&source).unwrap().permissions();
+        readonly.set_readonly(true);
+        fs::set_permissions(&source, readonly).unwrap();
+        let dest = dir.path().join("copied.md");
+        copy_file_flushed(&source, &dest).unwrap();
+        assert_eq!(read(&dest), "hi");
+        assert!(fs::metadata(&dest).unwrap().permissions().readonly());
     }
 
     #[test]
@@ -861,6 +1166,9 @@ mod tests {
         // Windows, after them: only the old content is left.
         plant(".markdraw-save-00000000000000dd.bak", 1);
         plant(".markdraw-save-mine.tmp", 48);
+        // Named pair, both contents: they may be the only copies.
+        plant(".markdraw-save-00000000000000ee-notes.md.tmp", 48);
+        plant(".markdraw-save-00000000000000ee-notes.md.bak", 48);
         save(&doc, "new").unwrap();
         assert_eq!(
             names(dir.path()),
@@ -868,6 +1176,8 @@ mod tests {
                 ".markdraw-save-00000000000000bb.tmp",
                 ".markdraw-save-00000000000000cc.bak",
                 ".markdraw-save-00000000000000cc.tmp",
+                ".markdraw-save-00000000000000ee-notes.md.bak",
+                ".markdraw-save-00000000000000ee-notes.md.tmp",
                 ".markdraw-save-mine.tmp",
                 "doc.md",
             ]
@@ -1028,7 +1338,7 @@ mod tests {
     #[test]
     fn the_new_content_is_private_until_it_is_ready() {
         let dir = tempdir().unwrap();
-        let Ok((temporary, _file)) = create(dir.path(), true) else {
+        let Ok((temporary, _file)) = create(dir.path(), true, None) else {
             panic!("the folder accepts a new file");
         };
         assert_eq!(mode(&temporary.0), 0o600);
@@ -1152,7 +1462,7 @@ mod tests {
     #[test]
     fn two_contents_that_could_not_be_put_back_both_stay() {
         let dir = tempdir().unwrap();
-        let Ok((temporary, file)) = create(dir.path(), false) else {
+        let Ok((temporary, file)) = create(dir.path(), false, None) else {
             panic!("the folder accepts a new file");
         };
         drop(file);
@@ -1306,6 +1616,36 @@ mod tests {
         fn a_failed_flush_is_an_error_and_keeps_the_old_content() {
             fails_whole(libc::SYS_fsync, libc::EIO);
             fails_whole(libc::SYS_fsync, libc::ENOSPC);
+        }
+
+        #[test]
+        fn a_copy_whose_flush_fails_leaves_no_destination() {
+            let (dir, source) = folder_with_doc();
+            let dest = dir.path().join("copied.md");
+            let result = failing(libc::SYS_fsync, libc::EIO, || {
+                copy_file_flushed(&source, &dest)
+            });
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert!(!dest.exists());
+            assert_eq!(read(&source), "old");
+        }
+
+        /// Another program has both hidden files open (an antivirus): the document
+        /// comes back all the same, and the old text is beside it.
+        #[test]
+        fn a_recovery_whose_hidden_files_cannot_go_away_is_a_recovery() {
+            let dir = tempdir().unwrap();
+            let new = dir.path().join(".markdraw-save-0123456789abcdef-notes.md.tmp");
+            let old = dir.path().join(".markdraw-save-0123456789abcdef-notes.md.bak");
+            fs::write(&new, "the new content").unwrap();
+            fs::write(&old, "the old content").unwrap();
+            let result = failing(libc::SYS_unlink, libc::EACCES, || {
+                crate::crash_recovery::recover(&new, &old)
+            });
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(read(&dir.path().join("notes.md")), "the new content");
+            assert_eq!(read(&dir.path().join("notes (before the save).md")), "the old content");
+            assert!(new.exists() && old.exists(), "the refusal was not real");
         }
 
         #[test]
