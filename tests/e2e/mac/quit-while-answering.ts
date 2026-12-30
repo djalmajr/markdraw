@@ -6,7 +6,8 @@
 // runtime that gives an answer to the page waits for the main thread. If the end of the
 // app makes the main thread wait for the runtime, with every worker there, the app stays
 // for ever (`exit_wait.rs`). The first second of the app has the most answers, and one
-// worker alone is easily held: with the defect, about half of these starts never ended.
+// worker alone is easily held: with the defect, 23 of 60 starts never ended, after each of
+// these waits. They go up to 700 ms for a slow computer, whose page asks later.
 //
 // It starts and ends only the app it is given. It empties the storage of
 // `app.markdraw-e2e`.
@@ -37,5 +38,5 @@ const endsAfter = (wait: number) => async (app: App) => {
   return `ended after ${await app.ends()} ms`;
 };
 
-const waits = [150, 200, 250, 300, 150, 200, 250, 300, 150, 200, 250, 300];
+const waits = [150, 200, 250, 300, 350, 400, 500, 700, 150, 200, 250, 300, 350, 400, 500, 700];
 await check("darwin", "mac-quit", Object.fromEntries(waits.map((wait, at) => [`start-${at + 1}-after-${wait}-ms`, endsAfter(wait)])));

@@ -74,7 +74,8 @@ async function panes(app: App): Promise<string> {
   await press(app, '[role="tab"]', "Preview");
   await until("the web page", 20_000, async () => String(await said(app)).includes('"page"'));
   // The drawing starts after its frame is there.
-  await Bun.sleep(5_000);
+  await until("the drawing", 20_000, () => app.read(`const frame = document.querySelector('[data-pane-index="0"] iframe');
+    const canvas = frame?.contentDocument?.querySelector("canvas"); return Boolean(canvas && canvas.getBoundingClientRect().width > 0);`));
 
   const drawing = await inFrame(app, 0, 0.5, 0.8);
   const page = await inFrame(app, 1, 0.5, 0.8);
