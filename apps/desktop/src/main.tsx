@@ -4,6 +4,7 @@ import { App } from "./app.tsx";
 import "@markdraw/ui/styles/index.css";
 import { applyCodeTheme, getStoredCodeTheme } from "@markdraw/core/code-theme.ts";
 import { applyFontPrefs, getStoredFontPrefs } from "@markdraw/core/font-prefs.ts";
+import { isTopWindow } from "./lib/top-window.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -23,25 +24,29 @@ function applyTheme(mode: ThemeMode) {
   document.documentElement.classList.toggle("dark", isDark);
 }
 
-applyTheme(getStoredTheme());
-applyCodeTheme(getStoredCodeTheme(), document.documentElement.classList.contains("dark"));
-applyFontPrefs(getStoredFontPrefs());
-
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  if (getStoredTheme() === "system") {
-    applyTheme("system");
-  }
-});
-
-// e2e-web mode only (Chromium + mocked Tauri IPC; see ../e2e-web/mock-ipc.ts).
-// Statically replaced by Vite in other modes, so production builds drop it.
-if (import.meta.env.MODE === "e2e-web") {
-  await import("../e2e-web/mock-ipc.ts").then((m) => m.installE2eWebMock());
-}
-
 export { getStoredTheme, applyTheme, STORAGE_KEY };
 
-const root = document.getElementById("root");
-if (root) {
-  render(() => <App />, root);
+if (!isTopWindow(window)) {
+  console.warn("Markdraw: opened inside a frame, so nothing is drawn here.");
+} else {
+  applyTheme(getStoredTheme());
+  applyCodeTheme(getStoredCodeTheme(), document.documentElement.classList.contains("dark"));
+  applyFontPrefs(getStoredFontPrefs());
+
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (getStoredTheme() === "system") {
+      applyTheme("system");
+    }
+  });
+
+  // e2e-web mode only (Chromium + mocked Tauri IPC; see ../e2e-web/mock-ipc.ts).
+  // Statically replaced by Vite in other modes, so production builds drop it.
+  if (import.meta.env.MODE === "e2e-web") {
+    await import("../e2e-web/mock-ipc.ts").then((m) => m.installE2eWebMock());
+  }
+
+  const root = document.getElementById("root");
+  if (root) {
+    render(() => <App />, root);
+  }
 }

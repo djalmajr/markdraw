@@ -66,7 +66,7 @@ pub fn prepare() {
 pub fn watch(app: &AppHandle) {
     let app = app.clone();
     let watched = on_first_signal(move |signal| {
-        before_the_exit(&app, end_the_page);
+        before_the_exit(&app, end_the_page, hide_the_window);
         // The same way out as "Quit", for the endpoint. Its code
         // 0 is a clean end for systemd, as a death by one of these signals is.
         app.exit(0);
@@ -80,14 +80,34 @@ pub fn watch(app: &AppHandle) {
     }
 }
 
+/// From the thread of the signal. A main thread that does not answer holds the end for a
+/// second at most.
+fn hide_the_window<R: Runtime>(app: &AppHandle<R>) {
+    let (done, seen) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    let asked = app.run_on_main_thread(move || {
+        crate::hide_for_the_end(&handle);
+        let _ = done.send(());
+    });
+    if asked.is_ok() {
+        let _ = seen.recv_timeout(Duration::from_secs(1));
+    }
+}
+
 /// The text first, and nothing else before the page answered or its time is over.
-fn before_the_exit<R: Runtime>(app: &AppHandle<R>, end_the_page: impl FnOnce(&AppHandle<R>)) {
+/// Then the window goes away, and the servers end.
+fn before_the_exit<R: Runtime>(
+    app: &AppHandle<R>,
+    end_the_page: impl FnOnce(&AppHandle<R>),
+    hide: impl FnOnce(&AppHandle<R>),
+) {
     let requests = app.state::<SystemQuit>();
     let request = requests.begin_last();
     // No page hears it while none is loaded: the limit then ends the app.
     let _ = app.emit("system-end", request);
     requests.wait(request);
     end_the_page(app);
+    hide(app);
     // Here, and not in the exit, which has a limit of its own. The two
     // endings run at the same time: this takes no longer than the longer one.
     let handle = app.clone();
@@ -378,28 +398,52 @@ mod tests {
     }
 
     /// The text comes first: a server hears nothing before the page answered, whatever
-    /// time it takes.
+    /// time it takes. The window hides after the answer and before the servers end.
     #[test]
     fn the_servers_end_after_the_page_answered_and_before_the_exit() {
         use crate::{mcp_programs::tests::App, system_quit::Said};
-        use std::time::Instant;
+        use std::{sync::Arc, time::Instant};
         let app = App::new();
         app.connect("stubborn");
+        let hidden = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let input_closed = || app.has("stubborn", "input-closed");
         std::thread::scope(|threads| {
             let handle = app.handle.clone();
+            let hid = hidden.clone();
+            let place = app.place("stubborn");
             let leaving = threads.spawn(move || {
-                before_the_exit(&handle, |_| {});
+                before_the_exit(
+                    &handle,
+                    |_| {},
+                    move |_| {
+                        // At the hide, the server has not ended: hiding after
+                        // the servers end would leave the window on the screen
+                        // for the whole wait.
+                        assert!(
+                            !place.join("input-closed").exists(),
+                            "the server ended before the hide"
+                        );
+                        hid.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                );
                 Instant::now()
             });
             std::thread::sleep(Duration::from_millis(1_000));
             assert!(!input_closed() && app.is_alive("stubborn"));
+            assert!(
+                !hidden.load(std::sync::atomic::Ordering::SeqCst),
+                "the hide ran before the page answered"
+            );
             // The first request of this app.
             let requests = app.handle.state::<SystemQuit>();
             assert!(requests.page_said(1, Said::Ready).0);
             let answered = Instant::now();
             let took = leaving.join().unwrap() - answered;
             assert!(took < Duration::from_millis(1_900), "{took:?}");
+            assert!(
+                hidden.load(std::sync::atomic::Ordering::SeqCst),
+                "the hide never ran"
+            );
         });
         assert!(input_closed() && !app.is_alive("stubborn"));
     }

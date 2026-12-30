@@ -334,6 +334,33 @@ await check("win32", "session-end", {
     await until("the end of the server and its program", 2_000, () => !pids.some(isRunning));
     return `${said}, with the text on the disk; the server and its program ended too`;
   }),
+  // Nobody sees the window while the app waits for a server that does not end.
+  "stubborn-server-hidden": withWindows(async (app, windows) => {
+    const file = join(app.file, "..", "server");
+    const config = { id: "stubborn", transport: "stdio", command: process.execPath, args: [join(import.meta.dir, "stubborn-server.mjs"), file] };
+    const start = Date.now();
+    await app.read(`window.__connected = ""; window.__TAURI_INTERNALS__.invoke("ai_mcp_connect", ${JSON.stringify({ config })}).then((status) => { window.__connected = JSON.stringify(status); }, (error) => { window.__connected = "refused: " + error; }); return true;`);
+    const answer = String(await until("the answer about the server", 60_000, () => app.read("return window.__connected;")));
+    if (!answer.includes('"connected":true')) throw new Error(`the server after ${Date.now() - start} ms: ${answer}`);
+    await until("the program of the server", 20_000, () => existsSync(file));
+    const pids = readFileSync(file, "utf8").split(" ").map(Number);
+    const isRunning = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect("the programs that run", pids.filter(isRunning).length, 2);
+    await typeLast(app);
+    // The first helper waits for the answer of the app, which comes after the servers ended.
+    const watcher = await Windows.start(app.pid, "first");
+    const since = Date.now();
+    const ending = windows.end(true);
+    await until("the window to go away", 5_000, async () => (await watcher.tell("visible")) === "0");
+    // A window that goes away with the app does it when they are gone already.
+    expect("the programs that run when the window is gone", pids.filter(isRunning).length, 2);
+    await watcher.stop();
+    await ending;
+    const said = await endsInTime(app, since, LIMIT_MS + 1_000);
+    savedLast(app);
+    await until("the end of the server and its program", 2_000, () => !pids.some(isRunning));
+    return `${said}, with the text on the disk; the window was gone while the server still lived`;
+  }),
   "draft": withWindows(async (app, windows) => {
     await app.openDraft();
     expect("the session may end", await windows.mayEnd(), false);

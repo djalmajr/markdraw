@@ -2041,6 +2041,37 @@ async fn hide_main_window(window: tauri::Window, app: AppHandle) -> Result<(), S
     window.hide().map_err(|e| e.to_string())
 }
 
+/// Takes the main window off the screen for the end of the app, before the wait for
+/// the servers. Only on the main thread, with the call of the system: the one of Tauri
+/// is a message to this thread, which it would read after that wait.
+pub(crate) fn hide_for_the_end<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    if let Ok(window) = window.gtk_window() {
+        use gtk::prelude::WidgetExt;
+        window.hide();
+        // The request waits in a buffer that is only sent when GTK runs again.
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.flush();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(window) = window.ns_window() {
+        let window = window as *mut objc2::runtime::AnyObject;
+        let nobody: Option<&objc2::runtime::AnyObject> = None;
+        // SAFETY: the main thread, and the window lives until the app ends.
+        let _: () = unsafe { objc2::msg_send![window, orderOut: nobody] };
+    }
+    #[cfg(windows)]
+    if let Ok(window) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        // SAFETY: the thread of the window, which lives until the app ends.
+        unsafe { ShowWindow(window.0, SW_HIDE) };
+    }
+}
+
 async fn show_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
@@ -2867,6 +2898,9 @@ pub fn run() {
         // still has a listener.
         _app.state::<page_rule::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
+            // The text is saved and the questions were answered: every way out that
+            // calls `exit` meets here.
+            hide_for_the_end(_app);
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();
             if let Some(endpoint) = _app

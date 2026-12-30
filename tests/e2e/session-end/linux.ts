@@ -165,6 +165,25 @@ async function stubbornServer(app: App): Promise<Program[]> {
   return found;
 }
 
+/** Whether the main window is on the screen, through the bridge of Rust: it
+ *  does not need the page, which a session end may already have ended. */
+async function mainWindowVisible(app: App): Promise<boolean> {
+  const windows = await app.bridge.send("list_windows") as { label: string; visible: boolean }[];
+  const main = windows.find(({ label }) => label === "main");
+  if (!main) throw new Error(`no main window: ${JSON.stringify(windows)}`);
+  return main.visible;
+}
+
+/** The window is gone while a server that ends at once is still there: the
+ *  hide runs after the page answered and before the servers end. */
+async function hiddenWhileServerLives(app: App, server: Program[]): Promise<string> {
+  const stillThere = () => server.filter(({ pid, started }) => statOf(pid)?.[19] === started);
+  await until("the window to go away with the server still there", 5_000, async () => {
+    return !(await mainWindowVisible(app)) && stillThere().length === server.length;
+  });
+  return "the window was gone while the server still lived";
+}
+
 /** Types, `leave`s, and neither the text nor a program of the server may be left. */
 async function leavesNoServer(app: App, limit: number, leave: () => Promise<unknown> | unknown): Promise<string> {
   await app.open();
@@ -282,6 +301,17 @@ await check("linux", "session-end", {
   // "Quit": the page saves and asks, and then calls the same exit. The number is of no
   // request, so nobody waits for its answer.
   "stubborn-server-quit": (app) => leavesNoServer(app, LIMIT_MS + SERVER_MS.quit, () => app.bridge.emit("system-quit", 0)),
+  async "stubborn-server-hidden"(app) {
+    await app.open();
+    const server = await stubbornServer(app);
+    await app.type("typed just now");
+    process.kill(app.pid, "SIGTERM");
+    const hiddenPromise = hiddenWhileServerLives(app, server);
+    const said = endedWithin(await app.ends(), LIMIT_MS + SERVER_MS.session);
+    if (!textOf(app).includes("typed just now")) throw new Error(`the disk has ${JSON.stringify(textOf(app))}`);
+    await allEnd(server, 500);
+    return `${said}, with the text on the disk; ${await hiddenPromise}`;
+  },
   async "stubborn-server-page-that-hangs"(app) {
     await app.open();
     const server = await stubbornServer(app);
