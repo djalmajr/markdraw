@@ -249,10 +249,10 @@ impl Programs {
         if state.borrow().running.is_empty() {
             return;
         }
-        tauri::async_runtime::block_on(async {
-            let all = state.wait_for(|state| state.running.is_empty());
-            let _ = tokio::time::timeout(time.alone + time.asked + MARGIN, all).await;
-        });
+        crate::exit_wait::at_most(
+            time.alone + time.asked + MARGIN,
+            state.wait_for(|state| state.running.is_empty()),
+        );
     }
 }
 

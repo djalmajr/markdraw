@@ -118,13 +118,10 @@ impl CliStreamManager {
         if self.calls.borrow().calls.is_empty() {
             return;
         }
-        tauri::async_runtime::block_on(async {
-            let _ = tokio::time::timeout(
-                ASKED + MARGIN + Duration::from_secs(1),
-                self.calls.subscribe().wait_for(|state| state.calls.is_empty()),
-            )
-            .await;
-        });
+        crate::exit_wait::at_most(
+            ASKED + MARGIN + Duration::from_secs(1),
+            self.calls.subscribe().wait_for(|state| state.calls.is_empty()),
+        );
     }
 
     pub fn on_run_event(&self, event: &tauri::RunEvent) {

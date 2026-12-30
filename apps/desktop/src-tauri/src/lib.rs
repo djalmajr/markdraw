@@ -117,6 +117,8 @@ mod reply_link;
 use reply_link::reply_link_destination;
 mod crash_recovery;
 mod safe_write;
+// The waits of the main thread while the app ends.
+mod exit_wait;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
 use crash_recovery::{find_crash_recoveries, recover_crashed_save};

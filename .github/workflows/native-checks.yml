@@ -138,10 +138,20 @@ jobs:
         shell: bash
         run: bun tests/e2e/mac/system-quit.ts apps/desktop/src-tauri/target/debug/markdraw
 
+      - name: Ask the app to end while it answers the page
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/quit-while-answering.ts apps/desktop/src-tauri/target/debug/markdraw
+
       - name: A folder with an accent in its name
         if: always()
         shell: bash
         run: bun tests/e2e/mac/document.ts apps/desktop/src-tauri/target/debug/markdraw
+
+      - name: A drawing and a web page in two panes
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/panes.ts apps/desktop/src-tauri/target/debug/markdraw
 
       - name: Keep the logs of a failure
         if: failure() || cancelled()
