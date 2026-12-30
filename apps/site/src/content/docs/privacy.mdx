@@ -56,7 +56,7 @@ Markdraw persists user-controlled state in the browser's <code>localStorage</cod
 - <strong>Kroki rendering</strong>: diagram blocks (<code>plantuml</code>, <code>graphviz</code>, etc.) are sent as plain text to <code>https://kroki.io</code> via POST and the response is a static SVG. No JavaScript is fetched. Skipped if the document has no diagram blocks.
 - <strong>Auto-updater (desktop)</strong>: on startup the desktop app checks <code>https://github.com/djalmajr/markdraw/releases/latest/download/latest.json</code> for a newer version. If you accept an update prompt, the signed binary is downloaded from the same public GitHub repository. The check sends no document content — it only contacts GitHub.
 - <strong>AI assistant (desktop)</strong>: off until you connect a provider. Then your messages, the attached context, and what the assistant reads with its tools go directly from your machine to the provider you chose. With a subscription, the provider's own program on your machine sends the messages, and it can make other requests of its own. With the <strong>Complete</strong> level of indexing, the text of the notes in your open folders also goes to the provider that you chose for it. Markdraw hides the passwords and keys that it recognizes, but it does not recognize all of them. Conversations are kept on your machine, and API keys in the keychain of your operating system.
-- <strong>MCP servers (desktop)</strong>: on startup, Markdraw connects to the MCP servers that you added and, depending on what you connected or turned on, to the ones that Claude, Codex, or OpenCode use in all your projects. The ones of a single project wait for your approval. Their tools receive what the assistant sends to them.
+- <strong>MCP servers (desktop)</strong>: on startup, Markdraw connects to the MCP servers that you added. Servers found in Claude, Codex, or OpenCode do not run until you allow them in Settings → MCP servers. Their tools receive what the assistant sends to them.
 - <strong>List of models (desktop)</strong>: on startup the desktop app downloads the public list of AI models from <code>https://models.dev</code>. The request sends no document content. It also asks each provider that you connected for its list, with your key.
 
 
@@ -84,7 +84,7 @@ Markdraw bundles open-source packages, all running locally:
 
 - <strong>Kroki</strong> (<code>https://kroki.io</code>) — only when your document contains supported Kroki diagram blocks.
 - <strong>GitHub</strong> (<code>github.com/djalmajr/markdraw</code>) — only for desktop auto-updates and downloads of installer / update artifacts.
-- <strong>AI providers and MCP servers</strong> — the ones that you connect, and the MCP servers already set up in Claude, Codex, or OpenCode, under the terms of each one.
+- <strong>AI providers and MCP servers</strong> — the ones that you connect, and the MCP servers already set up in Claude, Codex, or OpenCode that you allow, under the terms of each one.
 - <strong>models.dev</strong> — only for the public list of AI models (desktop).
 
 

@@ -211,7 +211,7 @@ test("a server that is switched off or removed during the wait does not come bac
   expect(await end(calling)).toBe(`failed: MCP server not connected: ${id}`);
   await wait(AFTER_THE_WAIT);
   expect(asked).toEqual([]);
-  expect(shown).toEqual([id]); // The page itself reads the list after a disconnect.
+  expect(shown).toEqual([]);
   expect(live.has(id)).toBe(false);
 });
 

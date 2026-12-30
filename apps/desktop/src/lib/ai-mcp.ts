@@ -35,7 +35,7 @@ const connections = new Map<string, Connection>();
 
 let listChanged = (): void => {};
 
-/** `listener` runs after each connection that ends, well or not, whoever asked for it:
+/** `listener` runs after each connection or disconnection that ends, well or not, whoever asked for it:
  *  what {@link listMcpServers} said before is old by then. */
 export function onMcpListChange(listener: () => void): void {
   listChanged = listener;
@@ -245,7 +245,8 @@ export function disconnectMcpServer(id: string): Promise<void> {
   // Deliberate disconnects (toggle off / remove) must not auto-reconnect.
   connections.get(id)?.replace();
   connections.delete(id);
-  return invoke<void>("ai_mcp_disconnect", { id });
+  // Whoever asks does not wait for the end, so the list is told here.
+  return invoke<void>("ai_mcp_disconnect", { id }).finally(() => listChanged());
 }
 
 export function listMcpServers(): Promise<McpServerStatus[]> {

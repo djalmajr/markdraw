@@ -129,6 +129,8 @@ interface AppShellProps {
   onOpenSettings?: () => void;
   // Settings modal (DJA-15)
   settingsOpen?: boolean;
+  settingsSectionRequest?: { section: "mcp" };
+  onSettingsSectionShown?: () => void;
   onSettingsClose?: () => void;
   aiProviders?: SettingsAiProvider[];
   aiMaskedApiKeys?: Record<string, string>;
@@ -161,6 +163,8 @@ interface AppShellProps {
   onToggleMcpServer?: (id: string, enabled: boolean) => void | Promise<void>;
   onAuthorizeMcpServer?: (id: string) => void | Promise<void>;
   onApproveMcpServer?: (id: string) => void | Promise<void>;
+  onDenyMcpServer?: (id: string) => void | Promise<void>;
+  onRevokeMcpServer?: (id: string) => void | Promise<void>;
   importOpenCodeMcps?: boolean;
   onImportOpenCodeMcpsChange?: (enabled: boolean) => void;
   indexingTier?: IndexingTier;
@@ -875,6 +879,8 @@ export function AppShell(props: AppShellProps) {
       <Show when={props.settingsOpen}>
         <SettingsDialog
           open={!!props.settingsOpen}
+          sectionRequest={props.settingsSectionRequest}
+          onSectionShown={() => props.onSettingsSectionShown?.()}
           onClose={() => props.onSettingsClose?.()}
           aiProviders={props.aiProviders ?? []}
           maskedApiKeys={props.aiMaskedApiKeys ?? {}}
@@ -907,6 +913,8 @@ export function AppShell(props: AppShellProps) {
           onToggleMcpServer={(id, enabled) => props.onToggleMcpServer?.(id, enabled)}
           onAuthorizeMcpServer={(id) => props.onAuthorizeMcpServer?.(id)}
           onApproveMcpServer={(id) => props.onApproveMcpServer?.(id)}
+          onDenyMcpServer={(id) => props.onDenyMcpServer?.(id)}
+          onRevokeMcpServer={(id) => props.onRevokeMcpServer?.(id)}
           importOpenCodeMcps={props.importOpenCodeMcps}
           onImportOpenCodeMcpsChange={(on) => props.onImportOpenCodeMcpsChange?.(on)}
           aiStreaming={props.aiStreaming ?? false}
