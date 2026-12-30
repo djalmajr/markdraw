@@ -2,7 +2,7 @@
 //
 // markdown-it 15 bundles its own types and exports the instance type as a named
 // export (`type MarkdownIt`), so the default import is only the constructor.
-import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type Token } from "markdown-it";
 import anchor from "markdown-it-anchor";
 import taskLists from "markdown-it-task-lists";
 import mk from "@traptitech/markdown-it-katex";
@@ -99,6 +99,27 @@ function buildTocHtml(entries: TocEntry[]): string {
 
   html += "</ul>\n</div>\n";
   return html;
+}
+
+/** The words that a title shows: not the marks of its source, nor a footnote. */
+function titleWords(title: Token): string {
+  return (title.children ?? []).map((token) => {
+    switch (token.type) {
+      case "code_inline":
+      case "emoji":
+      case "image":
+      case "math_inline":
+      case "text":
+        return token.content;
+      case "hardbreak":
+      case "softbreak":
+        return " ";
+      case "html_inline":
+        return /^<br\b/i.test(token.content) ? " " : "";
+      default:
+        return "";
+    }
+  }).join("");
 }
 
 /** Escape HTML special characters */
@@ -321,9 +342,8 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
       const level = parseInt(token.tag.slice(1), 10);
       const inlineToken = tokens[i + 1];
       if (inlineToken && inlineToken.type === "inline") {
-        const text = inlineToken.content;
-        const id = slugify(text);
-        tocEntries.push({ id, text, level });
+        // The id is of the source: the links to this title have it.
+        tocEntries.push({ id: slugify(inlineToken.content), text: titleWords(inlineToken), level });
       }
     }
   }

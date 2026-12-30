@@ -5,6 +5,7 @@ import { useDroppable } from "../lib/dnd/index.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, UNSUPPORTED_CONTENT, visiblePath } from "@markdraw/core/utils.ts";
+import { htmlPageOutline } from "../lib/html-fragment.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -362,6 +363,23 @@ export function PaneView(props: PaneViewProps) {
     const f = pane().selectedFile();
     return !!f && fileKind(f.name) === "html";
   };
+  // The preview gives the outline of a document. A page has no preview of the app.
+  createEffect(
+    () => {
+      const file = pane().selectedFile();
+      if (!props.tocContainer || !file || !isHtml()) return null;
+      useLocale();
+      return { container: props.tocContainer, path: file.path, rootId: docRootId(), source: pane().editorContent() };
+    },
+    (page) => {
+      if (!page) return;
+      const outline = htmlPageOutline(page.source, m.toc_html_unreachable(), (fragment) => {
+        if (page.rootId) s.setPendingHtmlNavigation(pane().paneId, { rootId: page.rootId, path: page.path, fragment });
+      });
+      page.container.replaceChildren(...(outline ? [outline] : []));
+      s.setHasToc(!!outline);
+    },
+  );
   // asset:// URL of the file's directory (with a REAL trailing slash) so the
   // previewed HTML resolves its relative resources (CSS / images / links).
   //
