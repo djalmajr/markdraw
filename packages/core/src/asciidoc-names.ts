@@ -151,7 +151,7 @@ export function registerDocumentXrefs(registry: any): void {
     this.named("document-xref-macro");
     this.contentModel("text");
     this.match(
-      /(?<!\\)xref:(?<target>[^\s\[]+?\.(?i:adoc|asciidoc|asc|ad)(?:#[^\s\[]*)?)\[(?<content>(?:\\\]|[^\]])*?)\]/,
+      /(?<!\\)xref:(?<target>[^\s\[]+?\.(?:[aA][dD][oO][cC]|[aA][sS][cC][iI][iI][dD][oO][cC]|[aA][sS][cC]|[aA][dD])(?:#[^\s\[]*)?)\[(?<content>(?:\\\]|[^\]])*?)\]/,
     );
     this.process(function (this: any, parent: any, target: string, attributes: any) {
       const doc = parent?.document ?? this.document;
