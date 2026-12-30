@@ -95,6 +95,8 @@ interface FileTreeProps {
   onCloseAllWorkspaces?: () => void | Promise<void>;
   onCopyPath?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
+  /** Desktop-only: open a file in the program of the system. */
+  onOpenInDefaultApp?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
   /** Desktop-only: commit an inline-created file/folder under `parentPath`
    *  ("" = workspace root). When omitted, New File/Folder entries are hidden. */
@@ -890,6 +892,7 @@ export function FileTree(props: FileTreeProps) {
                 selectedPath={propsRoot.rootSelectedPath()}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
+                onOpenInDefaultApp={props.onOpenInDefaultApp}
                 onRename={onRename()}
                 onDelete={props.onDelete}
                 onSelect={(e) => { selectNode(e.path, rootId); props.onSelect(e, rootId); }}

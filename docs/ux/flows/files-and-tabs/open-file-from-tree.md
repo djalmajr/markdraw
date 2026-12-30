@@ -32,6 +32,9 @@ coverage:
   - `tests/e2e/tauri/open-from-outside.e2e.ts`
   - `apps/desktop/src/lib/pending-open-files.test.ts`
   - `apps/desktop/src/lib/external-open-toast.test.ts`
+  - `apps/desktop/src/lib/open-default.test.ts`
+  - `packages/ui/src/components/preview-open-default.vtest.tsx`
+  - `tests/e2e/tauri/open-in-default-app.e2e.ts`
   - `packages/ui/src/components/desktop-folders-apart.vtest.tsx`
   - `tests/e2e/tauri/go-back-over-a-gap.e2e.ts`
 files:
@@ -48,6 +51,8 @@ files:
   - apps/desktop/src/lib/navigation.ts
   - apps/desktop/src/lib/tab-actions.ts
   - apps/desktop/src-tauri/src/reply_link.rs
+  - apps/desktop/src-tauri/src/open_default.rs
+  - apps/desktop/src/lib/open-default.ts
   - packages/core/src/markdown.ts
   - packages/core/src/asciidoc.ts
   - packages/core/src/converter.ts
@@ -78,6 +83,8 @@ Ler vários documentos num mesmo workspace.
 16. Variação: **com um arquivo que a árvore não lista** (oculto, ignorado ou de fora da pasta) aberto numa aba, **escrever nele, mudar outro arquivo da pasta ou clicar na aba dele** → ele continua na tela, com o texto da pessoa, e o salvamento automático grava nele. Se outro programa mudou o arquivo com a aba em segundo plano, ela mostra o texto novo; com texto não salvo, a faixa de sempre pergunta. Só quando o disco diz que o arquivo não existe mais ele sai da tela. A aba dele também vai para o outro painel, e a lista de arquivos recentes também o abre.
 17. Variação: **abrir um arquivo por fora do aplicativo** (`markdraw notas.md` num terminal, "Abrir com" do sistema ou o Finder), com ele fechado ou já aberto → o arquivo abre numa aba, no workspace em que já está ou na própria pasta. Vale para os mesmos tipos que a árvore abre, também `.html` e `.excalidraw`. Um nome sem pasta é procurado na pasta do terminal. Vários abrem um por vez, na ordem, cada um em uma aba fixa; com uma pergunta na tela, esperam a resposta. Uma pasta (`markdraw ~/notas`) abre como workspace.
 18. Variação: **abrir por fora um arquivo que o aplicativo não mostra** → um aviso diz o nome e o motivo: o tipo não abre, ele não existe, não pode ser lido ou está oculto na árvore. Vários recusados são um aviso só, com quantos foram e o motivo de cada um, até cinco.
+19. Variação: **clicar, num documento, em um link para um arquivo que o aplicativo não mostra** (uma planilha, por exemplo) → o arquivo abre no programa padrão do sistema, e o documento fica na tela, sem aba nova. Vale também para um arquivo que a árvore não lista (pasta oculta ou ignorada). Um link para um tipo que o aplicativo mostra continua abrindo no aplicativo. Um link para um programa, um script, um atalho ou um tipo desconhecido não abre: um aviso diz o nome e o motivo, com o botão "Show in folder". Um link para fora das pastas abertas pergunta antes, com o caminho real (também quando um link do disco leva para outro lugar); um tipo recusado fora das pastas é recusado na hora, sem pergunta. Um endereço de rede que não está aberto é recusado sem contato com ele.
+20. Variação: **abrir na árvore um arquivo que o aplicativo não mostra** → a tela de "Unsupported file format" ganha os botões "Open in default app" e o do gerenciador de arquivos; **clicar com o botão direito na linha** → o menu tem "Open in default app", para qualquer arquivo, e a mesma regra decide.
 
 ## Resultado esperado
 Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.

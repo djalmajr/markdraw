@@ -153,6 +153,7 @@ const guideSections = [
         "guide_navigation_item2",
         "guide_navigation_item3",
         "guide_navigation_item4",
+        "guide_navigation_item5",
       ]),
       image("/screenshots/desktop-workspace-preview.png", "guide_navigation_alt", "guide_navigation_caption"),
     ],

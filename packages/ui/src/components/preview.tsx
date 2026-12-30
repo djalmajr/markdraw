@@ -1011,6 +1011,10 @@ interface PreviewProps {
   onUnresolvedFragment?: (id: string) => void;
   /** Open an external URL (http/https) in the system browser. Desktop-only. */
   onOpenExternal?: (url: string) => void;
+  /** Open a link to a file Markdraw does not show in the program of the
+   *  system, with the path resolved from the current file. Desktop-only:
+   *  without it, such a link does nothing. */
+  onOpenInDefaultApp?: (path: string) => void;
   /**
    * Resolve an `<img>` src that appears in the document into a URL the
    * webview can fetch (e.g. via Tauri's asset protocol). Should return
@@ -1626,13 +1630,28 @@ export function Preview(props: PreviewProps) {
         const hash = href.indexOf("#");
         props.onNavigate(hash < 0 ? href : href.slice(0, hash), normalizeHref(href).fragment);
       }
+      // A file:// address to a file Markdraw does not show opens in the
+      // program of the system; the host asks before it leaves the folders.
+      if (/^file:\/\//i.test(href) && !isSupportedHref(href.replace(/^file:\/\//i, ""))) {
+        const hash = href.indexOf("#");
+        props.onOpenInDefaultApp?.(hash < 0 ? href : href.slice(0, hash));
+      }
       // All other schemes (ftp, tel, slack, etc.) → blocked silently
       return;
     }
 
-    // Check if it's a supported file link (.adoc, .md, .html, etc.)
+    // A link to a file Markdraw does not show (a spreadsheet, a picture
+    // the viewer does not know, …) opens in the program of the system,
+    // and the document stays on the screen. The host decides.
     if (!isSupportedHref(href)) {
       e.preventDefault();
+      e.stopPropagation();
+      // Decoded once, here: a plain path is never decoded again in Rust.
+      // A `file://` address goes whole, and Rust decodes only that one.
+      const { path: writtenPath } = normalizeHref(href);
+      const normalizedPath = decoded(writtenPath);
+      const currentPath = props.currentFilePath;
+      props.onOpenInDefaultApp?.(currentPath ? resolveRelativePath(currentPath, normalizedPath) : normalizedPath);
       return;
     }
 
