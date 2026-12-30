@@ -175,6 +175,7 @@ import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
@@ -1213,13 +1214,20 @@ export function App() {
     }
     try {
       const path = await savePlanArtifact(
-        { restoreSecrets: fileTextAi, writeFile },
+        { restoreSecrets: fileTextAi, createFile, writeFile },
         root,
         content,
       );
       console.info(`[plan] saved ${path}`);
     } catch (e) {
       console.error("[plan] failed to save:", e);
+      const isOutside = nameRefusalOf(e, "").reason === "outside";
+      showToast({
+        title: m.ai_plan_not_saved(),
+        description: isOutside ? m.ai_plan_outside() : m.ai_plan_in_chat(),
+        variant: "error",
+        duration: 8000,
+      });
     }
   }
 

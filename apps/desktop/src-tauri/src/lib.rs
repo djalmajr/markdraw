@@ -333,31 +333,57 @@ fn is_pdf_name(name: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
+/// The folders that nobody had and a dialog needed, to open there. They leave with it,
+/// when they are empty: the person can cancel, or choose another place. The save that
+/// comes after makes the ones that it needs.
+#[derive(Default)]
+struct MadeFolders(Vec<PathBuf>);
+
+impl MadeFolders {
+    fn make(dir: &Path) -> Self {
+        let missing = dir.ancestors().take_while(|folder| !folder.exists());
+        let missing = missing.map(Path::to_path_buf).collect();
+        let _ = std::fs::create_dir_all(dir);
+        Self(missing)
+    }
+}
+
+impl Drop for MadeFolders {
+    fn drop(&mut self) {
+        for folder in &self.0 {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 /// How the save dialog opens: what it filters, and where.
 struct SaveDialog {
     filter: (&'static str, &'static [&'static str]),
     folder: Option<PathBuf>,
+    made: MadeFolders,
 }
 
 impl SaveDialog {
     fn new(default_dir: Option<&str>, default_name: &str) -> Self {
         let is_pdf = is_pdf_name(default_name);
-        let folder = default_dir.map(|dir| {
-            // Ensure the suggested directory exists so the dialog opens into it
-            // (e.g. a not-yet-created `.markdraw/chats`). Best-effort. The one of an
-            // open PDF was there; when it is gone, it must not come back empty.
-            if !is_pdf {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // Through the components: Windows wants its own separator.
-            Path::new(dir).components().collect()
-        });
+        // Through the components: Windows wants its own separator.
+        let folder: Option<PathBuf> = default_dir.map(|dir| Path::new(dir).components().collect());
+        // The dialog opens only in a folder that is there (`.markdraw/chats` may not be).
+        // The one of an open PDF was there; when it is gone, it must not come back empty.
+        let made = match &folder {
+            Some(folder) if !is_pdf => MadeFolders::make(folder),
+            _ => MadeFolders::default(),
+        };
         let filter: (_, &[_]) = if is_pdf {
             ("PDF", &["pdf"])
         } else {
             ("Markdown", &["md", "markdown"])
         };
-        Self { filter, folder }
+        Self {
+            filter,
+            folder,
+            made,
+        }
     }
 }
 
@@ -368,7 +394,12 @@ async fn save_file_dialog(
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let SaveDialog { filter, folder } = SaveDialog::new(default_dir.as_deref(), &default_name);
+    // `_made` stays until the person answered.
+    let SaveDialog {
+        filter,
+        folder,
+        made: _made,
+    } = SaveDialog::new(default_dir.as_deref(), &default_name);
     let mut builder = app.dialog().file().set_file_name(&default_name);
     if let Some(folder) = folder {
         builder = builder.set_directory(folder);
