@@ -14,7 +14,7 @@ import {
   createFileTreeExpansion,
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
-import { computeVisiblePaths, findEntryInTree } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, findEntryInTree, unreadAncestors } from "../composables/create-app-state.ts";
 import { MenuCheckboxItem } from "@ui-sdk/solid/menu";
 import {
   DropdownMenu,
@@ -118,6 +118,13 @@ interface FileTreeProps {
   onToggleShowHiddenEntries?: () => void;
   onToggleShowAllDirs?: () => void;
   onToggleShowAllFiles?: () => void;
+  /** Desktop-only: an unread folder is opened — read its first level.
+   *  When omitted (web/extension) unread folders never occur. */
+  onOpenUnreadFolder?: (rootId: string, path: string) => void | Promise<void>;
+  /** Desktop-only: a folder that was read only because it was opened is
+   *  closed — page only, its entry goes back to `unread` with no disk
+   *  read. `path` is the closed folder ("" = the whole root). */
+  onCollapseOnDemand?: (rootId: string, path: string) => void;
   /** Desktop-only: flips the `respectGitignore` preference. When
    *  undefined the dropdown item is hidden — matches the existing
    *  pattern with the other three visibility toggles. */
@@ -129,10 +136,13 @@ interface FileTreeProps {
   showItemMenu?: boolean;
 }
 
-/** The folders of a tree, at every level. */
+/** The folders of a tree, at every level. Unread folders are not listed:
+ *  "Expand all" must not enter (or read) them. */
 function folderPaths(entries: FSEntry[]): string[] {
   return entries.flatMap((entry) =>
-    entry.kind === "directory" ? [entry.path, ...folderPaths(entry.children ?? [])] : [],
+    entry.kind === "directory" && !entry.unread
+      ? [entry.path, ...folderPaths(entry.children ?? [])]
+      : [],
   );
 }
 
@@ -217,6 +227,21 @@ export function FileTree(props: FileTreeProps) {
   // sidebar — which unmounts this component — no longer drops it. The
   // fallback keeps standalone mounts on the old per-instance behaviour.
   const expansion = props.expansion ?? createFileTreeExpansion();
+  /** Expand `paths`, then read the root once if any of them is unread.
+   *  The read goes on a microtask: Solid groups the writes, so the
+   *  opened list is ready only after the batch settles — a read started
+   *  right after `expandPaths` would send the old list and wait for ever
+   *  on the unread folders. */
+  function expandThenRead(rootId: string, paths: string[]): void {
+    expansion.expandPaths(rootId, paths);
+    queueMicrotask(() => {
+      const root = findRoot(rootId);
+      if (!root) return;
+      if (paths.some((path) => findEntryInTree(root.entries, path)?.unread)) {
+        void props.onOpenUnreadFolder?.(rootId, paths[0]!);
+      }
+    });
+  }
   // The one menu of every row: a row opens it by the right button or its ⋮
   // button, with its own entries as payload. Light rows mount no menu state.
   const rowMenu = createMenuController<TreeMenuRequest>();
@@ -273,7 +298,8 @@ export function FileTree(props: FileTreeProps) {
         for (let i = 1; i < parts.length; i++) {
           ancestors.push(parts.slice(0, i).join("/"));
         }
-        untrack(() => expansion.expandPaths(rootId, ancestors));
+        // Reveal of a document reads the unread folders on the way.
+        untrack(() => expandThenRead(rootId, ancestors));
       }
 
       queueMicrotask(() => {
@@ -351,9 +377,10 @@ export function FileTree(props: FileTreeProps) {
     nav.focus();
   }
 
+  const askedToReadForCreate = new WeakSet<object>();
   createEffect(
-    () => app.creatingAt(),
-    (target) => {
+    () => ({ target: app.creatingAt(), roots: props.roots }),
+    ({ target }) => {
       const ended = nameRequest !== target ? nameRequest : null;
       nameRequest = target;
       if (ended) {
@@ -361,17 +388,32 @@ export function FileTree(props: FileTreeProps) {
         untrack(() => goOnFrom(ended));
       }
       if (!target || openedRequests.has(target)) return;
-      openedRequests.add(target);
       untrack(() => {
         const dirs = createTargetDirs();
         if (!dirs) {
+          // A new entry under an unread folder: expand the folders on
+          // the way and read them first, and keep the request for when
+          // they come back.
+          const root = findRoot(target.rootId);
+          const unread = target.parentPath && root
+            ? unreadAncestors(root.entries, target.parentPath)
+            : [];
+          if (unread.length > 0) {
+            if (!askedToReadForCreate.has(target)) {
+              askedToReadForCreate.add(target);
+              expandThenRead(target.rootId, unread);
+            }
+            return;
+          }
+          openedRequests.add(target);
           app.setCreatingAt(null);
           const name = shortEntryName(target.parentPath || target.rootId);
           showToast({ title: m.tree_create_no_place({ name }), variant: "error", duration: 8000 });
           return;
         }
+        openedRequests.add(target);
         if (findRoot(target.rootId)?.collapsed) props.onToggleRootCollapsed?.(target.rootId);
-        expansion.expandPaths(target.rootId, dirs);
+        expandThenRead(target.rootId, dirs);
       });
     },
   );
@@ -834,6 +876,9 @@ export function FileTree(props: FileTreeProps) {
                   expansion.expandPaths(rootId, folderPaths(propsRoot.root().entries));
                 } else {
                   expansion.dropRoot(rootId);
+                  // Every onDemand entry of the root goes back to
+                  // unread on the page, with no disk read.
+                  props.onCollapseOnDemand?.(rootId, "");
                 }
               }}
             >
@@ -885,7 +930,18 @@ export function FileTree(props: FileTreeProps) {
                 entry={entry}
                 visiblePaths={propsRoot.visiblePaths}
                 isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
-                onSetExpanded={(path, exp) => expansion.setPathExpanded(rootId, path, exp)}
+                onSetExpanded={(path, exp) => {
+                  if (exp) {
+                    // Opening reads the unread ones (the arrow turns
+                    // while it reads); the expansion is set first, so
+                    // the read already sends this folder.
+                    expandThenRead(rootId, [path]);
+                    return;
+                  }
+                  // The folders inside keep their state, for when it opens again.
+                  expansion.setPathExpanded(rootId, path, false);
+                  props.onCollapseOnDemand?.(rootId, path);
+                }}
                 focusedPath={propsRoot.rootFocusedPath()}
                 forceExpand={isFiltering()}
                 rootId={rootId}
@@ -957,7 +1013,7 @@ export function FileTree(props: FileTreeProps) {
         ).has(path)) setFilterText("");
         if (root.collapsed) props.onToggleRootCollapsed?.(rootId);
         const folders = path ? path.split("/") : [];
-        expansion.expandPaths(rootId, folders.map((_, i) => folders.slice(0, i + 1).join("/")));
+        expandThenRead(rootId, folders.map((_, i) => folders.slice(0, i + 1).join("/")));
         selectNode(path, rootId);
       });
       // After the row is on the page.

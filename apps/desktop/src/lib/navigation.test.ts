@@ -84,7 +84,9 @@ function makeNavigation(
         ? { name: path.split("/").pop()!, path, kind: "file" }
         : null;
     },
-    rootsList: () => [...roots.keys()].map((id) => ({ id, name: id })),
+    rootsList: () => [...roots.keys()].map((id) => ({
+      id, name: id, entries: [{ name: "heavy", path: "heavy", kind: "directory", unread: true }],
+    })),
     showFolder: ({ rootId, path }: { rootId: string; path: string }) => {
       foldersShown.push(`${rootId}:${path}`);
       return !path.endsWith("hidden");
@@ -688,6 +690,33 @@ describe("createNavigation.handleNavigate — a link to a folder", () => {
     destinations = [file("/other/s.md", { place: { root: 0, path: "../../other/s.md" } })];
     await made.navigation.handleNavigate("by-link.md", "part");
     expect([openedOf(made), questions, toasts]).toEqual([["root:by-link.md"], [], []]);
+  });
+
+  it("a file in a folder that the tree has not read opens, unless the disk says that it is gone", async () => {
+    const made = makeNavigation({ root: [] });
+    const target = { path: "heavy/sub/a.md", rootId: "root" };
+    const there = file("/work/root/heavy/sub/a.md", { failed: false });
+    destinations = [there];
+    await made.navigation.handleNavigate(target, "part");
+    expect([openedOf(made), made.fragments.at(-1)?.fragment, toasts]).toEqual([["root:heavy/sub/a.md"], "part", []]);
+    // A disk that does not answer: the file opens, and its own error says why not.
+    destinations = [new Error("no answer")];
+    await made.navigation.handleNavigate(target);
+    destinations = [{ ...there, exists: false }];
+    await made.navigation.handleNavigate(target);
+    // In a folder that was read, the tree knows, and nobody asks the disk.
+    followed.length = 0;
+    await made.navigation.handleNavigate({ path: "light/a.md", rootId: "root" });
+    expect([made.opened.length, toasts.length, followed]).toEqual([2, 2, []]);
+  });
+
+  it("a click made while the disk is asked wins over the one before", async () => {
+    const made = makeNavigation({ root: ["b.md"] });
+    destinations = [file("/work/root/heavy/a.md", { failed: false })];
+    const slow = made.navigation.handleNavigate({ path: "heavy/a.md", rootId: "root" });
+    await made.navigation.handleNavigate({ path: "b.md", rootId: "root" });
+    await slow;
+    expect(openedOf(made)).toEqual(["root:b.md"]);
   });
 
   it("a picture, a PDF or a drawing that the tree does not list opens, with no read of its bytes as text", async () => {

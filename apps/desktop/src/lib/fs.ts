@@ -11,11 +11,13 @@ export async function readTree(
   rootPath: string,
   includeHiddenEntries = false,
   respectGitignore = false,
+  opened: readonly string[] = [],
 ): Promise<FSEntry[]> {
   return await invoke<FSEntry[]>("read_dir", {
     includeHiddenEntries,
     respectGitignore,
     path: rootPath,
+    opened: [...opened],
   });
 }
 

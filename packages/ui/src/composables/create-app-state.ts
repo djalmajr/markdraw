@@ -296,6 +296,26 @@ export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | nul
   return null;
 }
 
+/** The unread folders on the way to `path`, outermost first. A path under
+ *  one of them is not "gone": nobody has read what is inside. */
+export function unreadAncestors(entries: FSEntry[], path: string): string[] {
+  const parts = path.split("/");
+  const out: string[] = [];
+  let list = entries;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const dir = list.find((e) => e.kind === "directory" && e.path === parts.slice(0, i + 1).join("/"));
+    if (!dir) return out;
+    if (dir.unread) out.push(dir.path);
+    list = dir.children ?? [];
+    if (list.length === 0 && dir.unread) return out;
+  }
+  return out;
+}
+
+export function isUnderUnread(entries: FSEntry[], path: string): boolean {
+  return unreadAncestors(entries, path).length > 0;
+}
+
 /**
  * Walk the tree and produce a Set of paths that should be visible given the
  * current filter flags and search text.
@@ -326,13 +346,21 @@ export function computeVisiblePaths(
     for (const entry of list) {
       if (entry.kind === "directory") {
         const childrenVisible = entry.children ? walk(entry.children) : false;
-        const dirAllowed = showAllDirs || childrenVisible;
         const lowerPath = entry.path.toLowerCase();
         const dirMatchesSearch =
           !lowerSearch ||
           entry.name.toLowerCase().includes(lowerSearch) ||
           lowerPath.includes(lowerSearch);
-        if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
+        // An unread folder has no children to match through: it shows only
+        // by its own name (or by the plain Show All Dirs rule), never
+        // because of what might be inside it. With no search, an unread
+        // folder shows even with Show All Folders off — nobody knows if it
+        // has a document inside, and hiding it would say "nothing there".
+        // `.git` is the exception: it has none, and follows the option.
+        const unreadAllowed = entry.unread && !!lowerSearch && dirMatchesSearch;
+        const unreadVisible = entry.unread && entry.name !== ".git" && !lowerSearch;
+        if ((showAllDirs || childrenVisible || unreadAllowed || unreadVisible)
+          && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
           result.add(entry.path);
           anyVisible = true;
         }
@@ -2233,7 +2261,11 @@ export function createAppState(config: AppStateConfig) {
     if (!root) return false;
     if (path) {
       const listed = computeVisiblePaths(root.entries, showAllDirs(), showAllFiles(), "");
-      if (findEntryInTree(root.entries, path)?.kind !== "directory" || !listed.has(path)) return false;
+      if (findEntryInTree(root.entries, path)?.kind !== "directory" || !listed.has(path)) {
+        // Under an unread folder the tree has not read the way: reveal it
+        // (the tree reads the folders on the way) instead of saying no.
+        if (!isUnderUnread(root.entries, path)) return false;
+      }
     }
     // Reader mode hides the side bar too.
     if (readerMode()) setReaderMode(false);
@@ -2255,6 +2287,15 @@ export function createAppState(config: AppStateConfig) {
       const old = oldMap.get(newEntry.path);
       if (!old) { changed = true; return newEntry; }
       if (old.kind !== newEntry.kind || old.name !== newEntry.name) { changed = true; return newEntry; }
+      // An unread folder carries no children: a folder that goes back to
+      // unread takes the new entry (its read children leave the page), and
+      // one that is read again takes the new children. Both unread keeps
+      // the old reference.
+      if (newEntry.unread || old.unread) {
+        if (newEntry.unread === old.unread) return old;
+        changed = true;
+        return newEntry;
+      }
       // Reconcile children recursively for directories
       if (newEntry.kind === "directory" && newEntry.children && old.children) {
         const reconciledChildren = reconcileEntries(old.children, newEntry.children);

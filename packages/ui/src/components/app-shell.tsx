@@ -10,7 +10,7 @@ import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
-import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
+import { createFileTreeExpansion, type FileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
@@ -277,6 +277,10 @@ interface AppShellProps {
     setOverlay: (token: string, relPath: string, content: string) => void | Promise<void>;
     clearOverlay: (token: string, relPath: string) => void | Promise<void>;
   };
+  /** The tree's expansion store, shared with the host so the host sends
+   *  the same list to `read_dir` as the opened folders. When omitted the
+   *  shell creates its own. */
+  expansion?: FileTreeExpansion;
   onToggleShowHiddenEntries?: (enabled: boolean) => void | Promise<void>;
   /** Desktop-only: paired with the new file-tree dropdown toggle that
    *  filters entries through `.gitignore`. The shell flips
@@ -284,6 +288,10 @@ interface AppShellProps {
    *  can refresh the workspace roots. Extension passes nothing → the
    *  toggle is hidden. */
   onToggleRespectGitignore?: (enabled: boolean) => void | Promise<void>;
+  /** Desktop-only: an unread folder is opened. */
+  onOpenUnreadFolder?: (rootId: string, path: string) => void | Promise<void>;
+  /** Desktop-only: an opened folder is closed, page only. */
+  onCollapseOnDemand?: (rootId: string, path: string) => void;
   /**
    * Force-reload a single workspace root from disk. Optional — currently
    * wired by the extension to recover from stale handles after a permission
@@ -475,10 +483,12 @@ export function AppShell(props: AppShellProps) {
     s.setSelectionPopover(null);
   }
 
-  // MRK-116: FileTree's expansion state, owned here (the host) so it
-  // survives the sidebar `<Show>` unmounting the tree on hide/show. The
-  // tree reads and writes it through the `expansion` prop below.
-  const fileTreeExpansion = createFileTreeExpansion();
+  // MRK-116: FileTree's expansion state, owned by the host app so it
+  // survives the sidebar `<Show>` unmounting the tree on hide/show, and
+  // so the host can send the same list to `read_dir` as the opened
+  // folders (one truth: what is expanded is what is read). The tree
+  // reads and writes it through the `expansion` prop below.
+  const fileTreeExpansion = props.expansion ?? createFileTreeExpansion();
 
   // MRK-116 (review F1): pruning closed roots belongs to the store's owner,
   // not the tree. Closing the LAST workspace empties the roots, which makes
@@ -1177,6 +1187,8 @@ export function AppShell(props: AppShellProps) {
                   : undefined}
                 onToggleShowAllDirs={() => s.setShowAllDirs((v) => !v)}
                 onToggleShowAllFiles={() => s.setShowAllFiles((v) => !v)}
+                onOpenUnreadFolder={props.onOpenUnreadFolder}
+                onCollapseOnDemand={props.onCollapseOnDemand}
               />
             </aside>
             <div class="resize-handle" onDblClick={s.onResizeReset} onMouseDown={(e) => s.onResizeStart(e, appRef)} />
