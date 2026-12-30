@@ -787,7 +787,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(30));
             let _ = fs::remove_file(&old);
         });
-        assert!(find_with_delay_on_a_runtime(&root, Duration::from_millis(100)).is_empty());
+        // Far longer than the 30 ms: a busy computer starts the thread late.
+        assert!(find_with_delay_on_a_runtime(&root, Duration::from_millis(1_000)).is_empty());
         deleter.join().unwrap();
         let _ = &new;
     }

@@ -1035,9 +1035,10 @@ mod tests {
                 std::sync::Arc::new(std::sync::Mutex::new(fake::State::new(Vec::new(), false)));
             let server = fake::Server::start(&bus.address, state.clone()).unwrap();
             let child = spawn_child("fake-restart", &bus.address).spawn().unwrap();
-            // The child has set and read the key: it is in the poll now.
+            // One search to set the key and two to read it. The fourth is of the poll, which
+            // is ready for a service that leaves in the middle of a read.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while state.lock().unwrap().searches < 3 {
+            while state.lock().unwrap().searches < 4 {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "the child never read the key"
