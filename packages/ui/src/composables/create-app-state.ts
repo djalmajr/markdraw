@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner, untrack, type Setter } from "solid-js";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -340,7 +340,7 @@ export function computeVisiblePaths(
         // MRK-96: the visible-type rule lives in the shared predicate so
         // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
         // "Show All Files" preference instead of re-listing extensions.
-        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
+        const typeAllowed = isListedInTree(entry.name, showAllFiles);
         const lowerPath = entry.path.toLowerCase();
         const matchesSearch =
           !lowerSearch ||

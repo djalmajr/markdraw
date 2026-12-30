@@ -2,7 +2,7 @@ import { onSettled } from "solid-js";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import * as m from "@markdraw/i18n";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { isSupportedFile } from "@markdraw/core/utils.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { readTree } from "./fs.ts";
@@ -280,8 +280,10 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
         return;
       }
 
-      // Handle as a single file — use its parent directory as root.
-      if (!isSupportedFile(entry.name)) {
+      // Handle as a single file — use its parent directory as root. The
+      // tree's rule, with "Show All Files" as it stands: .html and
+      // .excalidraw drop as they open from the tree.
+      if (!isListedInTree(entry.name, state.showAllFiles())) {
         toastFailed(droppedPath);
         return;
       }
@@ -306,7 +308,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
 
   return (droppedPath: string) => {
     const { entry, parentDir } = droppedFile(droppedPath);
-    if (isSupportedFile(entry.name)) {
+    if (isListedInTree(entry.name, state.showAllFiles())) {
       state.pushRecentFile({ entry, rootName: displayNameOf(parentDir), rootPath: parentDir });
     }
     const run = queue.then(() => open(droppedPath));

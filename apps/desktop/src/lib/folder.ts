@@ -152,9 +152,8 @@ interface ColdStartDeps {
   giveBackUnsaved?: () => Promise<void>;
   /** The saved folders are final: settle the tab session and activate. */
   settleSession: () => void;
-  /** The file passed on the command line, if any. */
-  getStartupFile: () => Promise<string | null>;
-  openStartupFile: (path: string) => Promise<void>;
+  /** The files of the command line, if any. */
+  openStartupFiles: () => Promise<void>;
 }
 
 /**
@@ -181,8 +180,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
     console.warn("Could not settle the saved tabs:", e);
   }
   try {
-    const file = await deps.getStartupFile();
-    if (file) await deps.openStartupFile(file);
+    await deps.openStartupFiles();
   } catch {
     // No args or command not available
   }

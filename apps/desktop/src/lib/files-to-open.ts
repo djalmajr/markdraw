@@ -19,17 +19,24 @@ export function createFilesToOpen(open: (path: string) => Promise<unknown>) {
   /** The ones this page opened, or is opening. */
   const seen = new Set<string>();
 
-  /** No other page gets this file. */
+  /** No other page gets this file. The path leaves `seen` in every case:
+   *  a failed tell must not keep the file unopenable from outside for ever. */
   function settle(path: string): void {
     seen.add(path);
-    setTimeout(() => {
-      invoke("file_opened", { path })
-        .then(() => seen.delete(path))
-        .catch((error: unknown) => console.error("Failed to tell that a file is open:", error));
+    setTimeout(async () => {
+      try {
+        await invoke("file_opened", { path });
+      } catch (error) {
+        console.error("Failed to tell that a file is open:", error);
+      } finally {
+        seen.delete(path);
+      }
     }, SAVED_MS);
   }
 
   async function openAndSettle(path: string): Promise<void> {
+    // The event and the kept file can ask for the same file: it opens once.
+    if (seen.has(path)) return;
     seen.add(path);
     try {
       await open(path);
@@ -41,8 +48,10 @@ export function createFilesToOpen(open: (path: string) => Promise<unknown>) {
   return {
     open: openAndSettle,
     settle,
-    startup: (isFile: (path: string) => boolean): Promise<string | null> =>
-      invoke<string[]>("get_startup_args").then((args) => args.find((arg) => !arg.startsWith("-") && isFile(arg)) ?? null),
+    /** The arguments of this start, in the order of the command line.
+     *  Rust already dropped flags and empty arguments; the type rule is
+     *  not applied here, so a refused type is told by the opener. */
+    startup: (): Promise<string[]> => invoke<string[]>("get_startup_args"),
     /** The files a second start sent and this page did not hear about. */
     sent: async (): Promise<SentFile[]> =>
       ((await invoke<SentFile[] | undefined>("files_sent_to_open")) ?? []).filter(({ path }) => !seen.has(path)),
