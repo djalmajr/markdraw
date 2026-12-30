@@ -100,6 +100,8 @@ const CODE_START = /^[&*!]*[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|\?\.|::|->)[A-Za-z0-
 /** What goes on after a value in a program with no spaces: `n,this.line=1`. */
 const CODE_AFTER = /[,;)}\]].*[=:(]|===|=>|&&|\|\|/;
 const TYPE_NAME = /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/;
+/** What is before the `(` of a call or of a test. */
+const BEFORE_CODE = /(?:[A-Za-z0-9_$\])]|\b(?:if|elif|while|for|switch|catch|return|await)[ \t]{1,8})$/;
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$.]*$/;
 
 /** Not a password, though it has a digit or a sign: a path or an address, a
@@ -210,7 +212,7 @@ export const GLUED_LENGTH = 12;
 /** A name, its closing quote (with its bars, in JSON inside JSON), and what is
  *  between it and the value. In Markdown the name can be bold or code, and the value
  *  the next cell of a table. */
-const NAMED = new RegExp(String.raw`(${NAMES}|${CLOUD_NAMES})(\\*["']|${"`"}|\*{1,2}|_{1,2})?(\s*)(=>|:=|[:=|])((?:\*{1,2}|_{1,2})\s)?(\s*)`, "gi");
+const NAMED = new RegExp(String.raw`(${NAMES}|${CLOUD_NAMES})(\\*["']|${"`"}|\*{1,3}|_{1,3}|~~|==)?(\s*)(=>|[:=|])((?:\*{1,3}|_{1,3}|~~|==)\s)?(\s*)`, "gi");
 const isWord = (char: string): boolean => /^[A-Za-z0-9_]$/.test(char);
 
 /** The name with what is glued before it (`DB_PASSWORD`, `config.accessToken`). */
@@ -225,11 +227,37 @@ function wholeName(text: string, at: number, end: number): { from: number; name:
   return { from, name: text.slice(from, end) };
 }
 
-/** Whether bold or italic with `_` starts before the name at `at`, in the same words. */
+/** Whether bold or italic with `_` starts before the name at `at`, in the same words.
+ *  The words can have a letter with an accent, a slash or a comma in them. A run
+ *  of `_` opens only with no letter, digit or `_` before it and no space after
+ *  it; it closes only when one is open, so a closing mark never counts as an
+ *  opening one (`foo_ password_:`). The limit of 64 counts characters. */
 function opensWith(text: string, at: number, underscores: string): boolean {
   let from = at;
-  while (from > 0 && at - from < 64 && /[A-Za-z0-9 ._-]/.test(text[from - 1]!)) from -= 1;
-  return new RegExp(`(?:^|[^A-Za-z0-9_])${underscores}(?:[A-Za-z0-9]|$)`).test(text.slice(from, at));
+  let seen = 0;
+  while (from > 0 && seen < 64 && /[\p{L}\p{N} ._\-/,]/u.test(text[from - 1]!)) {
+    from -= 1;
+    seen += 1;
+  }
+  const slice = text.slice(from, at);
+  const word = (char: string | undefined): boolean => char !== undefined && /[\p{L}\p{N}_]/u.test(char);
+  let open = false;
+  for (let i = 0; i < slice.length;) {
+    if (slice[i] !== "_") {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < slice.length && slice[end] === "_") end += 1;
+    // Inside a word it is no mark: the name can be the end of one (`_DB_PASSWORD_:`).
+    const isInWord = word(slice[i - 1]) && (end >= slice.length || word(slice[end]));
+    if (end - i === underscores.length && !isInWord) {
+      if (!open && !word(slice[i - 1]) && (end >= slice.length || slice[end] !== " ")) open = true;
+      else if (open) open = false;
+    }
+    i = end;
+  }
+  return open;
 }
 
 /** Where a text in quotes ends. `bars` are the ones before its opening quote: in
@@ -352,7 +380,10 @@ function readNamed(text: string, match: RegExpExecArray, at: number, line: Conne
   }
   if (sign.length > 1) return null;
 
-  if (/[=>:]/.test(text[at] ?? "")) return null;
+  // `Password: ==hunter2x9==` is a value between marks, not a comparison:
+  // only a pair of `=` followed by a value counts. `==Password:==` is a
+  // mark after the sign, and the bold group takes it.
+  if (/[=>:]/.test(text[at] ?? "") && !/^==[^\s]/.test(text.slice(at, at + 3))) return null;
   if (inConnection) {
     // ODBC has a value with signs in braces.
     const start = text[at] === "{" ? at + 1 : at;
@@ -367,6 +398,11 @@ function readNamed(text: string, match: RegExpExecArray, at: number, line: Conne
   if (!long && (isStandIn(run) || CODE_START.test(run))) return null;
   const today = readAt(TODAY_AT, text, at).length;
   let value = long ? "" : run;
+  // A `>` ends a value only when a `<` before the name, in the same line, is
+  // still open. A password that ends in `>` (`Zx81!Qw9>`) keeps its sign.
+  if (value.endsWith(">") && /<[^>\n]*$/.test(text.slice(Math.max(0, text.lastIndexOf("\n", from - 1) + 1), from))) {
+    value = value.slice(0, -1);
+  }
   while (/[,;.:]$/.test(value) || (/[)\]}]$/.test(value) && !/[([{]/.test(value))) value = value.slice(0, -1);
   if (isStandIn(value)) return null;
   // `token: CancellationToken;` is a type.
@@ -375,28 +411,62 @@ function readNamed(text: string, match: RegExpExecArray, at: number, line: Conne
   if (plain && today >= TODAY_LENGTH && today >= value.length) return whole(at + today);
   if (sameLine && !isOnlyMarkers(value)) {
     if (hasMarker(value)) return isAroundMarker(value) ? alone(at, at + value.length) : null;
-    const code = CODE_AFTER.test(value) || (next === ";" || next === ")") && IDENTIFIER.test(value);
-    if (!code && isPassword(value, name, false)) return alone(at, at + value.length);
+    // `(DB_PASSWORD=…)` is an assignment in brackets, not a call: a `)` after
+    // it ends the bracket. `read(…` is a call, and `if (…` is code too.
+    const paren = text[from - 1] === "(" && !BEFORE_CODE.test(text.slice(Math.max(0, from - 17), from - 1));
+    const code = CODE_AFTER.test(value) || (next === ";" || next === ")") && IDENTIFIER.test(value) && !(paren && next === ")");
+    // Between `==` and `==`, the marks are not part of the value.
+    const judged = value.startsWith("==") && value.endsWith("==") && value.length > 4 ? value.slice(2, -2) : value;
+    if (!code && isPassword(judged, name, false)) return alone(at, at + value.length);
   }
   return plain && today >= TODAY_LENGTH ? whole(at + today) : null;
 }
 
 /** The value in the cell after the one of the name: `| Password | … |`. */
 function readCell(text: string, from: number, at: number, name: string): Span | null {
-  if (!/\|[ \t]{1,8}(?:`|\*{1,2})?$/.test(text.slice(Math.max(0, from - 11), from))) return null;
+  if (!/\|[ \t]{1,8}(?:`|\*{1,3}|_{1,3}|~~|==)?$/.test(text.slice(Math.max(0, from - 11), from))) return null;
   // A row starts with its bar. In `type A = B | Password | C1 |` there is none.
   const near = text.slice(Math.max(0, from - 256), from);
   if ((from > 256 && !near.includes("\n")) || !/^[ \t]*\|/.test(near.slice(near.lastIndexOf("\n") + 1))) return null;
-  CELL_AT.lastIndex = at;
-  const cell = CELL_AT.exec(text);
-  if (!cell || !/\s/.test(text[at - 1]!)) return null;
-  const value = cell[2]!;
-  const start = at + cell[1]!.length;
-  if (isOnlyMarkers(value)) return null;
-  if (hasMarker(value)) return isAroundMarker(value) ? { start, end: start + value.length } : null;
+  if (!/\s/.test(text[at - 1]!)) return null;
+  // A run up to a space, with an escaped sign (`\*`) inside it. A bar is an
+  // escape only before a sign of ASCII punctuation, as in CommonMark: a path
+  // (`C:\temp\file2`) ends the run at its first bar. The bar after the cell
+  // ends it, as before.
+  let end = at;
+  while (end < text.length && !/\s/.test(text[end]!)) {
+    if (text[end] === "\\" && end + 1 < text.length && /[A-Za-z0-9]/.test(text[end + 1]!)) break;
+    end += text[end] === "\\" && end + 1 < text.length ? 2 : 1;
+  }
+  if (!/^[ \t]{1,64}\|/.test(text.slice(end, end + 65))) return null;
+  let raw = text.slice(at, end);
+  if (raw.includes("|") || raw.includes('"') || raw.includes("'")) return null;
+  let start = at;
+  if (raw.length >= 2 && raw.startsWith("`") && raw.endsWith("`")) {
+    start += 1;
+    end -= 1;
+    raw = raw.slice(1, -1);
+  }
+  if (isOnlyMarkers(raw)) return null;
+  if (hasMarker(raw)) return isAroundMarker(raw) ? { start, end } : null;
+  const value = cellInner(raw);
   // The name of a variable (`S3_TOKEN`), also with its value, is what a manual has here.
   if (/[()[\]{}<>]|^[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:=|$)/.test(value) || !isPassword(value, name, false)) return null;
-  return { start, end: start + value.length };
+  return { start, end };
+}
+
+/** The value of a cell with no code around it: backticks and a pair of the same
+ *  marks (`**`, `~~`, `==`, `***`) taken off, and a sign that was escaped
+ *  (`\*`) read as itself. A mark on one end only stays, and `isPassword`
+ *  decides. */
+function cellInner(raw: string): string {
+  let value = raw;
+  if (value.length >= 2 && value.startsWith("`") && value.endsWith("`")) value = value.slice(1, -1);
+  value = value.replace(/\\([^A-Za-z0-9])/g, "$1");
+  const open = /^([*_~=~]+)/.exec(value)?.[1];
+  const close = /([*_~=~]+)$/.exec(value)?.[1];
+  if (open && close && open === close && open.split("").every((char) => char === open[0]) && value.length > open.length + close.length) return value.slice(open.length, -close.length);
+  return value;
 }
 
 /** Where a secret starts that a text stops in the middle of, at its end, or -1. Below
@@ -423,7 +493,7 @@ const OLD_TAILS = [
 const TAILS = [
   new RegExp(String.raw`${BEFORE}((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$`),
   /:\/\/[^\s:@/?#"'`<>\\]*:([^\s/?#"'`<>\\]+)$/,
-  new RegExp(String.raw`(?:${NAMES}|${CLOUD_NAMES})(?:\\*["']|${"`"}|\*{1,2}|_{1,2})?\s*(?:=>|:=|[:=|])(?:(?:\*{1,2}|_{1,2})\s)?\s*(?:\\*["'${"`"}])?([^\s\x85"'${"`"}]+)$`, "i"),
+  new RegExp(String.raw`(?:${NAMES}|${CLOUD_NAMES})(?:\\*["']|${"`"}|\*{1,3}|_{1,3}|~~|==)?\s*(?:=>|:=|[:=|])(?:(?:\*{1,3}|_{1,3}|~~|==)\s)?\s*(?:\\*["'${"`"}])?([^\s\x85"'${"`"}]+)$`, "i"),
 ];
 
 /** The rest of a value that had a key in it. A marker after another name is the
@@ -436,7 +506,6 @@ const RUN_AT = /[^\s"'`\\]{0,257}/y;
 const QUERY_AT = /[^\s"'`\\&#]{0,257}/y;
 const CONNECTION_AT = /[^\s"'`\\;]{0,1024}/y;
 const BRACES_AT = /[^\s"'`\\}]{0,1024}/y;
-const CELL_AT = /(`?)([^\s|"'`\\]{1,256})`?[ \t]{1,64}\|/y;
 function readAt(pattern: RegExp, text: string, at: number): string {
   pattern.lastIndex = at;
   return pattern.exec(text)![0];

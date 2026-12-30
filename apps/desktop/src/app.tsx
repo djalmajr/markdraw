@@ -72,7 +72,6 @@ import {
   loadAIConfig,
   loadUserAIConfig,
   mutateUserAIConfig,
-  AIUserConfigInvalidError,
   applyMcpServerChange,
   type McpServerChange,
   type McpServerInput,
@@ -100,18 +99,17 @@ import {
   type McpServerStatus,
 } from "./lib/ai-mcp.ts";
 import {
-  approveDiscovered,
-  dedupeDiscovered,
+  discoveredDecision,
   discoverMcpServers,
-  discoveryToolsFor,
   getImportOpenCodeMcps,
-  isApproved,
+  isDiscoveredApproved,
   serverIdentity,
   setImportOpenCodeMcps,
   toMcpServerConfig,
-  withConfigHashes,
   type DiscoveredEntry,
 } from "./lib/mcp-discovery.ts";
+import { createMcpGestureQueue } from "./lib/mcp-gesture-queue.ts";
+import { createMcpDiscoveryController, type ListedServer } from "./lib/mcp-discovery-controller.ts";
 import {
   buildSkillContextForPrompt,
   dedupeSkills,
@@ -177,13 +175,16 @@ import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
+import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
+import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
+import type { ExternalOpenReason } from "./lib/external-open.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
 import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
-import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
+import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
@@ -195,10 +196,7 @@ import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } fr
 import { createFilesToOpen } from "./lib/files-to-open.ts";
 import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
 import { createUnsavedBack } from "./lib/unsaved-back.ts";
-import {
-  replayPendingOpenFiles,
-  requestPendingOpenFile,
-} from "./lib/pending-open-files.ts";
+import { createPendingOpenFiles } from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
@@ -544,6 +542,16 @@ export function App() {
 
   // ── Settings modal (DJA-15) ────────────────────────────────────────────
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The pending-servers notice asks for the MCP page, also while the settings
+  // are open. The dialog gives the request back as soon as it shows the page,
+  // so the next plain open goes to the last visited one.
+  const [settingsSectionRequest, setSettingsSectionRequest] = createSignal<
+    { section: "mcp" } | undefined
+  >(undefined);
+  function openSettingsMcp(): void {
+    setSettingsSectionRequest({ section: "mcp" });
+    setSettingsOpen(true);
+  }
   const [indexingTier, setIndexingTier] = createSignal<IndexingTier>(
     getStoredIndexingTier(),
   );
@@ -1205,13 +1213,20 @@ export function App() {
     }
     try {
       const path = await savePlanArtifact(
-        { restoreSecrets: fileTextAi, writeFile },
+        { restoreSecrets: fileTextAi, createFile, writeFile },
         root,
         content,
       );
       console.info(`[plan] saved ${path}`);
     } catch (e) {
       console.error("[plan] failed to save:", e);
+      const isOutside = nameRefusalOf(e, "").reason === "outside";
+      showToast({
+        title: m.ai_plan_not_saved(),
+        description: isOutside ? m.ai_plan_outside() : m.ai_plan_in_chat(),
+        variant: "error",
+        duration: 8000,
+      });
     }
   }
 
@@ -1297,51 +1312,26 @@ export function App() {
     }
   }
 
-  // Re-read the open roots' (+ global) MCP configs from the tools whose provider
-  // is connected, dedupe, then auto-connect the global ones and any project ones
-  // already approved. Pending project servers are surfaced (not connected) for an
-  // explicit "Approve". Latest-wins so rapid provider/root changes don't race.
-  const discoveryGuard = createGenerationGuard();
+  /** Gestures on one server run in order; different servers run in parallel. */
+  const mcpGestures = createMcpGestureQueue();
+
+  // Discovery and the answers to it live in the controller, which only
+  // starts connections — the end of one and the status read happen in
+  // refreshMcpStatuses, outside the gesture queue.
+  let discoveredController: ReturnType<typeof createMcpDiscoveryController> | undefined;
   async function refreshDiscoveredMcp(): Promise<void> {
-    const isLatest = discoveryGuard.begin();
-    const roots = Array.from(rootPaths().values());
-    const providerKinds: Record<string, string> = Object.fromEntries(
-      Object.entries(aiConfig().provider).map(([id, p]) => [id, p.kind]),
-    );
-    const tools = discoveryToolsFor({
-      connected: connectedProviders(),
-      providerKinds,
-      importOpenCode: importOpenCode(),
-    });
-    let entries: DiscoveredEntry[];
-    try {
-      const raw = await discoverMcpServers(roots, tools);
-      const existing = new Set((aiConfig().mcp ?? []).map(serverIdentity));
-      entries = await withConfigHashes(dedupeDiscovered(raw, existing));
-    } catch (e) {
-      console.warn("[mcp] discovery failed:", e);
-      return;
-    }
-    if (!isLatest()) return;
-    setDiscoveredMcp(entries);
-    // Connect what's allowed, skipping anything already live (no re-spawn). Fire
-    // in PARALLEL and don't await — each connect is bounded by a Rust-side
-    // timeout, so one misbehaving server can't stall the others or the UI. The
-    // cards render immediately from `discoveredMcp`; status fills in as connects
-    // land.
-    const live = new Set(mcpStatuses().filter((s) => s.connected).map((s) => s.id));
-    const toConnect = entries.filter(
-      (e) =>
-        (e.scope === "global" || (!!e.root && isApproved(e.root, e.configHash))) &&
-        !live.has(e.id),
-    );
-    void Promise.allSettled(
-      toConnect.map((e) =>
-        connectMcpServer(toMcpServerConfig(e)).catch((err) =>
-          console.warn(`[mcp] discovered connect failed for "${e.id}":`, err),
-        ),
-      ),
-    ).then(() => refreshMcpStatuses());
+    await discoveredController?.refresh();
+  }
+  async function approveDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.allow(id);
+    await refreshMcpStatuses();
+  }
+  async function denyDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.deny(id);
+    await refreshMcpStatuses();
+  }
+  async function revokeDiscoveredMcp(id: string): Promise<void> {
+    await discoveredController?.revoke(id);
     await refreshMcpStatuses();
   }
 
@@ -1359,25 +1349,59 @@ export function App() {
     }
   }
 
-  /** Approve a pending project-scoped discovered server, then connect it. */
-  async function approveDiscoveredMcp(id: string): Promise<void> {
-    const entry = discoveredMcp().find((e) => e.id === id);
-    if (!entry?.root) return;
-    approveDiscovered(entry.root, entry.configHash);
-    try {
-      await connectMcpServer(toMcpServerConfig(entry));
-    } catch (e) {
-      console.warn(`[mcp] approve+connect failed for "${id}":`, e);
-    }
-    await refreshMcpStatuses();
-    setDiscoveredMcp((d) => [...d]); // bump so pendingApproval recomputes
-  }
-
   function toggleImportOpenCode(on: boolean): void {
     setImportOpenCode(on);
     setImportOpenCodeMcps(on);
   }
   const [rootPaths, setRootPaths] = createSignal<Map<string, string>>(new Map());
+  const PENDING_NOTICED_KEY = "markdraw-mcp-pending-noticed";
+  const LISTED_MCP_KEY = "markdraw-mcp-listed";
+  discoveredController = createMcpDiscoveryController({
+    discover: discoverMcpServers,
+    existingIdentities: () => new Set((aiConfig().mcp ?? []).map(serverIdentity)),
+    roots: () => Array.from(rootPaths().values()),
+    providerKinds: () =>
+      Object.fromEntries(Object.entries(aiConfig().provider).map(([id, p]) => [id, p.kind])),
+    connected: () => connectedProviders(),
+    importOpenCode: () => importOpenCode(),
+    connect: connectMcpServer,
+    disconnect: disconnectMcpServer,
+    listStatuses: listMcpServers,
+    onEntries: setDiscoveredMcp,
+    onBump: () => setDiscoveredMcp((d) => [...d]),
+    notice: (count) => {
+      showToast({
+        title: count === 1
+          ? m.settings_mcp_pending_notice_one()
+          : m.settings_mcp_pending_notice({ count }),
+        action: { label: m.settings_mcp_pending_open(), onAction: openSettingsMcp },
+        duration: 10000,
+      });
+    },
+    seenPending: {
+      load: () => {
+        try { return JSON.parse(localStorage.getItem(PENDING_NOTICED_KEY) ?? "[]") as string[]; }
+        catch { return []; }
+      },
+      save: (hashes) => {
+        try { localStorage.setItem(PENDING_NOTICED_KEY, JSON.stringify(hashes)); }
+        catch { /* the notice may repeat on the next discovery */ }
+      },
+    },
+    getEntries: () => discoveredMcp(),
+    queue: mcpGestures,
+    // Of this run of the app: it stays when the page loads again, and goes with the window.
+    listed: {
+      load: () => {
+        try { return JSON.parse(sessionStorage.getItem(LISTED_MCP_KEY) ?? "[]") as ListedServer[]; }
+        catch { return []; }
+      },
+      save: (servers) => {
+        try { sessionStorage.setItem(LISTED_MCP_KEY, JSON.stringify(servers)); }
+        catch { /* only a server that leaves its file during a reload stays */ }
+      },
+    },
+  });
   const [mcpServerMaskSecrets, setMcpServerMaskSecrets] = createSignal(true);
   const mcpApprovals = createMcpApprovalQueue((response) => invoke("mcp_approval_respond", { response }));
   // Approvals render inside the AI panel now: a request that arrives while
@@ -1484,43 +1508,49 @@ export function App() {
     return server;
   }
 
-  /** Surface a refused ai.json write from the MCP paths, which the settings
-   *  dialog calls fire-and-forget (no error slot to render into). Returns true
-   *  when the toast already told the user; any other failure still propagates. */
-  function reportAiConfigWriteFailure(e: unknown): boolean {
-    if (!(e instanceof AIUserConfigInvalidError)) return false;
-    showToast({ title: e.message, variant: "error", duration: 8000 });
-    return true;
+  /** Surface a refused ai.json write from the MCP paths with no error slot
+   *  (remove/toggle are fire-and-forget from the card). Any failure is told
+   *  once here; the save form handles its own errors inline instead. */
+  function reportMcpWriteFailure(e: unknown, kind: "remove" | "toggle"): void {
+    const reason = e instanceof Error ? e.message : String(e);
+    showToast({
+      title: kind === "remove"
+        ? m.settings_mcp_remove_failed({ reason })
+        : m.settings_mcp_toggle_failed({ reason }),
+      variant: "error",
+      duration: 8000,
+    });
   }
 
   async function saveMcpServer({ isNew, ...input }: McpServerInput & { isNew?: boolean }): Promise<void> {
-    let server: MCPServerConfig | undefined;
-    let idTaken = false;
-    try {
+    return mcpGestures.enqueue(input.id, async () => {
+      let server: MCPServerConfig | undefined;
+      let idTaken = false;
       // A edição preserva os cabeçalhos já gravados dentro da fila, e não a
       // partir do `aiConfig()` que a UI tinha ao abrir o formulário.
+      // A write failure propagates to the form, which shows it and keeps the
+      // typed values; it is told exactly once, there.
       server = await persistMcpServers({ kind: "upsert", input }, (user) => {
         // The file can have a server that the list on the screen does not.
         idTaken = !!isNew && (user.mcp ?? []).some((s) => s.id === input.id);
         return idTaken;
       });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    if (idTaken) throw MCP_ID_TAKEN;
-    // The form waits for the write, not for the connection.
-    if (server) void connectSavedMcpServer(server);
+      if (idTaken) throw MCP_ID_TAKEN;
+      // The form waits for the write, not for the connection, which starts here and
+      // not in a turn of its own: a gesture that came meanwhile would go before it.
+      if (server) connectSavedMcpServer(server);
+    });
   }
 
-  async function connectSavedMcpServer(server: MCPServerConfig): Promise<void> {
-    try {
-      if (server.enabled !== false) await connectMcpServer(server);
-      else await disconnectMcpServer(server.id);
-    } catch (e) {
-      console.warn(`[mcp] connect failed for "${server.id}":`, e);
+  /** Start the connection effect only: the call registers the gesture, so
+   *  the queue moves on while the connection is still being made. */
+  function connectSavedMcpServer(server: MCPServerConfig): void {
+    if (server.enabled !== false) {
+      void connectMcpServer(server).catch((e) =>
+        console.warn(`[mcp] connect failed for "${server.id}":`, e));
+    } else {
+      void disconnectMcpServer(server.id).catch(() => {});
     }
-    await refreshMcpStatuses();
   }
 
   // Last interactive-authorize error per server id (consent denied, registration
@@ -1532,59 +1562,56 @@ export function App() {
    *  the browser), then refresh so the now-connected server shows its tools. A
    *  failed flow surfaces its reason on the card instead of failing silently. */
   async function authorizeMcpServerById(id: string): Promise<void> {
-    const server =
-      (aiConfig().mcp ?? []).find((s) => s.id === id) ??
-      (() => {
-        const discovered = discoveredMcp().find((s) => s.id === id);
-        return discovered ? toMcpServerConfig(discovered) : undefined;
-      })();
-    if (!server) return;
-    setMcpAuthErrors((m) => {
-      const next = new Map(m);
-      next.delete(id);
-      return next;
+    let login: Promise<void> | undefined;
+    await mcpGestures.enqueue(id, () => {
+      const explicit = (aiConfig().mcp ?? []).find((s) => s.id === id);
+      const discovered = explicit ? undefined : discoveredMcp().find((s) => s.id === id);
+      // A discovered server with no recorded "yes" must not connect, even
+      // via the sign-in flow.
+      if (discovered && !isDiscoveredApproved(discovered)) return;
+      const server = explicit ?? (discovered ? toMcpServerConfig(discovered) : undefined);
+      if (!server) return;
+      setMcpAuthErrors((m) => {
+        const next = new Map(m);
+        next.delete(id);
+        return next;
+      });
+      // Start only: the login can take minutes, and the next gesture does not wait
+      // for it. The card does, below: one login at a time.
+      login = authorizeMcpServer(server).then(() => {}, (e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e);
+        setMcpAuthErrors((m) => new Map(m).set(id, message));
+        console.warn(`[mcp] authorize failed for "${id}":`, e);
+      });
     });
-    try {
-      await authorizeMcpServer(server);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setMcpAuthErrors((m) => new Map(m).set(id, message));
-      console.warn(`[mcp] authorize failed for "${id}":`, e);
-    }
+    await login;
     await refreshMcpStatuses();
   }
 
   async function removeMcpServer(id: string): Promise<void> {
-    try {
-      await persistMcpServers({ kind: "remove", id });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    try {
-      await disconnectMcpServer(id);
-    } catch {
-      // not connected
-    }
+    await mcpGestures.enqueue(id, async () => {
+      try {
+        await persistMcpServers({ kind: "remove", id });
+      } catch (e) {
+        reportMcpWriteFailure(e, "remove");
+        return;
+      }
+      void disconnectMcpServer(id).catch(() => {});
+    });
     await refreshMcpStatuses();
   }
 
   async function toggleMcpServer(id: string, enabled: boolean): Promise<void> {
-    let server: MCPServerConfig | undefined;
-    try {
-      server = await persistMcpServers({ kind: "setEnabled", id, enabled });
-    } catch (e) {
-      if (!reportAiConfigWriteFailure(e)) throw e;
-      return;
-    }
-    if (server) {
+    await mcpGestures.enqueue(id, async () => {
+      let server: MCPServerConfig | undefined;
       try {
-        if (server.enabled !== false) await connectMcpServer(server);
-        else await disconnectMcpServer(id);
+        server = await persistMcpServers({ kind: "setEnabled", id, enabled });
       } catch (e) {
-        console.warn(`[mcp] toggle failed for "${id}":`, e);
+        reportMcpWriteFailure(e, "toggle");
+        return;
       }
-    }
+      if (server) connectSavedMcpServer(server);
+    });
     await refreshMcpStatuses();
   }
 
@@ -1618,8 +1645,7 @@ export function App() {
       e.scope === "global" || (!!e.root && openRoots.has(e.root)),
     ).map((e) => {
       const st = statuses.get(e.id);
-      const pendingApproval =
-        e.scope === "project" && !!e.root && !isApproved(e.root, e.configHash);
+      const decision = discoveredDecision(e);
       return {
         id: e.id,
         name: e.name,
@@ -1636,7 +1662,8 @@ export function App() {
           tools: [...new Set(e.sources.map((s) => s.tool))],
           scope: e.scope,
         },
-        pendingApproval,
+        pendingApproval: decision === "pending",
+        decision,
       };
     });
     return [...explicit, ...discovered];
@@ -2241,21 +2268,24 @@ export function App() {
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
   // With `draft` the file is that draft, just saved: it opens in the pane of the
-  // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
+  // draft, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | "type" | "hidden"> {
-    const normalized = absolutePath.replace(/\\/g, "/");
+  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | ExternalOpenReason> {
+    const normalized = absolutePath.replace(/\\/g, "/").replace(/(?<=[^/:])\/+$/, "");
+    // A folder opens as a workspace, as one that is dropped on the window.
+    if (!draft && await readTree(normalized).then(() => true, () => false)) {
+      return (await folder.openFolderPath(normalized)) || "unreadable";
+    }
     const lastSlash = normalized.lastIndexOf("/");
-    if (lastSlash < 0) return false;
+    if (lastSlash < 0) return draft ? false : "unreadable";
     const dirPath = normalized.slice(0, lastSlash);
     const fileName = normalized.slice(lastSlash + 1);
-    // A draft can be of any type that the tree lists, which is every one with "Show
-    // All Files": it opens as a click there does.
-    if (!(draft ? state.showAllFiles() || isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return "type";
+    // The tree's rule, with "Show All Files" as it stands.
+    if (!isListedInTree(fileName, state.showAllFiles())) return "type";
 
     const found = await findInWorkspaces(normalized, dirPath);
-    if (typeof found === "string") return found === "hidden" ? "hidden" : false;
+    if (typeof found === "string") return draft ? (found === "hidden" ? "hidden" : false) : found;
     const { entry, rootId } = found;
 
     // The split may have closed during the dialog or while the folder was read.
@@ -2268,7 +2298,9 @@ export function App() {
       pane.tabs.updateTabContent(before.id, { diskChange: saved });
       flush();
     }
-    await tabActions.openFile(entry, rootId, draft !== undefined, true, pane);
+    // Fixed, as with a double click in the tree: the next one of the same request does
+    // not take its place.
+    await tabActions.openFile(entry, rootId, true, true, pane);
     flush();
     const tab = pane.tabs.findTabByFile(entry.path, rootId);
     if (tab && !tab.needsLoad && tab.diskChange !== saved) return true;
@@ -2288,16 +2320,19 @@ export function App() {
       draft.onBack();
       tabActions.activateTab(pane, draft.tab.id);
     }
-    return false;
+    return draft ? false : "unreadable";
   }
 
   /** The entry of a file, in the open workspace it is in (the innermost one), or
-   *  in its own folder, opened as a workspace. "hidden": the folder was read now,
-   *  and its tree does not have the file, which is there. "unopened": the folder or
-   *  the file could not be read, so nothing is known about the tree. */
+   *  in its own folder, opened as a workspace. "hidden": read, but the tree does
+   *  not have it. "missing": the disk says there is no file. "unreadable": the
+   *  folder or the file could not be read. */
   async function findInWorkspaces(path: string, dirPath: string) {
     // Another program may have taken it away.
-    const notListed = async () => "text" in await folder.documentDisk.read(path) ? "hidden" : "unopened";
+    const notListed = async (): Promise<"hidden" | "missing" | "unreadable"> => {
+      const found = await folder.documentDisk.read(path);
+      return "text" in found ? "hidden" : found.missing ? "missing" : "unreadable";
+    };
     const prefix = (root: string) => (root.endsWith("/") ? root : `${root}/`);
     const rootId = Array.from(rootPaths().keys())
       .filter((root) => path.startsWith(prefix(root)))
@@ -2309,22 +2344,24 @@ export function App() {
         // Newer than the tree, which the watcher may still be about to read.
         const wasRead = await folder.refreshRoot(rootId);
         entry = state.findEntryByPath(inside, rootId);
-        if (!entry && !wasRead && rootId === dirPath) return "unopened";
+        if (!entry && !wasRead && rootId === dirPath) return "unreadable";
       }
       if (entry) return { entry, rootId };
       // Hidden or ignored there: only a workspace of its own can show it.
       if (rootId === dirPath) return await notListed();
     }
-    if (!(await folder.openFolderPath(dirPath))) return "unopened";
+    if (!(await folder.openFolderPath(dirPath))) return "unreadable";
     const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
     let entry = entryNow();
     if (!entry) {
       // Another open of the folder may have read it before the file was there.
-      if (!(await folder.refreshRoot(dirPath))) return "unopened";
+      if (!(await folder.refreshRoot(dirPath))) return "unreadable";
       entry = entryNow();
     }
     return entry ? { entry, rootId: dirPath } : await notListed();
   }
+
+  const externalRefusals = createExternalOpenToastReporter();
 
   // Cold start (also a webview reload, e.g. Vite HMR in dev): reopen the saved
   // roots, settle the tab session, then honor a file argument. The sequence is
@@ -2348,38 +2385,34 @@ export function App() {
         const keep = folder.savedRootIds();
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
       },
-      getStartupFile: async () => {
-        // It may be the file that ends the page: the notice names it.
-        if (safeOpening) return null;
-        return await filesToOpen.startup(isSupportedFile);
+      openStartupFiles: async () => {
+        // One of them may be the file that ends the page: the notice names them.
+        if (safeOpening) return;
+        for (const path of await filesToOpen.startup()) pendingOpenFiles.request(path);
       },
-      openStartupFile: (path) => filesToOpen.open(path),
     }).then(async () => {
       // The safe page settles first the ones that it only names.
       await closedFilesTold;
-      // Sent while the page was dead, or before this one listened.
-      for (const { path } of await filesToOpen.sent()) openSentFile(path);
+      // Sent while the page was dead: through the one queue, in order.
+      for (const { path } of await filesToOpen.sent()) {
+        pendingOpenFiles.request(path);
+      }
     }).catch((error: unknown) => console.error("Failed to open the files sent to the app:", error));
   });
 
-  const filesToOpen = createFilesToOpen((path) => openFileByAbsolutePath(path));
-  const openSentFile = (path: string) => requestPendingOpenFile(path, filesToOpen.open, isConfirmOpen);
+  const filesToOpen = createFilesToOpen(async (path) => {
+    externalRefusals.record(path, await openFileByAbsolutePath(path));
+  });
+  const pendingOpenFiles = createPendingOpenFiles({
+    open: filesToOpen.open,
+    isDialogOpen: isConfirmOpen,
+    onQuiet: () => externalRefusals.flush(),
+  });
 
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
-    const unlisten = listen<string>("open-file", (event) => {
-      // MRK-131 slice 2 F1: behind an open confirmation the request is
-      // QUEUED (arrival order), not dropped — it replays once the dialog
-      // settles (pending-open-files.ts); with no dialog open it opens at
-      // once, as today.
-      openSentFile(event.payload);
-    });
-    // The queued requests replay on every settle: one at a time, in order,
-    // while no dialog is open; a dialog reopening mid-replay leaves the
-    // remaining items for the next settle.
-    const stopReplay = onConfirmSettled(() => {
-      void replayPendingOpenFiles(filesToOpen.open, isConfirmOpen);
-    });
+    const unlisten = listen<string>("open-file", (event) => pendingOpenFiles.request(event.payload));
+    const stopReplay = onConfirmSettled(() => void pendingOpenFiles.replay());
     return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
 
@@ -2479,8 +2512,10 @@ export function App() {
       navigator.platform.startsWith("Win")
         ? `http://markdraw-preview.${token}.preview.localhost`
         : `markdraw-preview://${token}`,
+    rootPath: (rootId: string) => rootPaths().get(rootId),
     async register(rootId: string, fileRelPath: string) {
-      const rootPath = rootPaths().get(rootId);
+      // `rootPath` tells when to register again.
+      const rootPath = untrack(() => rootPaths().get(rootId));
       if (!rootPath) return null;
       // The Rust side picks the serving directory (the file's own dir for a
       // self-rooted SPA, the workspace folder for a relative document) by
@@ -2924,12 +2959,13 @@ export function App() {
    *  was dead, and does open. */
   async function tellClosedFiles(): Promise<void> {
     const sent = await filesToOpen.sent();
+    // Only the ones the app would open: a refused type is told by its
+    // notice, not named here.
     const asked = [
-      await filesToOpen.startup(isSupportedFile),
+      ...(await filesToOpen.startup()).filter((path) => isListedInTree(path, state.showAllFiles())),
       ...sent.filter(({ tried }) => tried).map(({ path }) => path),
     ];
-    for (const path of asked) {
-      if (path === null) continue;
+    for (const path of [...new Set(asked)]) {
       filesToOpen.settle(path);
       if (!closedFiles.has(path)) closedFiles.set(path, path);
     }
@@ -4232,6 +4268,8 @@ export function App() {
       onSelectAiModel={selectAiModel}
       onOpenSettings={() => setSettingsOpen(true)}
       settingsOpen={settingsOpen()}
+      settingsSectionRequest={settingsSectionRequest()}
+      onSettingsSectionShown={() => setSettingsSectionRequest(undefined)}
       onSettingsClose={() => setSettingsOpen(false)}
       aiProviders={aiProviders()}
       aiMaskedApiKeys={maskedApiKeys()}
@@ -4290,6 +4328,8 @@ export function App() {
       onToggleMcpServer={toggleMcpServer}
       onAuthorizeMcpServer={authorizeMcpServerById}
       onApproveMcpServer={approveDiscoveredMcp}
+      onDenyMcpServer={denyDiscoveredMcp}
+      onRevokeMcpServer={revokeDiscoveredMcp}
       importOpenCodeMcps={importOpenCode()}
       onImportOpenCodeMcpsChange={toggleImportOpenCode}
       showRecentHistory={true}

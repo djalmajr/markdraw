@@ -524,6 +524,54 @@ describe("SettingsDialog", () => {
     expect(onAuthorizeMcpServer).toHaveBeenCalledWith("discovered:memory");
   });
 
+  it("a pending discovered server offers Allow and Don't allow", async () => {
+    const onApproveMcpServer = vi.fn();
+    const onDenyMcpServer = vi.fn();
+    const { baseElement } = setup({
+      onApproveMcpServer,
+      onDenyMcpServer,
+      mcpServers: [{
+        id: "discovered:mem", name: "mem", transport: "http", enabled: true, connected: false,
+        url: "https://m/mcp", decision: "pending",
+        discovered: { tools: ["claude"], scope: "global" },
+      }],
+    });
+    openMcpSection(baseElement);
+    const buttons = [...baseElement.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons).toContain("Allow");
+    expect(buttons).toContain("Don't allow");
+    fireEvent.click([...baseElement.querySelectorAll("button")].find((b) => b.textContent === "Allow")!);
+    flush();
+    expect(onApproveMcpServer).toHaveBeenCalledWith("discovered:mem");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    flush();
+    fireEvent.click([...baseElement.querySelectorAll("button")].find((b) => b.textContent === "Don't allow")!);
+    flush();
+    expect(onDenyMcpServer).toHaveBeenCalledWith("discovered:mem");
+  });
+
+  it("a denied discovered server can be allowed again; an allowed one can be taken back", () => {
+    const onApproveMcpServer = vi.fn();
+    const onRevokeMcpServer = vi.fn();
+    const { baseElement } = setup({
+      onApproveMcpServer,
+      onRevokeMcpServer,
+      mcpServers: [
+        { id: "discovered:denied", name: "denied", transport: "http", enabled: true, connected: false, url: "https://d/mcp", decision: "denied", discovered: { tools: ["claude"], scope: "global" } },
+        { id: "discovered:ok", name: "ok", transport: "http", enabled: true, connected: true, url: "https://o/mcp", decision: "allowed", discovered: { tools: ["codex"], scope: "project" } },
+      ],
+    });
+    openMcpSection(baseElement);
+    const allow = [...baseElement.querySelectorAll("button")].find((b) => b.textContent === "Allow")!;
+    fireEvent.click(allow);
+    flush();
+    expect(onApproveMcpServer).toHaveBeenCalledWith("discovered:denied");
+    const revoke = [...baseElement.querySelectorAll("button")].find((b) => b.textContent === "Take back")!;
+    fireEvent.click(revoke);
+    flush();
+    expect(onRevokeMcpServer).toHaveBeenCalledWith("discovered:ok");
+  });
+
   it("a stdio server card renders the name and the mono command subtitle", () => {
     const { baseElement } = setup({
       mcpServers: [
@@ -1005,6 +1053,26 @@ describe("SettingsDialog last visited section (MRK-86)", () => {
     const { baseElement } = setup();
     expect(navTab(baseElement, /^AI assistant$/).getAttribute("aria-selected")).toBe("true");
     expect(baseElement.querySelector(".settings-models-search")).not.toBeNull();
+  });
+
+  it("a request for a page counts once, and also while the dialog is open", () => {
+    localStorage.setItem(LAST_SECTION_KEY, "keybindings");
+    const [request, setRequest] = createSignal<{ section: "mcp" } | undefined>({ section: "mcp" });
+    // As the app: the same request is there for each dialog that opens.
+    const host = () => ({ get sectionRequest() { return request(); }, onSectionShown: () => { setRequest(undefined); } });
+    const selected = (dialog: HTMLElement) => dialog.querySelector('[role="tab"][aria-selected="true"]')!.textContent;
+    const first = setup(host());
+    flush();
+    expect(selected(first.baseElement)).toBe("MCP servers");
+    fireEvent.click(navTab(first.baseElement, /^About$/));
+    flush();
+    setRequest({ section: "mcp" });
+    flush();
+    expect(selected(first.baseElement)).toBe("MCP servers");
+    cleanup();
+    const second = setup(host());
+    flush();
+    expect(selected(second.baseElement)).toBe("About");
   });
 
   it("an explicit initialSection still overrides the stored section", () => {
@@ -1745,28 +1813,35 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
     expect(screen.getAllByText(/^ID: /).map((el) => el.textContent)).toEqual(["ID: files", "ID: files-2"]);
   });
 
-  it("the button works again after a write that fails for another reason", async () => {
-    // Nobody takes the error of a click: the page reports it, as in the app.
-    const reported: unknown[] = [];
-    const others = process.listeners("unhandledRejection");
-    process.removeAllListeners("unhandledRejection");
-    process.on("unhandledRejection", (error) => void reported.push(error));
-    try {
-      const onSaveMcpServer = vi.fn(async () => {}).mockRejectedValueOnce(new Error("disk full"));
-      openForm({ onSaveMcpServer });
-      fill("one");
-      tap(submit());
-      await settle();
-      expect(reported.map(String)).toEqual(["Error: disk full"]);
-      expect(id()).toHaveProperty("value", "one");
-      expect(submit().disabled).toBe(false);
-      tap(submit());
-      expect(onSaveMcpServer).toHaveBeenCalledTimes(2);
-      await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
-    } finally {
-      process.removeAllListeners("unhandledRejection");
-      for (const listener of others) process.on("unhandledRejection", listener);
-    }
+  it("a write that fails for another reason says why in the form, keeps the typed values, and the button works again", async () => {
+    const onSaveMcpServer = vi.fn(async () => {}).mockRejectedValueOnce(new Error("disk full"));
+    openForm({ onSaveMcpServer });
+    fill("one");
+    tap(submit());
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("The server could not be saved: disk full"));
+    expect(id()).toHaveProperty("value", "one");
+    expect(submit().disabled).toBe(false);
+    tap(submit());
+    expect(onSaveMcpServer).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("a failure that comes after its form was left is said once, outside the form", async () => {
+    render(() => <Toaster />);
+    const ends: { ok: () => void; fail: () => void }[] = [];
+    const onSaveMcpServer = vi.fn((_server: unknown) => new Promise<void>((resolve, reject) => {
+      ends.push({ ok: resolve, fail: () => reject(new Error("disk full")) });
+    }));
+    openForm({ onSaveMcpServer });
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    ends[0]!.fail();
+    await waitFor(() => expect(screen.getByText("The server could not be saved: disk full")).toBeTruthy());
+    expect(id()).toHaveProperty("value", "two");
+    toast.dismiss();
+    flush();
   });
 
   // Last: the announcer of the toasts, an empty alert, stays on the page.

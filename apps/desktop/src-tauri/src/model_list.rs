@@ -528,6 +528,7 @@ async fn run_models_command_in(
         .stderr(Stdio::null())
         .env("PATH", cli_path_env_for(binary))
         .kill_on_drop(true);
+    crate::child_env::start_at_home(cmd.as_std_mut());
     ProcessTree::configure(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|_| spawn_failed())?;
@@ -1500,6 +1501,18 @@ mod tests {
                 }
             }
             run_models_command(bin, max, Duration::from_secs(secs)).await
+        }
+
+        #[tokio::test]
+        async fn starts_in_the_home_of_the_person() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = fake_cli(dir.path(), "where", "pwd -P", "cd");
+            let shown = run(&bin, 4096, 10).await.unwrap();
+            let home = crate::child_env::home_in_the_variables();
+            assert_eq!(
+                Path::new(shown.trim()).canonicalize().unwrap(),
+                home.canonicalize().unwrap()
+            );
         }
 
         #[tokio::test]

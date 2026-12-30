@@ -333,31 +333,57 @@ fn is_pdf_name(name: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
+/// The folders that nobody had and a dialog needed, to open there. They leave with it,
+/// when they are empty: the person can cancel, or choose another place. The save that
+/// comes after makes the ones that it needs.
+#[derive(Default)]
+struct MadeFolders(Vec<PathBuf>);
+
+impl MadeFolders {
+    fn make(dir: &Path) -> Self {
+        let missing = dir.ancestors().take_while(|folder| !folder.exists());
+        let missing = missing.map(Path::to_path_buf).collect();
+        let _ = std::fs::create_dir_all(dir);
+        Self(missing)
+    }
+}
+
+impl Drop for MadeFolders {
+    fn drop(&mut self) {
+        for folder in &self.0 {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 /// How the save dialog opens: what it filters, and where.
 struct SaveDialog {
     filter: (&'static str, &'static [&'static str]),
     folder: Option<PathBuf>,
+    made: MadeFolders,
 }
 
 impl SaveDialog {
     fn new(default_dir: Option<&str>, default_name: &str) -> Self {
         let is_pdf = is_pdf_name(default_name);
-        let folder = default_dir.map(|dir| {
-            // Ensure the suggested directory exists so the dialog opens into it
-            // (e.g. a not-yet-created `.markdraw/chats`). Best-effort. The one of an
-            // open PDF was there; when it is gone, it must not come back empty.
-            if !is_pdf {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // Through the components: Windows wants its own separator.
-            Path::new(dir).components().collect()
-        });
+        // Through the components: Windows wants its own separator.
+        let folder: Option<PathBuf> = default_dir.map(|dir| Path::new(dir).components().collect());
+        // The dialog opens only in a folder that is there (`.markdraw/chats` may not be).
+        // The one of an open PDF was there; when it is gone, it must not come back empty.
+        let made = match &folder {
+            Some(folder) if !is_pdf => MadeFolders::make(folder),
+            _ => MadeFolders::default(),
+        };
         let filter: (_, &[_]) = if is_pdf {
             ("PDF", &["pdf"])
         } else {
             ("Markdown", &["md", "markdown"])
         };
-        Self { filter, folder }
+        Self {
+            filter,
+            folder,
+            made,
+        }
     }
 }
 
@@ -368,7 +394,12 @@ async fn save_file_dialog(
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let SaveDialog { filter, folder } = SaveDialog::new(default_dir.as_deref(), &default_name);
+    // `_made` stays until the person answered.
+    let SaveDialog {
+        filter,
+        folder,
+        made: _made,
+    } = SaveDialog::new(default_dir.as_deref(), &default_name);
     let mut builder = app.dialog().file().set_file_name(&default_name);
     if let Some(folder) = folder {
         builder = builder.set_directory(folder);
@@ -2041,6 +2072,40 @@ async fn hide_main_window(window: tauri::Window, app: AppHandle) -> Result<(), S
     window.hide().map_err(|e| e.to_string())
 }
 
+/// Takes the main window off the screen for the end of the app, before the wait for
+/// the servers. Only on the main thread, with the call of the system: the one of Tauri
+/// is a message to this thread, which it would read after that wait.
+pub(crate) fn hide_for_the_end<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    if let Ok(window) = window.gtk_window() {
+        use gtk::prelude::WidgetExt;
+        window.hide();
+        // The request waits in a buffer that is only sent when GTK runs again.
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.flush();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(window) = window.ns_window() {
+        let window = window as *mut objc2::runtime::AnyObject;
+        let nobody: Option<&objc2::runtime::AnyObject> = None;
+        // SAFETY: the main thread, and the window lives until the app ends.
+        let _: () = unsafe { objc2::msg_send![window, orderOut: nobody] };
+        // The system does it at the end of this turn of the loop, after that wait.
+        // SAFETY: a method of the class that takes and gives nothing.
+        let _: () = unsafe { objc2::msg_send![objc2::class!(CATransaction), flush] };
+    }
+    #[cfg(windows)]
+    if let Ok(window) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        // SAFETY: the thread of the window, which lives until the app ends.
+        unsafe { ShowWindow(window.0, SW_HIDE) };
+    }
+}
+
 async fn show_window(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
@@ -2570,10 +2635,11 @@ pub fn run() {
     // shared/preserved — no fallback to the Mock provider.
     #[cfg(not(debug_assertions))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // When a second instance opens with file args, emit an event
             // so the frontend can navigate to the file.
-            if let Some(path) = argv.get(1) {
+            let arguments = argv.into_iter().skip(1);
+            for path in files_to_open::named_files(arguments, std::path::Path::new(&cwd)) {
                 // Kept too: no page hears the event while it is dead.
                 app.state::<FilesToOpen>().send(path.clone());
                 let _ = app.emit("open-file", path.clone());
@@ -2751,7 +2817,10 @@ pub fn run() {
         .manage(std::sync::Arc::new(mcp_server::Registry::default()))
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
-        .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
+        .manage(FilesToOpen::new(files_to_open::named_files(
+            std::env::args().skip(1),
+            &std::env::current_dir().unwrap_or_default(),
+        )))
         .manage(page_rule::PageEnds::default())
         .manage(UnsavedText::default())
         .manage(SystemQuit::default())
@@ -2867,6 +2936,9 @@ pub fn run() {
         // still has a listener.
         _app.state::<page_rule::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
+            // The text is saved and the questions were answered: every way out that
+            // calls `exit` meets here.
+            hide_for_the_end(_app);
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();
             if let Some(endpoint) = _app
@@ -2895,12 +2967,11 @@ pub fn run() {
         // We forward the path to the frontend via an event.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { ref urls } = _event {
-            for url in urls {
-                if let Ok(path) = url.to_file_path() {
-                    if let Some(path_str) = path.to_str() {
-                        let _ = _app.emit("open-file", path_str.to_string());
-                    }
-                }
+            // Kept too: no page hears the event while it is dead, and the
+            // next page replays what is kept until it is open.
+            let paths = files_to_open::keep_opened(&_app.state::<FilesToOpen>(), urls);
+            for path in &paths {
+                let _ = _app.emit("open-file", path.clone());
             }
         }
         // macOS Dock click after a close that hid the window while no

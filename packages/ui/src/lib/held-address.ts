@@ -191,7 +191,8 @@ function written({ text: address, attribute }: Address): string | null {
   if (words.some((word) => !clean.every((text) => text.includes(word)))) return null;
 
   // The codes of the address can write an escape, which a program reads after them:
-  // a key can be in it, and no search sees it.
+  // a key can be in it, and no search sees it. `rest` is read after `decoded`,
+  // so a code in the address (`a/%5C...`) can have written the sign by now.
   if (!url && rest.includes("\\")) return null;
   const end = rest.includes("\\") ? "/…" : cut(plainly(rest.slice(0, 500)), 120);
   // What the codes of one wrote is no site.
@@ -200,7 +201,8 @@ function written({ text: address, attribute }: Address): string | null {
     // `bank.test/a.png` is a file of the folder, and looks like a site.
     return /^[^./?#]/.test(end) ? `./${end}` : end;
   }
-  // The browser makes the letters of a site small, and no search finds a key then.
+  // The browser writes another host than the one in the text (a host that is a
+  // number, for example), and no search finds a key in the one it writes.
   if (site.includes(KEY) && url.hostname !== name.toLowerCase()) return null;
   let host = site.includes(KEY) ? site.toLowerCase() : url.hostname;
   if (host.length > MAX_HOST) host = `…${host.slice(-MAX_HOST)}`;
@@ -220,10 +222,32 @@ function listed(value: string): string[] {
 type CanShow = (address: string) => boolean;
 const inDocument: CanShow = (address) => isSure(address) || RELATIVE.test(address);
 
+/** A `javascript:` address written with character codes in an attribute the
+ *  parser already read: percent codes, or `\x` / `\u` escapes. */
+function isCodedScript(value: string): boolean {
+  if (isScript(value) || isScript(withoutCodes(value))) return true;
+  const unescaped = value.replace(/\\u\{([0-9a-f]+)\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi,
+    (whole: string, braced: string | undefined, hex4: string | undefined, hex2: string | undefined) => {
+      // A number that is no letter is left as it is: `String.fromCodePoint`
+      // throws above `0x10FFFF`, and one bad attribute must not end the check.
+      const code = Number.parseInt(braced ?? hex4 ?? hex2!, 16);
+      return code <= 0x10FFFF ? String.fromCodePoint(code) : whole;
+    });
+  return isScript(unescaped);
+}
+
+function attributesRunScript(elements: Iterable<Element>): boolean {
+  for (const el of elements) {
+    // In the text of a title, for example, it runs nothing.
+    for (const { name, value } of el.attributes) if (!NEVER_LOADS.test(name.toLowerCase()) && isCodedScript(value)) return true;
+  }
+  return false;
+}
+
 /** Whether the page can run a script, or can be read in two ways. A script can change
  *  every address after the parser here read it, so in doubt this says that it can. */
 function canChange(texts: string, elements: Element[]): boolean {
-  return RUNS.test(texts) || elements.some((el) =>
+  return RUNS.test(texts) || attributesRunScript(elements) || elements.some((el) =>
     /^(?:i?frame|object|embed)$/.test(el.localName)
     && ["src", "data"].some((name) => OWN_SCHEME.test(el.getAttribute(name)?.replace(/[\t\r\n]/g, "") ?? "")));
 }
@@ -245,14 +269,46 @@ function inPage(html: string, elements: Element[]): CanShow {
 
 const noFinding = (): Finding => ({ values: [], shown: new Map(), hidden: new Set() });
 
+/** Whether `el` really loads the address of this attribute (HTML standard): a
+ *  `src` in a `div`, a `poster` in an `img`, or the `href` of a `link` that
+ *  only names the page load nothing, and in doubt this says that it does not. */
+function loadsAddress(el: Element, kind: string): boolean {
+  const tag = el.localName.toLowerCase();
+  const rel = el.getAttribute("rel")?.toLowerCase().split(/\s+/) ?? [];
+  switch (kind) {
+    case "src":
+      return ["script", "img", "iframe", "frame", "embed", "video", "audio", "source", "track"].includes(tag)
+        || (tag === "input" && el.getAttribute("type")?.toLowerCase() === "image");
+    case "href":
+      if (tag === "link") return ["stylesheet", "preload", "modulepreload", "prefetch", "prerender", "icon", "shortcut", "mask-icon", "apple-touch-icon", "apple-touch-icon-precomposed", "manifest"].some((name) => rel.includes(name));
+      return ["image", "use", "feimage"].includes(tag);
+    case "xlink:href":
+      return ["image", "use", "feimage"].includes(tag);
+    case "poster":
+      return tag === "video";
+    case "background":
+      // The HTML standard's rendering section: the background attribute loads
+      // on body, table, thead, tbody, tfoot, tr, td and th. SVG has none.
+      return ["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"].includes(tag);
+    case "data":
+      return tag === "object";
+    case "srcset":
+      return tag === "img" || tag === "source";
+    case "imagesrcset":
+      return tag === "link" && rel.includes("preload");
+    default:
+      return false;
+  }
+}
+
 /** Puts an attribute with a key in the notice: its addresses, or only that it is one more. */
 function addAttribute(to: Finding, el: Element, name: string, value: string, canShow: CanShow): void {
   to.values.push(value);
   const kind = name.toLowerCase();
-  const isList = /^(?:image)?srcset$/.test(kind);
-  // A base loads nothing.
-  const isOne = ONE_ADDRESS.test(kind) && el.localName !== "base";
-  const all = isList ? listed(value).filter((text) => around(text)) : isOne ? [value] : [];
+  const isList = kind === "srcset" || kind === "imagesrcset";
+  // Only an element that really loads the attribute can be named.
+  const isOne = ONE_ADDRESS.test(kind) && loadsAddress(el, kind);
+  const all = isList && loadsAddress(el, kind) ? listed(value).filter((text) => around(text)) : isOne ? [value] : [];
   if (all.length === 0) to.hidden.add(value);
   for (const text of all) {
     if (canShow(text)) to.shown.set(URL.canParse(text) ? new URL(text).href : text, { text, attribute: value });
@@ -387,6 +443,9 @@ function createNotice(finding: Finding): HTMLElement {
 /** Puts a notice where each held address of `root` would load. The table of
  *  contents has no place for one: there it is the text of the image. */
 function hold(root: ParentNode): Map<string, Finding> {
+  // A `javascript:` written with character codes in an attribute the parser
+  // already read makes the page one that can run a script: name no address.
+  const canShow: CanShow = attributesRunScript(root.querySelectorAll("*")) ? () => false : inDocument;
   const places = new Map<Element, { finding: Finding; keep: boolean }>();
   for (const el of root.querySelectorAll("*")) {
     const attributes = heldAttributes(el, document.baseURI);
@@ -402,7 +461,7 @@ function hold(root: ParentNode): Map<string, Finding> {
     }
     const known = places.get(place);
     const finding = known?.finding ?? noFinding();
-    for (const { name, value } of attributes) addAttribute(finding, el, name, value, inDocument);
+    for (const { name, value } of attributes) addAttribute(finding, el, name, value, canShow);
     if (program) addProgram(finding, el.textContent!);
     places.set(place, { finding, keep: keep && (known?.keep ?? true) });
   }

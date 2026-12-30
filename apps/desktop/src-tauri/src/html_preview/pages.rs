@@ -573,6 +573,228 @@ fn the_pages_of_a_folder_work_in_chromium() {
     pages_of_a_folder(&session, |steps| in_chromium(app.handle(), steps));
 }
 
+/// A page that loads a script, a picture, a style and a font from its own
+/// folder and from the other folder, and says what came of each. A font has no
+/// file that loads: the request itself is the measure, in the request log.
+const PROBE: &str = r#"<!doctype html><body><i></i><script type="module">
+    const { own, other } = await (await fetch("./places.json")).json();
+    const add = (tag, over) => new Promise((done) => {
+        const element = Object.assign(document.createElement(tag), over);
+        element.onload = () => done(element);
+        element.onerror = () => done(null);
+        document.body.append(element);
+    });
+    const script = async (at) => {
+        delete window.word;
+        await add("script", { src: at });
+        return window.word ?? "nothing";
+    };
+    const image = async (at) => {
+        const image = await add("img", { src: at });
+        return image ? `${image.naturalWidth}x${image.naturalHeight}` : "nothing";
+    };
+    const style = async (at) => {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        await new Promise((done) => { link.onload = () => done(true); link.onerror = () => done(false); link.href = at; document.head.append(link); });
+        const width = getComputedStyle(document.querySelector("i")).width;
+        link.remove();
+        return width;
+    };
+    const font = async (at) => {
+        const face = new FontFace("ProbeFont", `url(${at})`);
+        document.fonts.add(face);
+        try { await face.load(); return "loaded"; } catch { return "failed"; }
+    };
+    const found = {};
+    found.script = [await script(`./script.js`), await script(`${other}/script.js`)];
+    found.image = [await image("./pic.svg"), await image(`${other}/pic.svg`)];
+    found.style = [await style("./style.css"), await style(`${other}/style.css`)];
+    found.font = [await font("./font.woff2"), await font(`${other}/font.woff2`)];
+    parent.postMessage(JSON.stringify(found), "*");
+    </script>"#;
+
+/// A page that loads only its own folder, for the isolated frame.
+const SUB: &str = r#"<!doctype html><body><i></i><script>
+    const add = (tag, over) => new Promise((done) => {
+        const element = Object.assign(document.createElement(tag), over);
+        element.onload = () => done(element);
+        element.onerror = () => done(null);
+        document.body.append(element);
+    });
+    (async () => {
+        const script = async () => { delete window.word; await add("script", { src: "./script.js" }); return window.word ?? "nothing"; };
+        const image = async () => { const image = await add("img", { src: "./pic.svg" }); return image ? `${image.naturalWidth}x${image.naturalHeight}` : "nothing"; };
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        await new Promise((done) => { link.onload = () => done(true); link.onerror = () => done(false); link.href = "./style.css"; document.head.append(link); });
+        parent.postMessage(JSON.stringify({ script: await script(), image: await image(), style: getComputedStyle(document.querySelector("i")).width }), "*");
+    })();
+    </script>"#;
+
+/// A page that shows its own files, and the other folder's, in frames with
+/// `sandbox` and no `allow-same-origin`, made by a script: the frames'
+/// origins are their own.
+const ISOLATED: &str = r#"<!doctype html><body><script type="module">
+    const { other } = await (await fetch("./places.json")).json();
+    const make = (src) => {
+        const frame = Object.assign(document.createElement("iframe"), { sandbox: "allow-scripts", src });
+        document.body.append(frame);
+        return frame;
+    };
+    const own = make("sub.html");
+    const oth = make(`${other}/sub.html`);
+    const got = new Map();
+    addEventListener("message", (event) => {
+        if (event.source === own.contentWindow) got.set("own", event.data);
+        else if (event.source === oth.contentWindow) got.set("other", event.data);
+        if (got.size === 2) parent.postMessage(JSON.stringify({ own: JSON.parse(got.get("own")), other: JSON.parse(got.get("other")) }), "*");
+    });
+    </script>"#;
+
+/// The same, with the frame written in the page.
+const ISOLATED_WRITTEN: &str = r#"<!doctype html><body>
+    <iframe sandbox="allow-scripts" src="sub.html"></iframe><script>
+    const frame = document.querySelector("iframe");
+    addEventListener("message", (event) => { if (event.source === frame.contentWindow) parent.postMessage("written " + event.data, "*"); });
+    </script>"#;
+
+/// What a page gets of its own folder and of the other one, and what the
+/// isolated frame gets. The request log is the measure of what each engine
+/// sent with each request.
+fn cross_folder_loads<R: Runtime, M: Manager<R>>(
+    session: &Session<M>,
+    run: impl Fn(&Steps) -> Steps,
+) {
+    for folder in ["one", "two"] {
+        let width = if folder == "one" { 7 } else { 9 };
+        session.write(
+            &format!("{folder}/script.js"),
+            &format!("window.word = '{folder}'"),
+        );
+        session.write(
+            &format!("{folder}/pic.svg"),
+            "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'/>",
+        );
+        session.write(
+            &format!("{folder}/style.css"),
+            &format!("i {{ width: {width}px; display: block }}"),
+        );
+        session.write(&format!("{folder}/font.woff2"), "font");
+        session.write(&format!("{folder}/probe.html"), PROBE);
+        session.write(&format!("{folder}/sub.html"), SUB);
+        session.write(&format!("{folder}/isolated.html"), ISOLATED);
+        session.write(&format!("{folder}/isolated-written.html"), ISOLATED_WRITTEN);
+    }
+    let one = session.open("one", "probe.html");
+    let two = session.open("two", "probe.html");
+    let isolated = session.open("one", "isolated.html");
+    let isolated_written = session.open("two", "isolated-written.html");
+    for (own, target) in [("one", &two), ("two", &one)] {
+        session.write(
+            &format!("{own}/places.json"),
+            &serde_json::json!({ "own": own, "other": target.origin }).to_string(),
+        );
+    }
+    let steps = vec![
+        vec![address(&one)],
+        vec![address(&two)],
+        vec![address(&isolated)],
+        vec![address(&isolated_written)],
+    ];
+    let said = run(&steps);
+    let page = |step: usize| -> serde_json::Value { serde_json::from_str(&said[step][0]).unwrap() };
+    println!("CROSS-FOLDER said: {said:?}");
+    println!("CROSS-FOLDER requests:\n{}", drain_request_log().join("\n"));
+    // A page that knows the other address loads nothing from it; its own
+    // folder still answers, and the font request of each is only counted
+    // (the file is no font, so it fails either way). WebKitGTK 2.54 sends
+    // neither Sec-Fetch nor Referer on a subresource and does not enforce
+    // the resource policy on this scheme, so there the other folder still
+    // loads: the gap, measured. Chromium closes it.
+    for (step, own, other, width) in [(0, "one", "two", "7px"), (1, "two", "one", "9px")] {
+        let other = if session.windows { "nothing" } else { other };
+        let other_width = if session.windows {
+            "auto"
+        } else if own == "one" {
+            "9px"
+        } else {
+            "7px"
+        };
+        assert_eq!(
+            page(step)["script"],
+            serde_json::json!([own, other]),
+            "{own}"
+        );
+        assert_eq!(
+            page(step)["image"],
+            serde_json::json!(["8x6", if session.windows { "nothing" } else { "8x6" }]),
+            "{own}"
+        );
+        assert_eq!(
+            page(step)["style"],
+            serde_json::json!([width, other_width]),
+            "{own}"
+        );
+        assert_eq!(
+            page(step)["font"],
+            serde_json::json!(["failed", "failed"]),
+            "{own}"
+        );
+    }
+    // The isolated frame of a folder that uses one keeps its own files, and
+    // gets nothing of the other folder. In Chromium, `one` has used one
+    // (its `isolated.html` was served), and `two` has not yet: the frame of
+    // `one` loads `one` and nothing of `two`, and the written frame of
+    // `two` loads `two`. In WebKitGTK its assets do not load at all, as
+    // they did before this wall.
+    if session.windows {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&said[2][0]).unwrap(),
+            serde_json::json!({
+                "own": { "script": "one", "image": "8x6", "style": "7px" },
+                "other": { "script": "nothing", "image": "nothing", "style": "auto" },
+            })
+        );
+        assert_eq!(
+            said[3][0],
+            r#"written {"script":"two","image":"8x6","style":"9px"}"#
+        );
+    } else {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&said[2][0]).unwrap(),
+            serde_json::json!({
+                "own": { "script": "nothing", "image": "nothing", "style": "auto" },
+                "other": { "script": "nothing", "image": "nothing", "style": "auto" },
+            })
+        );
+        assert_eq!(
+            said[3][0],
+            r#"written {"script":"nothing","image":"nothing","style":"auto"}"#
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a display"]
+fn a_page_gets_nothing_of_another_folder_by_load_in_webkit() {
+    in_its_own_program(|| {
+        let (app, window) = real_app();
+        cross_folder_loads(&Session::new(&app, false), |steps| {
+            in_webkit(&window, steps)
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires Chromium"]
+fn a_page_gets_nothing_of_another_folder_by_load_in_chromium() {
+    let app = mock();
+    cross_folder_loads(&Session::new(&app, true), |steps| {
+        in_chromium(app.handle(), steps)
+    });
+}
+
 fn mock() -> tauri::App<tauri::test::MockRuntime> {
     crate::page_access::guard(tauri::test::mock_builder())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))

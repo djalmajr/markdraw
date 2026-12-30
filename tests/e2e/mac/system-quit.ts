@@ -11,8 +11,8 @@
 //
 // It starts and ends only the app it is given. It empties the storage of
 // `app.markdraw-e2e`.
-import { chmodSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { check, DRAFT, EDITOR, READY_MS, until, type App } from "../session-end/app.ts";
 
 /** Asks the process to end, as the Dock does. Resolves to "true" when it was sent.
@@ -38,6 +38,60 @@ async function askToEnd(pid: number, justBefore?: () => Promise<void>): Promise<
 async function ask(app: App, justBefore?: () => Promise<void>): Promise<void> {
   const said = await askToEnd(app.pid, justBefore);
   if (said !== "true") throw new Error(`The system did not send the request: ${said}`);
+}
+
+/** Connects a server that ends by nothing. The file has the numbers of it and of its program. */
+async function stubbornServer(app: App): Promise<string> {
+  await app.open();
+  const file = join(app.file, "..", "server");
+  const config = { id: "stubborn", transport: "stdio", command: process.execPath, args: [join(import.meta.dir, "../session-end/stubborn-server.mjs"), file] };
+  const start = Date.now();
+  await app.read(`window.__connected = ""; window.__TAURI_INTERNALS__.invoke("ai_mcp_connect", ${JSON.stringify({ config })}).then((status) => { window.__connected = JSON.stringify(status); }, (error) => { window.__connected = "refused: " + error; }); return true;`);
+  const answer = String(await until("the answer about the server", 60_000, () => app.read("return window.__connected;")));
+  if (!answer.includes('"connected":true')) throw new Error(`the server after ${Date.now() - start} ms: ${answer}`);
+  await until("the program of the server", 20_000, () => existsSync(file));
+  return file;
+}
+
+/** Runs `request` when the window is on the screen, and waits until it left. */
+async function windowLeaves(app: App, request: () => Promise<unknown>): Promise<void> {
+  const script = `ObjC.import("AppKit");
+    ObjC.import("CoreGraphics");
+    const isShown = () => ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)))
+      .some((each) => each.kCGWindowOwnerPID === ${app.pid} && each.kCGWindowLayer === 0);
+    const until = (done) => { const end = Date.now() + 10000; while (Date.now() < end) { if (done()) return true; delay(0.02); } return false; };
+    const seen = until(isShown);
+    console.log("ready");
+    [seen, until(() => !isShown())].join(" ");`;
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "pipe" });
+  // `console.log` of a script writes to the error output.
+  let told = "";
+  const reading = (async () => {
+    for await (const chunk of child.stderr) told += new TextDecoder().decode(chunk);
+  })();
+  await until("the look at the screen", 15_000, () => {
+    if (child.exitCode !== null) throw new Error(told);
+    return told.includes("ready");
+  });
+  await request();
+  const said = (await new Response(child.stdout).text()).trim();
+  await child.exited;
+  await reading;
+  if (said !== "true true") throw new Error(`The window was seen, and it left: ${said} ${told}`);
+}
+
+/** The window goes away at once, and a server that ends by nothing does not hold it. */
+async function hiddenWhileServerLives(app: App, request: () => Promise<unknown>): Promise<string> {
+  const file = await stubbornServer(app);
+  const pids = readFileSync(file, "utf8").split(" ").map(Number);
+  const isRunning = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  if (pids.filter(isRunning).length !== 2) throw new Error(`no server: ${pids.join()}`);
+  await windowLeaves(app, request);
+  // The app waits for them: a window that goes away with it does so when they are gone.
+  if (pids.filter(isRunning).length !== 2) throw new Error("the window stayed until the servers ended");
+  const ms = await app.ends();
+  await until(`the end of the server and its program (the app ended ${ms} ms after its window left)`, 5_000, () => !pids.some(isRunning));
+  return `the window left first, and the app ${ms} ms later with code 0; the server and its program ended too`;
 }
 
 /** Clicks the close button of the window, as the person does. `justBefore` runs when only
@@ -289,4 +343,7 @@ await check("darwin", "mac-quit", {
     await until("the system to know the app", READY_MS, async () => (await askToEnd(app.pid)) === "true");
     return `ended after ${await app.ends()} ms`;
   },
+  "stubborn-server-hidden": (app) => hiddenWhileServerLives(app, () => ask(app)),
+  // "Quit" of the app itself, which does not come through the system.
+  "stubborn-server-hidden-quit": (app) => hiddenWhileServerLives(app, () => app.bridge.emit("system-quit", 0)),
 });

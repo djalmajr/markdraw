@@ -37,6 +37,7 @@ const {
   saveAIConfig,
 } = await import("./ai-config.ts");
 const { withProviderSelection } = await import("./ai-provider-merge.ts");
+const { createMcpGestureQueue } = await import("./mcp-gesture-queue.ts");
 
 const appSource = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
 
@@ -47,9 +48,10 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
   const names = [
     "saveAiProvider",
     "persistMcpServers",
-    "reportAiConfigWriteFailure",
+    "reportMcpWriteFailure",
     "saveMcpServer",
     "connectSavedMcpServer",
+    "authorizeMcpServerById",
     "removeMcpServer",
     "toggleMcpServer",
   ];
@@ -82,6 +84,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
       current = await loadAIConfig();
     },
     showToast: () => {},
+    mcpGestures: createMcpGestureQueue(),
     MCP_ID_TAKEN: "id-taken",
     refreshMcpStatuses: async () => {},
     connectMcpServer: async () => {},
@@ -466,6 +469,73 @@ describe("MCP dentro da fila (sonda da revisão) — F1", () => {
   });
 });
 
+describe("gestures on one server, one right after the other (MRK-367)", () => {
+  const saved = { id: "a", transport: "stdio", command: "new", enabled: true };
+  /** The effects of `next`, made while the save is still being written. */
+  async function afterASave(next: (app: ReturnType<typeof appHandlers>) => Promise<void>) {
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      connectMcpServer: async ({ id }: { id: string }) => { effects.push(`connect ${id}`); },
+      disconnectMcpServer: async (id: string) => { effects.push(`disconnect ${id}`); },
+    });
+    raw = JSON.stringify({ mcp: [saved] });
+    app.setCurrent(await loadAIConfig());
+    await Promise.all([app.saveMcpServer!(saved as never), next(app)]);
+    return effects;
+  }
+
+  it("a server that is switched off or removed during a save ends disconnected", async () => {
+    expect(await afterASave((app) => app.toggleMcpServer!("a" as never, false as never))).toEqual(["connect a", "disconnect a"]);
+    expect(await afterASave((app) => app.removeMcpServer!("a" as never))).toEqual(["connect a", "disconnect a"]);
+  });
+
+  it("the card waits for the login in the browser, and the next gesture does not", async () => {
+    let finish = () => {};
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      discoveredMcp: () => [],
+      setMcpAuthErrors: () => {},
+      authorizeMcpServer: () => new Promise<void>((done) => { finish = done; }),
+      disconnectMcpServer: async (id: string) => { effects.push(`disconnect ${id}`); },
+    });
+    raw = JSON.stringify({ mcp: [saved] });
+    app.setCurrent(await loadAIConfig());
+    let isOver = false;
+    const login = app.authorizeMcpServerById!("a" as never).then(() => { isOver = true; });
+    await app.toggleMcpServer!("a" as never, false as never);
+    expect(effects).toEqual(["disconnect a"]);
+    expect(isOver).toBe(false);
+    finish();
+    await login;
+    expect(isOver).toBe(true);
+  });
+});
+
+describe("a server that cannot be removed or switched (MRK-253)", () => {
+  it("each failure is told once, with the reason, and nothing is connected or disconnected", async () => {
+    const told: unknown[] = [];
+    const effects: string[] = [];
+    const app = appHandlers({
+      m,
+      showToast: (toast: unknown) => { told.push(toast); },
+      mutateUserAIConfig: async () => { throw new Error("No space left on device"); },
+      connectMcpServer: async (config: { id: string }) => { effects.push(config.id); },
+      disconnectMcpServer: async (id: string) => { effects.push(id); },
+    });
+    await app.removeMcpServer!("a" as never);
+    await app.toggleMcpServer!("a" as never, false as never);
+    const reason = "No space left on device";
+    expect(told).toEqual([
+      expect.objectContaining({ title: m.settings_mcp_remove_failed({ reason }), variant: "error" }),
+      expect.objectContaining({ title: m.settings_mcp_toggle_failed({ reason }), variant: "error" }),
+    ]);
+    expect(m.settings_mcp_remove_failed({ reason })).toContain(reason);
+    expect(effects).toEqual([]);
+  });
+});
+
 describe("saveMcpServer — an id that exists (MRK-247)", () => {
   const input = { id: "a", transport: "stdio", command: "new", enabled: true };
   const save = (app: ReturnType<typeof appHandlers>, server: object) => app.saveMcpServer!(server as never);
@@ -490,6 +560,8 @@ describe("saveMcpServer — an id that exists (MRK-247)", () => {
       },
     });
     await save(app, input);
+    // The connection runs on the same server's queue, behind the write.
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
     expect(stored().map((s) => s.command)).toEqual(["new"]);
     expect(connected).toEqual(["a"]);
   });

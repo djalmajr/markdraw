@@ -56,3 +56,5 @@ something is not measured; that is information, not a failure.
 
 After each version, add a dated summary of its numbers in this
 folder, in a commit of its own.
+
+- [0.30.0](0.30.0.md), 2026-12-30

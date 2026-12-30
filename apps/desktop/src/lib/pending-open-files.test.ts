@@ -1,246 +1,138 @@
-// MRK-131 slice 2 F1 — the second-instance open queue behind a confirmation.
-//
-// The real listener (app.tsx `open-file`) routes every request through
-// `requestPendingOpenFile` and replays through `replayPendingOpenFiles` on
-// every `onConfirmSettled`; these tests drive the extracted functions with a
-// controlled dialog predicate and a recording `open`. The REAL confirm-dialog
-// state side of the contract — the predicate is true from `showFn` until the
-// dialog settles, and the settle subscription fires once per settle with the
-// state already false — is proven with the mounted dialog in
-// packages/ui/src/components/confirm-dialog.vtest.tsx.
+// That the question of the app is open from its first moment to its answer, and that the
+// answer calls `replay` once, is in packages/ui/src/components/confirm-dialog.vtest.tsx.
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
+import { createPendingOpenFiles } from "./pending-open-files.ts";
 
-import { beforeEach, describe, expect, it } from "bun:test";
-import {
-  enqueuePendingOpenFile,
-  replayPendingOpenFiles,
-  requestPendingOpenFile,
-} from "./pending-open-files.ts";
-
-describe("pending open files (MRK-131 slice 2 F1)", () => {
+describe("files that wait to be opened", () => {
   let opened: string[];
-  let dialogOpen: boolean;
-  const isDialogOpen = () => dialogOpen;
-  const open = (path: string) => { opened.push(path); };
+  let isDialogOpen: boolean;
+  let quiet: number;
+  /** Ends the opening of the first file that is still opening. */
+  let opening: (() => void)[];
+  let isSlow: boolean;
+  let onOpen: (path: string) => void;
+  let files: ReturnType<typeof createPendingOpenFiles>;
+  const turns = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
 
   beforeEach(() => {
     opened = [];
-    dialogOpen = false;
+    opening = [];
+    isDialogOpen = false;
+    isSlow = false;
+    quiet = 0;
+    onOpen = () => {};
+    files = createPendingOpenFiles({
+      open: (path) => {
+        opened.push(path);
+        onOpen(path);
+        return isSlow ? new Promise<void>((done) => opening.push(done)) : undefined;
+      },
+      isDialogOpen: () => isDialogOpen,
+      onQuiet: () => { quiet += 1; },
+    });
+  });
+  afterEach(() => { jest.useRealTimers(); });
+
+  it("opens a file at once when there is no question", async () => {
+    files.request("/a.md");
+    await turns();
+    expect(opened).toEqual(["/a.md"]);
   });
 
-  // Review 3 F1 [replay-contract]. Mutation captured: returning the shared
-  // `draining` field instead of the local promise yields null when the drain
-  // finishes synchronously (empty queue / dialog open), and `.then` throws.
-  it("replay always returns a real promise — empty queue and dialog open", async () => {
-    const empty = replayPendingOpenFiles(open, isDialogOpen);
-    expect(empty).toBeInstanceOf(Promise);
-    await empty;
-    dialogOpen = true;
-    enqueuePendingOpenFile("/notes/blocked.md");
-    const blocked = replayPendingOpenFiles(open, isDialogOpen);
-    expect(blocked).toBeInstanceOf(Promise);
-    await blocked;
+  it("opens nothing for an empty request, nor when nothing waits", async () => {
+    for (const path of [null, undefined, ""]) files.request(path);
+    await files.replay();
     expect(opened).toEqual([]);
-    dialogOpen = false;
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/blocked.md"]);
   });
 
-  // Mutation captured: dropping the per-item catch makes a failing open
-  // strand the files behind it and reject the drain unhandled.
-  it("a file that fails to open does not strand the ones behind it", async () => {
-    enqueuePendingOpenFile("/notes/bad.md");
-    enqueuePendingOpenFile("/notes/good.md");
-    const failing = (path: string) => {
-      if (path === "/notes/bad.md") throw new Error("boom");
-      opened.push(path);
-    };
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      await replayPendingOpenFiles(failing, isDialogOpen);
-    } finally {
-      console.error = originalError;
+  it("keeps the files that come behind a question, and opens them in order after its answer", async () => {
+    isDialogOpen = true;
+    files.request("/a.md");
+    files.request("/b.md");
+    await files.replay();
+    expect(opened).toEqual([]);
+    isDialogOpen = false;
+    await files.replay();
+    expect(opened).toEqual(["/a.md", "/b.md"]);
+  });
+
+  it("stops when a file brings a question up, and goes on after its answer", async () => {
+    onOpen = (path) => { isDialogOpen = path === "/a.md"; };
+    files.request("/a.md");
+    files.request("/b.md");
+    await turns();
+    expect(opened).toEqual(["/a.md"]);
+    isDialogOpen = false;
+    await files.replay();
+    expect(opened).toEqual(["/a.md", "/b.md"]);
+  });
+
+  it("opens one at a time, in the order in which they came", async () => {
+    isSlow = true;
+    files.request("/a.md");
+    files.request("/b.md");
+    await turns();
+    // Comes while the first one opens.
+    files.request("/c.md");
+    let isDone = false;
+    void files.replay().then(() => { isDone = true; });
+    for (const expected of [["/a.md"], ["/a.md", "/b.md"], ["/a.md", "/b.md", "/c.md"]]) {
+      await turns();
+      expect(opened).toEqual(expected);
+      expect(isDone).toBe(false);
+      opening.shift()!();
     }
-    expect(opened).toEqual(["/notes/good.md"]);
+    await turns();
+    expect(isDone).toBe(true);
   });
 
-  it("a request with no dialog open opens at once, as today", () => {
-    requestPendingOpenFile("/notes/notes.md", open, isDialogOpen);
-    expect(opened).toEqual(["/notes/notes.md"]);
+  it("opens a file that comes in any turn after the last one", async () => {
+    for (let wait = 0; wait < 8; wait += 1) {
+      opened = [];
+      files.request("/a.md");
+      for (let i = 0; i < wait; i += 1) await Promise.resolve();
+      files.request("/b.md");
+      await turns();
+      expect(opened).toEqual(["/a.md", "/b.md"]);
+    }
   });
 
-  it("an empty payload does nothing", () => {
-    requestPendingOpenFile(null, open, isDialogOpen);
-    requestPendingOpenFile("", open, isDialogOpen);
-    requestPendingOpenFile(undefined, open, isDialogOpen);
-    expect(opened).toEqual([]);
+  it("opens the files behind one that fails", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    onOpen = (path) => { if (path === "/a.md") throw new Error("boom"); };
+    files.request("/a.md");
+    files.request("/b.md");
+    await turns();
+    expect(opened).toEqual(["/a.md", "/b.md"]);
+    error.mockRestore();
   });
 
-  it("a request arriving during a confirmation is queued — not dropped — and opens after Cancel", async () => {
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/notes.md", open, isDialogOpen);
-    // Behind the dialog: nothing opens…
-    expect(opened).toEqual([]);
-    // …Cancel settles: the replay opens the queued request.
-    dialogOpen = false;
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/notes.md"]);
+  it("is quiet 300 ms after the last file, once", async () => {
+    jest.useFakeTimers();
+    files.request("/a.md");
+    await turns();
+    jest.advanceTimersByTime(200);
+    files.request("/b.md");
+    await turns();
+    jest.advanceTimersByTime(299);
+    expect(quiet).toBe(0);
+    jest.advanceTimersByTime(1);
+    expect(quiet).toBe(1);
+    jest.advanceTimersByTime(10_000);
+    expect(quiet).toBe(1);
   });
 
-  it("a request arriving during a confirmation also opens after Discard", async () => {
-    // Discard is another settle of the same dialog — the queue does not
-    // care which choice settled it, only that the dialog is gone.
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/first.md", open, isDialogOpen);
-    dialogOpen = false; // Discard settles
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/first.md"]);
-
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/second.md", open, isDialogOpen);
-    dialogOpen = false; // the next dialog settles too
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/first.md", "/notes/second.md"]);
-  });
-
-  it("two queued requests replay in arrival order", async () => {
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/first.md", open, isDialogOpen);
-    requestPendingOpenFile("/notes/second.md", open, isDialogOpen);
-    dialogOpen = false;
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/first.md", "/notes/second.md"]);
-  });
-
-  it("no request means no replay", async () => {
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual([]);
-  });
-
-  it("a replay while a dialog is open opens nothing — the items wait for the settle", async () => {
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/notes.md", open, isDialogOpen);
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual([]);
-    dialogOpen = false;
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/notes.md"]);
-  });
-
-  it("a dialog opening mid-replay leaves the remaining items for the next settle", async () => {
-    const openThenMaybe = (path: string) => {
-      opened.push(path);
-      if (path === "/notes/first.md") dialogOpen = true; // the first open triggers another confirmation
-    };
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/first.md", openThenMaybe, isDialogOpen);
-    requestPendingOpenFile("/notes/second.md", openThenMaybe, isDialogOpen);
-    dialogOpen = false;
-    await replayPendingOpenFiles(openThenMaybe, isDialogOpen);
-    // first.md opened; the reopened dialog stopped the replay — second.md waits.
-    expect(opened).toEqual(["/notes/first.md"]);
-    dialogOpen = false;
-    await replayPendingOpenFiles(openThenMaybe, isDialogOpen);
-    expect(opened).toEqual(["/notes/first.md", "/notes/second.md"]);
-  });
-
-  it("a settle during a running replay does not interleave the order", async () => {
-    const resolvers: Array<() => void> = [];
-    const slowOpen = (path: string) =>
-      new Promise<void>((resolve) => {
-        opened.push(path);
-        resolvers.push(resolve);
-      });
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/a.md", slowOpen, isDialogOpen);
-    requestPendingOpenFile("/notes/b.md", slowOpen, isDialogOpen);
-    dialogOpen = false;
-    const first = replayPendingOpenFiles(slowOpen, isDialogOpen); // opens /a, parks
-    const second = replayPendingOpenFiles(slowOpen, isDialogOpen); // joins the running replay
-    expect(opened).toEqual(["/notes/a.md"]);
-    resolvers[0]!();
-    await Promise.resolve();
-    await Promise.resolve();
-    // The SAME loop drained /b in order — the joining call did not start a
-    // second pass.
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
-    resolvers[1]!();
-    await first;
-    await second;
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
-  });
-
-  it("enqueue alone queues without opening — and a later replay drains it", async () => {
-    enqueuePendingOpenFile("/notes/direct.md");
-    expect(opened).toEqual([]);
-    dialogOpen = false;
-    await replayPendingOpenFiles(open, isDialogOpen);
-    expect(opened).toEqual(["/notes/direct.md"]);
-  });
-
-  // MRK-131 slice 2 fix round 1 F2 [replay-serialization] — the reviewer's
-  // two probes as tests: a request arriving during a slow replay must not
-  // overtake queued items (arrival order), and a concurrent replay call must
-  // JOIN the running drain instead of returning "already done".
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-  it("probe-replay-order-complete: a request during a slow replay waits its turn — exact arrival order", async () => {
-    const resolvers: Array<() => void> = [];
-    const slowOpen = (path: string) =>
-      new Promise<void>((resolve) => {
-        opened.push(path);
-        resolvers.push(resolve);
-      });
-    // Two requests behind the dialog; the drain starts with a.md parked.
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/a.md", slowOpen, isDialogOpen);
-    requestPendingOpenFile("/notes/b.md", slowOpen, isDialogOpen);
-    dialogOpen = false;
-    const replay = replayPendingOpenFiles(slowOpen, isDialogOpen);
-    expect(opened).toEqual(["/notes/a.md"]);
-    // c.md arrives WHILE the drain runs, with NO dialog open — the pre-fix
-    // code opened it immediately (overtaking b.md): [a, c, b].
-    requestPendingOpenFile("/notes/c.md", slowOpen, isDialogOpen);
-    expect(opened).toEqual(["/notes/a.md"]);
-    resolvers[0]!();
-    await tick();
-    // Arrival order: b.md (queued first) goes before c.md.
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
-    resolvers[1]!();
-    await tick();
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md", "/notes/c.md"]);
-    resolvers[2]!();
-    await replay;
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md", "/notes/c.md"]);
-  });
-
-  it("probe-replay-join: a concurrent replay call joins the drain — its promise settles only when the drain is done", async () => {
-    const resolvers: Array<() => void> = [];
-    const slowOpen = (path: string) =>
-      new Promise<void>((resolve) => {
-        opened.push(path);
-        resolvers.push(resolve);
-      });
-    dialogOpen = true;
-    requestPendingOpenFile("/notes/a.md", slowOpen, isDialogOpen);
-    requestPendingOpenFile("/notes/b.md", slowOpen, isDialogOpen);
-    dialogOpen = false;
-    const first = replayPendingOpenFiles(slowOpen, isDialogOpen);
-    let secondDone = false;
-    const second = replayPendingOpenFiles(slowOpen, isDialogOpen)
-      .then(() => { secondDone = true; });
-    // The pre-fix code returned from the second call immediately while the
-    // drain was still parked on a.md — the join must wait.
-    expect(secondDone).toBe(false);
-    expect(opened).toEqual(["/notes/a.md"]);
-    resolvers[0]!();
-    await tick();
-    // The SAME drain took b.md — no second pass interleaved.
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
-    resolvers[1]!();
-    await first;
-    await second;
-    expect(secondDone).toBe(true);
-    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
+  it("is not quiet while a file waits for the answer to a question", async () => {
+    jest.useFakeTimers();
+    onOpen = (path) => { isDialogOpen = path === "/a.md"; };
+    files.request("/a.md");
+    files.request("/b.md");
+    await turns();
+    jest.advanceTimersByTime(10_000);
+    expect(quiet).toBe(0);
+    isDialogOpen = false;
+    await files.replay();
+    jest.advanceTimersByTime(300);
+    expect(quiet).toBe(1);
   });
 });

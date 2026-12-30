@@ -219,13 +219,37 @@ fn the_dialog_of_a_pdf_filters_pdfs_and_does_not_bring_a_folder_back() {
 }
 
 #[test]
-fn the_dialog_of_a_text_filters_markdown_and_makes_its_folder() {
+fn the_dialog_of_a_text_filters_markdown_and_has_its_folder_while_it_is_open() {
     let disk = Disk::new();
     let chats = disk.open.join(".markdraw/chats");
     let dialog = SaveDialog::new(chats.to_str(), "chat.md");
     assert_eq!(dialog.filter, ("Markdown", &["md", "markdown"][..]));
     assert_eq!(dialog.folder.as_ref(), Some(&chats));
     assert!(chats.is_dir());
+    drop(dialog);
+    assert!(!disk.open.join(".markdraw").exists());
+
+    // What was there stays, and so does what came while the dialog was open.
+    std::fs::create_dir(disk.open.join(".markdraw")).unwrap();
+    drop(SaveDialog::new(chats.to_str(), "chat.md"));
+    assert!(disk.open.join(".markdraw").is_dir() && !chats.exists());
+    let dialog = SaveDialog::new(chats.to_str(), "chat.md");
+    std::fs::write(chats.join("new.md"), "new").unwrap();
+    drop(dialog);
+    assert!(chats.join("new.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dialog_that_opened_through_a_link_leaves_nothing_there() {
+    let disk = Disk::new();
+    std::os::unix::fs::symlink(&disk.other, disk.open.join(".markdraw")).unwrap();
+    let before = std::fs::read_dir(&disk.other).unwrap().count();
+    let chats = disk.open.join(".markdraw/chats");
+    let dialog = SaveDialog::new(chats.to_str(), "chat.md");
+    assert!(disk.other.join("chats").is_dir());
+    drop(dialog);
+    assert_eq!(std::fs::read_dir(&disk.other).unwrap().count(), before);
 }
 
 /// Windows has no pipe among the files of a folder.

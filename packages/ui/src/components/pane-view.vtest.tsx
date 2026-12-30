@@ -334,6 +334,38 @@ describe("PaneView resolved HTML navigation", () => {
   });
 });
 
+describe("PaneView — the folders that open while a page is on the screen", () => {
+  it("registers the page when its own folder opens, and not for another folder", async () => {
+    const [paths, setPaths] = createSignal(new Map<string, string>());
+    const registered: string[] = [];
+    const host = {
+      docOrigin: () => "markdraw-preview://r0",
+      rootPath: (rootId: string) => paths().get(rootId),
+      register: async (rootId: string, path: string) => {
+        const root = untrack(() => paths().get(rootId));
+        registered.push(`${root}/${path}`);
+        return root ? { token: "r0", entryRel: path, ownRoot: false } : null;
+      },
+      setOverlay: () => {}, clearOverlay: () => {},
+    };
+    const pane = { ...makePane({ file: fileEntry("page.html"), mode: "preview" }), selectedRootId: () => "root-0" };
+    const { container } = render(() => (
+      <PaneView pane={pane} state={makeState(() => {})} paneIndex={0} isActive={true} htmlPreviewHost={host} />
+    ));
+    await vi.waitFor(() => expect(registered).toEqual(["undefined/page.html"]));
+    setPaths(new Map([["root-0", "/w"]]));
+    flush();
+    await vi.waitFor(() => expect(container.querySelector("iframe")).not.toBeNull());
+    expect(registered).toEqual(["undefined/page.html", "/w/page.html"]);
+    const shown = container.querySelector("iframe");
+    setPaths(new Map([["root-0", "/w"], ["root-1", "/other"]]));
+    flush();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(registered).toHaveLength(2);
+    expect(container.querySelector("iframe")).toBe(shown);
+  });
+});
+
 describe("PaneView — a press in the page of an .html (MRK-372)", () => {
   const PRESSED = { type: "markdraw-pressed" };
 

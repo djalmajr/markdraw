@@ -219,6 +219,10 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
         .ok_or_else(|| "stdio transport requires `command`".to_string())?;
     #[cfg(windows)]
     let program = resolve_program(&program);
+    let program = match config.cwd {
+        Some(_) => program,
+        None => crate::child_env::from_here(program),
+    };
     let mut cmd = Command::from(crate::child_env::command(program));
     if let Some(args) = &config.args {
         cmd.args(args);
@@ -229,6 +233,8 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
     }
     if let Some(cwd) = &config.cwd {
         cmd.current_dir(cwd);
+    } else {
+        crate::child_env::start_at_home(cmd.as_std_mut());
     }
     Ok(cmd)
 }
@@ -732,6 +738,51 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_a_cwd_starts_in_the_home_folder() {
+        let config = McpServerConfig {
+            id: "fake".into(),
+            transport: "stdio".into(),
+            command: Some("fake".into()),
+            args: None,
+            env: None,
+            cwd: None,
+            url: None,
+            headers: None,
+        };
+        let cmd = build_command(&config).unwrap();
+        let home = crate::child_env::home_in_the_variables();
+        assert_eq!(cmd.as_std().get_current_dir(), Some(&*home));
+        assert_eq!(cmd.as_std().get_program(), "fake");
+        // Written with a folder, it goes on being the program that it was.
+        let config = McpServerConfig {
+            command: Some("tools/fake".into()),
+            ..config
+        };
+        let cmd = build_command(&config).unwrap();
+        let program = std::env::current_dir().unwrap().join("tools").join("fake");
+        assert_eq!(cmd.as_std().get_program(), program);
+    }
+
+    #[test]
+    fn a_server_with_a_cwd_keeps_it() {
+        let config = McpServerConfig {
+            id: "fake".into(),
+            transport: "stdio".into(),
+            command: Some("fake".into()),
+            args: None,
+            env: None,
+            cwd: Some("/somewhere/else".into()),
+            url: None,
+            headers: None,
+        };
+        let cmd = build_command(&config).unwrap();
+        assert_eq!(
+            cmd.as_std().get_current_dir(),
+            Some(std::path::Path::new("/somewhere/else"))
+        );
+    }
+
+    #[test]
     fn find_in_path_returns_none_when_absent() {
         use std::path::PathBuf;
         let dirs = vec![PathBuf::from("/a")];
@@ -994,7 +1045,10 @@ mod tests {
         // claims its id, and a second with the same id is a duplicate,
         // not another attempt at the server.
         assert!(call(Some("call-1")).unwrap_err().contains("not connected"));
-        assert_eq!(call(Some("call-1")).unwrap_err(), "duplicate call_id: call-1");
+        assert_eq!(
+            call(Some("call-1")).unwrap_err(),
+            "duplicate call_id: call-1"
+        );
         assert!(call(Some("call-2")).unwrap_err().contains("not connected"));
         // No id runs always, as before.
         assert!(call(None).unwrap_err().contains("not connected"));

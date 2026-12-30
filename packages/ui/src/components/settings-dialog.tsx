@@ -149,8 +149,11 @@ export interface SettingsMcpServer {
    *  (Claude/Codex/OpenCode). Such cards are read-only (no edit/remove/toggle)
    *  and show a source badge. */
   discovered?: { tools: string[]; scope: string };
-  /** A discovered project-scoped server awaiting the user's approval to connect. */
+  /** A discovered server awaiting the user's approval to connect. */
   pendingApproval?: boolean;
+  /** The recorded answer for a discovered server (global and project alike):
+   *  "pending" waits, "denied" was refused, "allowed" may connect. */
+  decision?: "pending" | "allowed" | "denied";
 }
 
 export interface SettingsSkill {
@@ -208,6 +211,10 @@ export interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
   initialSection?: SettingsSection;
+  /** A request to show a section once, also while the dialog is open. */
+  sectionRequest?: { section: SettingsSection };
+  /** The page of `sectionRequest` is on the screen: the host forgets it. */
+  onSectionShown?: () => void;
   /** AI provider catalog (built-ins + user config). */
   aiProviders: SettingsAiProvider[];
   /** Masked preview (prefix…suffix) of each provider's stored key, by provider
@@ -276,8 +283,12 @@ export interface SettingsDialogProps {
   onToggleMcpServer?: (id: string, enabled: boolean) => void | Promise<void>;
   /** Run the interactive OAuth flow for an OAuth-gated server (opens the browser). */
   onAuthorizeMcpServer?: (id: string) => void | Promise<void>;
-  /** Approve a discovered project-scoped server so it may connect (spawns it). */
+  /** Approve a discovered server so it may connect (spawns it). */
   onApproveMcpServer?: (id: string) => void | Promise<void>;
+  /** Refuse a discovered server (records "don't allow"; starts nothing). */
+  onDenyMcpServer?: (id: string) => void | Promise<void>;
+  /** Take back an allowance for a discovered server (disconnects it). */
+  onRevokeMcpServer?: (id: string) => void | Promise<void>;
   /** Whether to import MCP servers from the OpenCode CLI's config. */
   importOpenCodeMcps?: boolean;
   onImportOpenCodeMcpsChange?: (enabled: boolean) => void;
@@ -408,6 +419,17 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
   // stored section — or "ai" on a first open or a corrupt stored value.
   const [section, setSection] = createSignal<SettingsSection>(
     props.initialSection ?? getStoredSettingsSection(),
+  );
+  // A section request (the pending-servers notice) shows its page at once,
+  // even while the dialog is already open. It is not stored: the next plain
+  // open goes to the last section the person visited.
+  createEffect(
+    () => props.sectionRequest,
+    (request) => {
+      if (!request) return;
+      setSection(request.section);
+      props.onSectionShown?.();
+    },
   );
   const returnFocus = createDialogReturn(() => props.open);
   const ids = createUniqueId();
@@ -1458,23 +1480,32 @@ function McpServerCard(props: {
   onToggle: (enabled: boolean) => void;
   onAuthorize: () => void | Promise<void>;
   onApprove: () => void | Promise<void>;
+  onDeny: () => void | Promise<void>;
+  onRevoke: () => void | Promise<void>;
   onEdit: () => void;
 }): JSX.Element {
   const [expanded, setExpanded] = createSignal(false);
   const nameId = createUniqueId();
   const [authorizing, setAuthorizing] = createSignal(false);
   const [approving, setApproving] = createSignal(false);
+  const [denying, setDenying] = createSignal(false);
+  const [revoking, setRevoking] = createSignal(false);
 
   function authorize(): void {
     if (authorizing()) return;
     setAuthorizing(true);
     void Promise.resolve(props.onAuthorize()).finally(() => setAuthorizing(false));
   }
-  function approve(): void {
-    if (approving()) return;
-    setApproving(true);
-    void Promise.resolve(props.onApprove()).finally(() => setApproving(false));
+  // Only the pressed button shows busy; the others stay pressable, and the
+  // card state changes as soon as the answer is recorded.
+  function run(setBusy: (v: boolean) => void, busy: () => boolean, action: () => void | Promise<void>): void {
+    if (busy()) return;
+    setBusy(true);
+    void Promise.resolve(action()).finally(() => setBusy(false));
   }
+  /** The recorded answer; a bare pendingApproval flag reads as "pending". */
+  const decision = (): "pending" | "allowed" | "denied" | undefined =>
+    props.server.decision ?? (props.server.pendingApproval ? "pending" : undefined);
   /** Discovered servers are read-only: no enable toggle, no edit/remove. */
   const discovered = (): SettingsMcpServer["discovered"] => props.server.discovered;
   const sourceBadge = (): string => {
@@ -1539,17 +1570,40 @@ function McpServerCard(props: {
       <Show when={discovered()}>
         <div class="settings-mcp-badge">{(useLocale(), sourceBadge())}</div>
       </Show>
-      <Show when={props.server.pendingApproval}>
+      <Show when={decision() === "pending"}>
         <div class="settings-mcp-auth">
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_approve_note"))}
           </span>
-          <Button size="sm" loading={approving()} onClick={() => approve()}>
-            {(useLocale(), label("settings_mcp_approve"))}
+          <Button size="sm" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
+            {(useLocale(), label("settings_mcp_allow"))}
+          </Button>
+          <Button size="sm" variant="ghost" loading={denying()} onClick={() => run(setDenying, denying, props.onDeny)}>
+            {(useLocale(), label("settings_mcp_deny"))}
           </Button>
         </div>
       </Show>
-      <Show when={props.server.requiresAuth && props.server.enabled}>
+      <Show when={decision() === "denied"}>
+        <div class="settings-mcp-auth">
+          <span class="settings-mcp-auth-note">
+            {(useLocale(), label("settings_mcp_denied_note"))}
+          </span>
+          <Button size="sm" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
+            {(useLocale(), label("settings_mcp_allow"))}
+          </Button>
+        </div>
+      </Show>
+      <Show when={decision() === "allowed"}>
+        <div class="settings-mcp-auth">
+          <span class="settings-mcp-auth-note">
+            {(useLocale(), label("settings_mcp_revoke_note"))}
+          </span>
+          <Button size="sm" loading={revoking()} onClick={() => run(setRevoking, revoking, props.onRevoke)}>
+            {(useLocale(), label("settings_mcp_revoke"))}
+          </Button>
+        </div>
+      </Show>
+      <Show when={props.server.requiresAuth && props.server.enabled && decision() !== "pending" && decision() !== "denied"}>
         <div class="settings-mcp-auth">
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_requires_auth"))}
@@ -1738,6 +1792,9 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 
   /** The id the host refused: a server the list on the screen did not have. */
   const [refusedId, setRefusedId] = createSignal<string | null>(null);
+  /** Why the last save failed (disk, permission, unreadable config): shown
+   *  inline with the typed values kept. Null while the form is clean. */
+  const [saveError, setSaveError] = createSignal<string | null>(null);
   // While a new server is written, its own id shows up in the list.
   const [savingServer, setSavingServer] = createSignal(false);
   const idTaken = (): boolean => {
@@ -1754,6 +1811,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
   function resetForm(): void {
     formTurn += 1;
     setSavingServer(false);
+    setSaveError(null);
     setRefusedId(null);
     setEditingId(null);
     setId("");
@@ -1847,16 +1905,26 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
         await saved;
       }
     } catch (e) {
-      if (e !== MCP_ID_TAKEN) {
-        if (turn === formTurn) setSavingServer(false);
-        throw e;
+      if (e === MCP_ID_TAKEN) {
+        if (turn === formTurn) {
+          setSavingServer(false);
+          setRefusedId(trimmedId);
+        } else {
+          // Its form is gone, and with it the field that would say this.
+          showToast({ title: `${trimmedId}: ${m.settings_mcp_id_taken()}`, variant: "error" });
+        }
+        return;
       }
+      // Any other failure (full disk, no permission, unreadable config):
+      // say it once, with the reason, and keep what was typed. If the form
+      // was already left, a notice says it instead — never both.
+      const reason = e instanceof Error ? e.message : String(e);
+      const message = m.settings_mcp_save_failed({ reason });
       if (turn === formTurn) {
         setSavingServer(false);
-        setRefusedId(trimmedId);
+        setSaveError(message);
       } else {
-        // Its form is gone, and with it the field that would say this.
-        showToast({ title: `${trimmedId}: ${m.settings_mcp_id_taken()}`, variant: "error" });
+        showToast({ title: message, variant: "error", duration: 8000 });
       }
       return;
     }
@@ -1915,6 +1983,8 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
                             onToggle={(checked) => void props.onToggleMcpServer?.(server.id, checked)}
                             onAuthorize={() => props.onAuthorizeMcpServer?.(server.id)}
                             onApprove={() => props.onApproveMcpServer?.(server.id)}
+                            onDeny={() => props.onDenyMcpServer?.(server.id)}
+                            onRevoke={() => props.onRevokeMcpServer?.(server.id)}
                             onEdit={() => openEdit(server)}
                           />
                         )}
@@ -2040,6 +2110,10 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
           value={headers()}
           onInput={(e) => setHeaders(e.currentTarget.value)}
         />
+      </Show>
+
+      <Show when={saveError()}>
+        <p role="alert" class="ai-error">{saveError()}</p>
       </Show>
 
       <div class="settings-row settings-row-end">

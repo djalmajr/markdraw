@@ -51,6 +51,34 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// For a program with no folder of its own: it starts in the home of the person,
+/// when the system knows it, and not where the app is, which can be inside the
+/// package. Not in [`command`], which also opens links.
+pub(crate) fn start_at_home(command: &mut Command) {
+    if let Some(home) = std::env::home_dir().filter(|home| !home.as_os_str().is_empty()) {
+        command.current_dir(home);
+    }
+}
+
+/// A program that is written with a folder (`tools/agent`) is of the folder where the
+/// app is, also when it starts in another one. A name alone is found in `PATH`.
+pub(crate) fn from_here(program: String) -> String {
+    let path = std::path::Path::new(&program);
+    if path.is_absolute() || path.components().count() < 2 {
+        return program;
+    }
+    let absolute = std::path::absolute(&program).ok();
+    let absolute = absolute.and_then(|path| path.into_os_string().into_string().ok());
+    absolute.unwrap_or(program)
+}
+
+/// The home of the person as the variables of the system say it, for the tests.
+#[cfg(test)]
+pub(crate) fn home_in_the_variables() -> std::path::PathBuf {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name).unwrap().into()
+}
+
 /// The variable as the programs started by [`command`] get it.
 pub(crate) fn var_os(name: &str) -> Option<OsString> {
     #[cfg(target_os = "linux")]
@@ -259,25 +287,27 @@ mod linux {
             && !says("/proc/self/cgroup", "docker")
     }
 
-    /// Where the system has `program`. The standard library panics when a start
-    /// fails and whoever started the app ignores `SIGCHLD`, so a program that
-    /// is not there is never tried.
-    fn find(program: &str) -> Option<PathBuf> {
-        std::env::split_paths(&var_os("PATH")?)
-            .filter(|folder| !folder.as_os_str().is_empty())
-            .map(|folder| folder.join(program))
-            .find(|path| crate::cli_agent::is_executable(path))
-    }
-
+    /// Open the link once: every place of `PATH` is tried in order for each
+    /// opener, until one starts. A place that cannot run for this person is
+    /// skipped before starting it — the standard library panics when a start
+    /// fails and whoever started the app ignores `SIGCHLD`.
     pub(super) fn open_link(url: &str) -> std::io::Result<()> {
+        let Some(path) = var_os("PATH") else {
+            return Err(std::io::ErrorKind::NotFound.into());
+        };
         let mut result = Err(std::io::ErrorKind::NotFound.into());
-        for (program, args) in openers(is_wsl()) {
-            let Some(program) = find(program) else {
-                continue;
-            };
-            result = start_detached(command(program).args(args).arg(url));
-            if result.is_ok() {
-                break;
+        'openers: for (program, args) in openers(is_wsl()) {
+            for folder in
+                std::env::split_paths(&path).filter(|folder| !folder.as_os_str().is_empty())
+            {
+                let candidate = folder.join(program);
+                if !crate::cli_agent::is_executable(&candidate) {
+                    continue;
+                }
+                result = start_detached(command(candidate).args(args).arg(url));
+                if result.is_ok() {
+                    break 'openers;
+                }
             }
         }
         result
@@ -433,9 +463,23 @@ pub(crate) mod testkit {
             self.folder.path().canonicalize().unwrap().join("programs")
         }
 
+        /// The programs folder, next to the package (never inside it).
+        pub fn programs_dir(&self) -> PathBuf {
+            self.programs()
+        }
+
         /// The app finds by name only the programs of [`Self::program`].
         pub fn finding_only_programs(self) -> Self {
             let path = self.programs().display().to_string();
+            self.env("PATH", &path)
+        }
+
+        /// The app finds only the given folders, in this order.
+        pub fn finding_folders(self, folders: Vec<PathBuf>) -> Self {
+            let path = std::env::join_paths(folders)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             self.env("PATH", &path)
         }
 
@@ -455,7 +499,12 @@ pub(crate) mod testkit {
         /// A program that writes its arguments and the variables of this kit,
         /// never the others, and then does `then`.
         pub fn program(&self, name: &str, then: &str) -> PathBuf {
-            let path = self.programs().join(name);
+            self.program_in_dir(&self.programs(), name, then)
+        }
+
+        /// The same, in `dir` instead of the programs folder.
+        pub fn program_in_dir(&self, dir: &Path, name: &str, then: &str) -> PathBuf {
+            let path = dir.join(name);
             let names: Vec<_> = LAUNCHER.iter().map(|(name, _)| *name).collect();
             let script = format!(
                 "#!/bin/sh\nPATH=/usr/bin:/bin\n{{ for a in \"$@\"; do echo \"arg:$a\"; done; \
@@ -857,6 +906,67 @@ mod tests {
         assert_eq!(args, ["open", "https://example.com/"]);
     }
 
+    /// Two folders, in `PATH` order: the first one holds `name` as a file
+    /// this person cannot run (only another user's execute bit), the second
+    /// holds the real program. Returns the good program, and the app.
+    fn good_after_unrunnable(
+        app: FakeApp,
+        name: &str,
+        ignore_children: bool,
+    ) -> (FakeApp, PathBuf) {
+        let first = app.programs_dir().join("first");
+        let second = app.programs_dir().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let bad = first.join(name);
+        std::fs::write(&bad, "not a program\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        // Root can run a file with any execute bit; for the person, only
+        // their own bit counts, so root needs no execute bit at all.
+        let mode = if unsafe { libc::getuid() } == 0 {
+            0o000
+        } else {
+            0o001
+        };
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(mode)).unwrap();
+        let good = app.program_in_dir(&second, name, "");
+        let mut app = app.finding_folders(vec![first, second]);
+        if ignore_children {
+            app = app.env("MD_TEST_IGNORE_CHILDREN", "1");
+        }
+        (app, good)
+    }
+
+    #[test]
+    fn a_link_uses_the_good_opener_after_the_unrunnable_first_in_path() {
+        let (app, good) = good_after_unrunnable(FakeApp::packaged(), "xdg-open", false);
+        app.run("child_env::tests::open_a_link", &good);
+        let (args, _) = app.report(&good);
+        assert_eq!(args, ["https://example.com/"]);
+    }
+
+    #[test]
+    fn an_unrunnable_first_opener_does_not_end_the_app_when_children_are_ignored() {
+        let (app, good) = good_after_unrunnable(FakeApp::packaged(), "xdg-open", true);
+        app.run("child_env::tests::open_a_link", &good);
+        let (args, _) = app.report(&good);
+        assert_eq!(args, ["https://example.com/"]);
+    }
+
+    #[test]
+    fn a_link_uses_the_good_opener_after_a_broken_first_in_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (app, good) = good_after_unrunnable(FakeApp::packaged(), "xdg-open", false);
+        // This person can run it, but its interpreter is not there: the start
+        // fails, and the next place of `PATH` is tried.
+        let broken = app.programs_dir().join("first/xdg-open");
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&broken, "#!/no/such/interpreter\n").unwrap();
+        app.run("child_env::tests::open_a_link", &good);
+        let (args, _) = app.report(&good);
+        assert_eq!(args, ["https://example.com/"]);
+    }
+
     #[test]
     #[ignore = "runs as the app of the tests below"]
     fn start_the_fake_program() {
@@ -934,6 +1044,111 @@ pub(crate) mod every_program {
         r"\b(posix_spawnp?|execlp?|execle|execvp?e?|fexecve|execveat)\b",
     ];
 
+    /// Consume the lines of an item that started on `first`, through the
+    /// line that ends it. Brackets inside a string or raw string do not
+    /// count, so a text of many lines ends at its closing quote, not at a
+    /// `;` or `}` inside the text.
+    fn item_ends_after<'a>(first: &str, lines: &mut impl Iterator<Item = &'a str>) -> bool {
+        struct Scanner {
+            in_string: bool,
+            escaped: bool,
+            raw_hashes: Option<usize>,
+            braces: i32,
+            parens: i32,
+            brackets: i32,
+        }
+        impl Scanner {
+            fn scan(&mut self, line: &str) {
+                let chars: Vec<char> = line.chars().collect();
+                let mut i = 0;
+                while i < chars.len() {
+                    let c = chars[i];
+                    if let Some(hashes) = self.raw_hashes {
+                        let marks = chars[i + 1..].iter().take_while(|&&n| n == '#');
+                        if c == '"' && marks.count() >= hashes {
+                            self.raw_hashes = None;
+                            i += 1 + hashes;
+                            continue;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if self.in_string {
+                        if self.escaped {
+                            self.escaped = false;
+                        } else if c == '\\' {
+                            self.escaped = true;
+                        } else if c == '"' {
+                            self.in_string = false;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if c == '/' && chars.get(i + 1) == Some(&'/') {
+                        break;
+                    }
+                    // A sign alone (`'{'`, `'\''`) is no bracket and no quote.
+                    if c == '\'' {
+                        let from = i + if chars.get(i + 1) == Some(&'\\') { 3 } else { 2 };
+                        if chars.get(from) == Some(&'\'') {
+                            i = from + 1;
+                            continue;
+                        }
+                    }
+                    if c == 'r' {
+                        let mut hashes = 0;
+                        while chars.get(i + 1 + hashes) == Some(&'#') {
+                            hashes += 1;
+                        }
+                        if chars.get(i + 1 + hashes) == Some(&'"') {
+                            self.raw_hashes = Some(hashes);
+                            i += 2 + hashes;
+                            continue;
+                        }
+                    }
+                    match c {
+                        '"' => self.in_string = true,
+                        '{' => self.braces += 1,
+                        '}' => self.braces -= 1,
+                        '(' => self.parens += 1,
+                        ')' => self.parens -= 1,
+                        '[' => self.brackets += 1,
+                        ']' => self.brackets -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            fn done(&self, line: &str) -> bool {
+                self.raw_hashes.is_none()
+                    && !self.in_string
+                    && self.braces == 0
+                    && self.parens == 0
+                    && self.brackets == 0
+                    && (line.trim_end().ends_with(';') || line.trim_end().ends_with('}'))
+            }
+        }
+        let mut scanner = Scanner {
+            in_string: false,
+            escaped: false,
+            raw_hashes: None,
+            braces: 0,
+            parens: 0,
+            brackets: 0,
+        };
+        scanner.scan(first);
+        if scanner.done(first) {
+            return true;
+        }
+        for line in lines.by_ref() {
+            scanner.scan(line);
+            if scanner.done(line) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The code without its tests. `cargo fmt` closes an item at the column
     /// where it opens. The second value has the names of the test files.
     fn without_tests(code: &str) -> (Vec<&str>, Vec<String>) {
@@ -952,14 +1167,10 @@ pub(crate) mod every_program {
             {
                 files.push(file.to_string());
             } else if !item.ends_with([';', '}']) {
-                // `];`, `};` or `);` for a constant, `}` for the rest. A value
-                // on the next line has only its `;`.
-                let value_below = item.ends_with('=');
-                let ends = |line: &str| {
-                    line == "}"
-                        || line.ends_with(';') && (value_below || line.starts_with(['}', ']', ')']))
-                };
-                assert!(lines.any(ends), "{item} has no end");
+                // The item spans lines: a constant whose text does, a
+                // function, a macro. A `;` or `}` inside its text does not
+                // end it, and the next line is only its `;`.
+                assert!(item_ends_after(item, &mut lines), "{item} has no end");
             }
         }
         (kept, files)
@@ -1003,6 +1214,20 @@ pub(crate) mod every_program {
                     // Command::new(3)\n    app.opener();\n}\n";
         assert_eq!(starts_in(code), ["Command::new", "opener()"]);
         assert_eq!(without_tests(code).1, ["file"]);
+    }
+
+    #[test]
+    fn the_search_sees_code_after_a_test_constant_with_a_text_of_many_lines() {
+        // The text holds a `;` and a `}` of its own: neither ends the item.
+        let code = "#[cfg(test)]\nconst A: &str = \"first line;\nsecond line }\nthird line\";\n\
+                    fn b() {\n    Command::new(1);\n}\n";
+        assert_eq!(starts_in(code), ["Command::new"]);
+        let code = "#[cfg(test)]\nconst A: &str = r#\"first;\nsecond }\"#;\nfn b() {\n    Command::new(1);\n}\n";
+        assert_eq!(starts_in(code), ["Command::new"], "{code}");
+        let code = "#[cfg(test)]\nconst A: &str = r#\"\n\"quoted\"\n\"#;\nfn b() {\n    Command::new(1);\n}\n";
+        assert_eq!(starts_in(code), ["Command::new"], "{code}");
+        let code = "#[cfg(test)]\nfn a() {\n    let b = ['{', '\"', '\\''];\n}\nfn b() {\n    Command::new(1);\n}\n";
+        assert_eq!(starts_in(code), ["Command::new"], "{code}");
     }
 
     #[test]

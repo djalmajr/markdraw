@@ -7,7 +7,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
 import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
@@ -129,6 +129,8 @@ interface AppShellProps {
   onOpenSettings?: () => void;
   // Settings modal (DJA-15)
   settingsOpen?: boolean;
+  settingsSectionRequest?: { section: "mcp" };
+  onSettingsSectionShown?: () => void;
   onSettingsClose?: () => void;
   aiProviders?: SettingsAiProvider[];
   aiMaskedApiKeys?: Record<string, string>;
@@ -161,6 +163,8 @@ interface AppShellProps {
   onToggleMcpServer?: (id: string, enabled: boolean) => void | Promise<void>;
   onAuthorizeMcpServer?: (id: string) => void | Promise<void>;
   onApproveMcpServer?: (id: string) => void | Promise<void>;
+  onDenyMcpServer?: (id: string) => void | Promise<void>;
+  onRevokeMcpServer?: (id: string) => void | Promise<void>;
   importOpenCodeMcps?: boolean;
   onImportOpenCodeMcpsChange?: (enabled: boolean) => void;
   indexingTier?: IndexingTier;
@@ -264,6 +268,7 @@ interface AppShellProps {
    *  straight through to each PaneView. */
   htmlPreviewHost?: {
     docOrigin: (token: string) => string;
+    rootPath?: (rootId: string) => string | undefined;
     register: (rootId: string, fileRelPath: string) => Promise<{ token: string; entryRel: string; ownRoot: boolean } | null>;
     setOverlay: (token: string, relPath: string, content: string) => void | Promise<void>;
     clearOverlay: (token: string, relPath: string) => void | Promise<void>;
@@ -636,7 +641,7 @@ export function AppShell(props: AppShellProps) {
   const quickOpenFiles = createMemo<IndexedFile[]>(() => {
     if (!props.quickOpenOpen) return [];
     const files = flattenWorkspace(s.rootsList());
-    return s.showAllFiles() ? files : files.filter((f) => isTreeVisibleFileType(f.name));
+    return files.filter((f) => isListedInTree(f.name, s.showAllFiles()));
   });
 
   // Workspace files + folders for @-mention autocomplete in the chat composer.
@@ -875,6 +880,8 @@ export function AppShell(props: AppShellProps) {
       <Show when={props.settingsOpen}>
         <SettingsDialog
           open={!!props.settingsOpen}
+          sectionRequest={props.settingsSectionRequest}
+          onSectionShown={() => props.onSettingsSectionShown?.()}
           onClose={() => props.onSettingsClose?.()}
           aiProviders={props.aiProviders ?? []}
           maskedApiKeys={props.aiMaskedApiKeys ?? {}}
@@ -907,6 +914,8 @@ export function AppShell(props: AppShellProps) {
           onToggleMcpServer={(id, enabled) => props.onToggleMcpServer?.(id, enabled)}
           onAuthorizeMcpServer={(id) => props.onAuthorizeMcpServer?.(id)}
           onApproveMcpServer={(id) => props.onApproveMcpServer?.(id)}
+          onDenyMcpServer={(id) => props.onDenyMcpServer?.(id)}
+          onRevokeMcpServer={(id) => props.onRevokeMcpServer?.(id)}
           importOpenCodeMcps={props.importOpenCodeMcps}
           onImportOpenCodeMcpsChange={(on) => props.onImportOpenCodeMcpsChange?.(on)}
           aiStreaming={props.aiStreaming ?? false}
