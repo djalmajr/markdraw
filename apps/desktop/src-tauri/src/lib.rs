@@ -2063,6 +2063,9 @@ pub(crate) fn hide_for_the_end<R: Runtime>(app: &AppHandle<R>) {
         let nobody: Option<&objc2::runtime::AnyObject> = None;
         // SAFETY: the main thread, and the window lives until the app ends.
         let _: () = unsafe { objc2::msg_send![window, orderOut: nobody] };
+        // The system does it at the end of this turn of the loop, after that wait.
+        // SAFETY: a method of the class that takes and gives nothing.
+        let _: () = unsafe { objc2::msg_send![objc2::class!(CATransaction), flush] };
     }
     #[cfg(windows)]
     if let Ok(window) = window.hwnd() {
