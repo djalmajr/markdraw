@@ -324,3 +324,251 @@ describe("the name of a document in capital letters", () => {
     expect(html.replace(/<[^>]*>/g, "").trim()).toBe("inner text");
   });
 });
+
+describe("links to other documents keep the name as written", () => {
+  const hrefs = async (fileContent: string, filePath = "doc.adoc", files: Record<string, string> = {}) => {
+    const { html } = await convertAdoc({ filePath, fileContent, readFile: async (path) => files[path] ?? null });
+    return [...html.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((match) => [match[1], match[2]]);
+  };
+
+  it.each([
+    ["xref:x.asciidoc[Go]", "x.asciidoc", "Go"],
+    ["xref:x.asc[Go]", "x.asc", "Go"],
+    ["xref:x.ad[Go]", "x.ad", "Go"],
+    ["<<x.asc#part,Go>>", "x.asc#part", "Go"],
+    ["<<x.ad>>", "x.ad", "x"],
+    ["<<x.asciidoc>>", "x.asciidoc", "x"],
+    ["<<x.asciidoc#part,Go>>", "x.asciidoc#part", "Go"],
+    ["<<dir.adoc/x.adoc,Go>>", "dir.adoc/x.html", "Go"],
+    ["xref:guide.adoc[Go]", "guide.html", "Go"],
+    ["<<guide.adoc>>", "guide.html", "guide"],
+    ["xref:x%20y.adoc[Go]", "x%20y.html", "Go"],
+    ["xref:a+b.adoc[Go]", "a+b.html", "Go"],
+    ["xref:a..b.adoc[Go]", "a..b.html", "Go"],
+    ["xref:../x.adoc[Go]", "../x.html", "Go"],
+    ["<<x.asc#part,Go window=_blank>>", "x.asc#part", "Go window=_blank"],
+    ["<<x.asc#part,Go ^>>", "x.asc#part", "Go ^"],
+  ])("%s goes to %s", async (source, href, text) => {
+    expect(await hrefs(source)).toEqual([[href, text]]);
+  });
+
+  it("keeps the name also in an included file", async () => {
+    expect(await hrefs("include::p.adoc[]", "doc.adoc", { "p.adoc": "xref:x.asciidoc[Go] <<x.asc#part,Go>>" }))
+      .toEqual([["x.asciidoc", "Go"], ["x.asc#part", "Go"]]);
+  });
+
+  it("shows an example of a link as written, in a block, a comment and inline code", async () => {
+    for (const block of [
+      "----\nxref:x.asciidoc[Go]\n----",
+      "....\nxref:x.asciidoc[Go]\n....",
+      "    xref:x.asciidoc[Go]",
+      "++++\nxref:x.asciidoc[Go]\n++++",
+      "```\nxref:x.asciidoc[Go]\n```",
+      "+xref:x.asciidoc[Go]+",
+      "+<<x.asc#part,Go>>+",
+      "++<<x.asc#part,Go>>++",
+    ]) {
+      const { html } = await convertAdoc({ filePath: "doc.adoc", fileContent: `= Doc\n\n${block}`, readFile: noopRead });
+      expect(html).not.toContain("<a href=");
+      expect(html).toContain(block.includes("<<") ? "&lt;&lt;" : "x.asciidoc");
+    }
+    // A comment block shows nothing at all.
+    const commented = await convertAdoc({ filePath: "doc.adoc", fileContent: "= Doc\n\n////\nxref:x.asciidoc[Go]\n////", readFile: noopRead });
+    expect(commented.html).not.toContain("x.asciidoc");
+    const listed = await convertAdoc({ filePath: "doc.adoc", fileContent: "= Doc\n\n----\n<<x.asc#part,Go>>\n----", readFile: noopRead });
+    expect(listed.html).toContain("&lt;&lt;x.asc#part,Go&gt;&gt;");
+  });
+
+  it("keeps real links in a list, a table cell, a title and an included file", async () => {
+    expect(await hrefs("* <<x.asc#part,Go>>")).toEqual([["x.asc#part", "Go"]]);
+    expect(await hrefs("|===\n| <<x.asc#part,Go>>\n|===")).toEqual([["x.asc#part", "Go"]]);
+    // A title also gets a link to itself, of the section.
+    expect(await hrefs("== See <<x.asc#part,Go>>")).toContainEqual(["x.asc#part", "Go"]);
+    expect(await hrefs("include::p.adoc[]", "doc.adoc", { "p.adoc": "See <<x.asc#part,Go>>." })).toEqual([["x.asc#part", "Go"]]);
+  });
+
+  it("goes to the anchor when the name is an anchor of the document", async () => {
+    expect(await hrefs("[[V1.AD]]\n\nSee <<V1.AD>>.")).toEqual([["#V1.AD", "[V1.AD]"]]);
+  });
+
+  it("shows an escaped link as written", async () => {
+    const { html } = await convertAdoc({ filePath: "doc.adoc", fileContent: "= Doc\n\n\\xref:x.adoc[Go] and \\<<x.adoc>>.", readFile: noopRead });
+    expect(html).toContain("xref:x.adoc[Go]");
+    expect(html).toContain("&lt;&lt;x.adoc&gt;&gt;");
+    expect(html).not.toContain('<a href="x.html"');
+  });
+
+  it("a line of many `<<` with no end converts in less than a second", async () => {
+    const start = performance.now();
+    const { html } = await convertAdoc({ filePath: "doc.adoc", fileContent: `= Doc\n\n${"<<".repeat(300000)}`, readFile: noopRead });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(html).toContain("<h1>");
+  });
+
+  it.each([
+    ["link:{docdir}/b.adoc[]", "b.adoc"],
+    ["link:{docdir}/b.adoc[Go]", "b.adoc"],
+    ["xref:{docdir}/x.adoc[Go]", "x.html"],
+    ["<<{docdir}/x.adoc,Go>>", "x.html"],
+  ])("%s in docs/ goes to %s", async (source, href) => {
+    expect((await hrefs(source, "docs/main.adoc")).map(([address]) => address)).toEqual([href]);
+  });
+
+  it("keeps a whole path of the disk as it is", async () => {
+    expect(await hrefs("link:/home/ana/b.adoc[]")).toEqual([["/home/ana/b.adoc", "/home/ana/b.adoc"]]);
+  });
+
+  it("keeps {docdir} relative in an included file", async () => {
+    expect(await hrefs("include::sub/p.adoc[]", "docs/main.adoc", { "docs/sub/p.adoc": "link:{docdir}/b.adoc[]" }))
+      .toEqual([["b.adoc", "b.adoc"]]);
+  });
+});
+
+describe("second round: what the macros lost", () => {
+  const hrefs = async (fileContent: string, filePath = "doc.adoc", files: Record<string, string> = {}) => {
+    const { html } = await convertAdoc({ filePath, fileContent, readFile: async (path) => files[path] ?? null });
+    return [...html.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((match) => [match[1], match[2]]);
+  };
+  const htmlOf = async (fileContent: string, filePath = "doc.adoc", files: Record<string, string> = {}) =>
+    (await convertAdoc({ filePath, fileContent, readFile: async (path) => files[path] ?? null })).html;
+
+  it("B1: a text over two lines is still a link to the document", async () => {
+    // The words keep their order; the line break becomes a space, as in Asciidoctor.
+    expect(await hrefs("See <<x.adoc,a text that\ngoes on>> here.")).toEqual([["x.html", "a text that goes on"]]);
+    expect(await hrefs("* <<x.adoc,a text that\ngoes on>>")).toContainEqual(["x.html", "a text that goes on"]);
+    expect(await hrefs("|===\n| <<x.adoc,a text that\ngoes on>>\n|===")).toEqual([["x.html", "a text that goes on"]]);
+    expect(await hrefs("include::p.adoc[]", "doc.adoc", { "p.adoc": "See <<x.adoc,a text that\ngoes on>>." }))
+      .toEqual([["x.html", "a text that goes on"]]);
+    expect((await htmlOf("See xref:x.adoc[a text that\ngoes on] here.")).match(/<a href="([^"]*)">/)?.[1]).toBe("x.html");
+  });
+
+  it("B2: the words of the text stay as the author wrote them", async () => {
+    expect(await hrefs("<<x.adoc,E=mc2>>")).toEqual([["x.html", "E=mc2"]]);
+    expect(await hrefs("<<x.adoc,a=1 test>>")).toEqual([["x.html", "a=1 test"]]);
+    expect(await hrefs("<<x.adoc,Go window=_blank>>")).toEqual([["x.html", "Go window=_blank"]]);
+    expect(await hrefs("<<x.adoc,Go ^>>")).toEqual([["x.html", "Go ^"]]);
+    expect(await hrefs("xref:x.adoc[Go,window=_blank]")).toEqual([["x.html", "Go"]]);
+    expect(await htmlOf("xref:x.adoc[Go,window=_blank]")).toContain('target="_blank"');
+    expect(await htmlOf("xref:x.adoc[role=big]")).toContain('class="big"');
+    expect(await hrefs("xref:x.adoc[a, b, c]")).toEqual([["x.html", "a, b, c"]]);
+  });
+
+  it("B3: a quote or an ampersand in the name does not break the address", async () => {
+    expect(await hrefs('xref:a"b.adoc[z]')).toEqual([['a&quot;b.html', "z"]]);
+    expect(await hrefs('<<a"b.adoc,z>>')).toEqual([['a&quot;b.html', "z"]]);
+    expect(await hrefs("<<a&b.adoc>>")).toEqual([["a&amp;b.html", "a&amp;b"]]);
+    expect(await hrefs("xref:a&b.adoc[z]")).toEqual([["a&amp;b.html", "z"]]);
+    expect((await htmlOf('xref:a"b.adoc[z]')).match(/<a [^>]*>/)?.[0]).not.toContain('href="a"b');
+  });
+
+  it("B4: the name comes back as it was written", async () => {
+    const cases: [string, string, string][] = [
+      ["xref:a--b.adoc[Go]", "a--b.html", "Go"],
+      ["<<a--b.adoc>>", "a--b.html", "a--b"],
+      ["<<a--b.adoc#p--q,Go>>", "a--b.html#p--q", "Go"],
+      ["xref:a...b.adoc[Go]", "a...b.html", "Go"],
+      ["<<a...b.adoc>>", "a...b.html", "a...b"],
+      ["xref:a(C)b.adoc[Go]", "a(C)b.html", "Go"],
+      ["xref:a(R)b.adoc[Go]", "a(R)b.html", "Go"],
+      ["xref:a(TM)b.adoc[Go]", "a(TM)b.html", "Go"],
+      ["xref:a->b.adoc[Go]", "a->b.html", "Go"],
+      ["xref:a=>b.adoc[Go]", "a=>b.html", "Go"],
+      ["xref:a<=b.adoc[Go]", "a<=b.html", "Go"],
+      ["xref:it's.adoc[Go]", "it's.html", "Go"],
+      ["<<it's.adoc>>", "it's.html", "it's"],
+      ["xref:a--b...c.adoc[Go]", "a--b...c.html", "Go"],
+    ];
+    for (const [source, href, text] of cases) expect(await hrefs(source)).toEqual([[href, text]]);
+    expect(await hrefs("include::p.adoc[]", "doc.adoc", { "p.adoc": "See <<a--b.adoc,Go>>." })).toEqual([["a--b.html", "Go"]]);
+  });
+
+  it("B5: an example with {docdir} keeps it, and a link with it is of the open folder", async () => {
+    expect(await htmlOf("----\nlink:{docdir}/b.adoc[]\n----")).toContain("link:{docdir}/b.adoc[]");
+    expect(await htmlOf("....\nlink:{docdir}/b.adoc[]\n....")).toContain("link:{docdir}/b.adoc[]");
+    expect(await htmlOf("+link:{docdir}/b.adoc[Go]+")).toContain("link:{docdir}/b.adoc[Go]");
+    expect(await hrefs("*link:{docdir}/b.adoc[Go]*", "docs/main.adoc")).toEqual([["b.adoc", "Go"]]);
+    expect(await hrefs(":base: {docdir}\n\nlink:{base}/b.adoc[Go]", "docs/main.adoc")).toEqual([["b.adoc", "Go"]]);
+    expect(await hrefs("link:{docdir}/b.adoc[]", "docs/main.adoc")).toEqual([["b.adoc", "b.adoc"]]);
+    expect(await htmlOf("image:{docdir}/i.png[]", "docs/main.adoc")).toContain('src="i.png"');
+    expect(await htmlOf("include::{docdir}/part/in.adoc[]", "docs/main.adoc", { "docs/part/in.adoc": "included text" }))
+      .toContain("included text");
+    expect(await htmlOf("The folder is {docdir}.", "docs/main.adoc")).toContain("/docs");
+  });
+});
+
+describe("third round: the mark of {docdir} shows", () => {
+  const htmlOf = async (fileContent: string, filePath = "docs/a.adoc", files: Record<string, string> = {}) =>
+    (await convertAdoc({ filePath, fileContent, readFile: async (path) => files[path] ?? null })).html;
+  const noMark = (html: string) => expect(html).not.toMatch(/includenotice\d+/);
+
+  it("M1: the id of a title is the one of the folder, and the same at each conversion", async () => {
+    const first = await htmlOf("== In {docdir}/x\n\ntext");
+    const second = await htmlOf("== In {docdir}/x\n\ntext");
+    expect(first).toContain('id="in-docsx"');
+    expect(first).toBe(second);
+    expect(await htmlOf("== Sec {docdir}\n\nt")).toContain('id="sec-docs"');
+    expect(await htmlOf("== A {docdir}/x\n\n== B {docdir}/y", "a.adoc")).toContain('id="a-x"');
+  });
+
+  it("M2: the words of a title show the folder; only a bare link shows the short one", async () => {
+    expect(await htmlOf("== In {docdir}/x\n\ntext")).toContain(">In /docs/x<");
+    expect(await htmlOf("link:{docdir}/b.adoc[]", "docs/a.adoc")).toContain('<a href="b.adoc" class="bare">b.adoc</a>');
+    expect(await htmlOf("link:{docdir}[Folder]", "docs/a.adoc")).toContain('<a href="/docs">Folder</a>');
+  });
+
+  it("the text of a link is short only when it is the address of that link", async () => {
+    for (const [text, html] of [
+      ["link:{docdir}/b.adoc[]", '<a href="b.adoc" class="bare">b.adoc</a>'],
+      ["link:y.adoc[{docdir}]", '<a href="y.adoc">/docs</a>'],
+      ["xref:x.adoc[{docdir}]", '<a href="x.html">/docs</a>'],
+      ["<<x.adoc,{docdir}>>", '<a href="x.html">/docs</a>'],
+      ["link:{docdir}[]", '<a href="/docs" class="bare">/docs</a>'],
+      ["link:{docdir}/b.adoc[{docdir}/c.adoc]", '<a href="b.adoc">/docs/c.adoc</a>'],
+    ]) expect(await htmlOf(text!)).toContain(html!);
+  });
+
+  it("a block with attributes shows `{docdir}`, as written", async () => {
+    expect(await htmlOf("[subs=attributes]\n----\nlink:{docdir}/b.adoc[]\n----")).toContain("link:{docdir}/b.adoc[]");
+  });
+
+  it("M3: the mark in the middle of an address is the folder of before", async () => {
+    expect(await htmlOf("https://e.com/{docdir}/x[Go]", "docs/a.adoc")).toContain('href="https://e.com//docs/x"');
+    expect(await htmlOf('[title="{docdir}/x"]\ntext', "docs/a.adoc")).toContain("/docs/x");
+    // A `[[…]]` with a `/` is text, as before; what matters is the folder, not the mark.
+    expect(await htmlOf("[[{docdir}/x]]\n\ntext", "docs/a.adoc")).toContain("[[/docs/x]]");
+    noMark(await htmlOf("https://e.com/{docdir}/x[Go]", "docs/a.adoc"));
+  });
+
+  it("M4: no place where {docdir} can be written keeps the mark, and two conversions agree", async () => {
+    const cases: [string, string][] = [
+      ["title level 1", "= T {docdir}\n\ntext"],
+      ["title level 2", "== T {docdir}\n\ntext"],
+      ["title with toc", ":toc:\n\n== Sec {docdir}\n\nt"],
+      ["caption", ".Cap {docdir}/x\n----\ncode\n----"],
+      ["alt", "image:i.png[alt {docdir}/x]"],
+      ["title attribute", '[title="{docdir}/x"]\ntext'],
+      ["id attribute", "[[{docdir}/x]]\n\ntext"],
+      ["list label", "* {docdir}/x"],
+      ["footnote", "text footnote:see {docdir}/x[]"],
+      ["table cell", "|===\n| {docdir}/x\n|==="],
+      ["url", "https://e.com/{docdir}/x[Go]"],
+      ["link text", "link:{docdir}/b.adoc[In {docdir}/x]"],
+      ["listing with subs", "[subs=attributes]\n----\nlink:{docdir}/b.adoc[]\n----"],
+      ["diagram", "[plantuml]\n----\n!include {docdir}/x\n----"],
+      ["included file", "include::part/in.adoc[]"],
+      ["front matter", "---\ntitle: {docdir}/x\n---\n\ntext"],
+    ];
+    const files = { "docs/part/in.adoc": "included {docdir}/x" };
+    for (const [name, text] of cases) {
+      const first = await htmlOf(text, "docs/a.adoc", files);
+      const second = await htmlOf(text, "docs/a.adoc", files);
+      noMark(first);
+      expect(first, name).toBe(second);
+    }
+  });
+
+  it("M5: an empty text is a link to the document, with the name of the file", async () => {
+    expect(await htmlOf("<<x.adoc,>>")).toContain('<a href="x.html">x</a>');
+    expect(await htmlOf("<<x.adoc,>>", "docs/a.adoc")).toContain('<a href="x.html">x</a>');
+  });
+});
