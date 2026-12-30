@@ -61,6 +61,7 @@ it("still names the elements that load it", () => {
     ["a video poster", (k) => `<video poster="https://evil.test/${k}"></video>`],
     ["a stylesheet link", (k) => `<link rel="stylesheet" href="https://evil.test/${k}">`],
     ["a preload link", (k) => `<link rel="preload" as="image" imagesrcset="https://evil.test/${k} 1x">`],
+    ["a frame of a frameset", (k) => `<frameset><frame src="https://evil.test/${k}"></frameset>`],
     ["a page to prerender", (k) => `<link rel="prerender" href="https://evil.test/${k}">`],
     ["a mask icon", (k) => `<link rel="mask-icon" href="https://evil.test/${k}">`],
     ["an image of a filter", (k) => `<svg><filter><feImage href="https://evil.test/${k}" /></filter></svg>`],
