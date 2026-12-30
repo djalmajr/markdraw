@@ -109,6 +109,46 @@ describe("open-from-outside: a file asked from outside opens as from the tree", 
     },
   );
 
+  // The folder that opens for it makes a page on the screen draw itself again.
+  for (const shown of ["page.html", "notes.md", "sketch.excalidraw"]) {
+    test(
+      `open-from-outside: with ${shown} on the screen, a file of a folder that is not open opens`,
+      { platforms: ["tauri"] },
+      async ({ screen, tauri, root }) => {
+        const other = mkdtempSync(join(TMP_BASE, "other-"));
+        try {
+          writeFileSync(join(other, "far.md"), "# Far away\n");
+          await tauri.emit("open-file", join(root, shown));
+          await expect(fileTabs(screen, shown)).toHaveCount(1);
+          if (shown === "page.html") await expect.poll(() => tauri.evalJs(`[...document.querySelectorAll("iframe")].some((el) => el.getClientRects().length > 0)`)).toBe(true);
+          await tauri.emit("open-file", join(other, "far.md"));
+          await expect(fileTabs(screen, "far.md")).toHaveCount(1);
+          await expect(screen.getByRole("heading", "Far away")).toBeVisible();
+        } finally {
+          rmSync(other, { recursive: true, force: true });
+        }
+      },
+    );
+  }
+
+  test(
+    "open-from-outside: files that are asked for together all stay, each in its own folder",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, root }) => {
+      const other = mkdtempSync(join(TMP_BASE, "other-"));
+      try {
+        writeFileSync(join(other, "far.md"), "# Far away\n");
+        writeFileSync(join(other, "far.html"), "<!doctype html><h1>Far page</h1>");
+        const asked = [join(root, "page.html"), join(other, "far.html"), join(root, "notes.md"), join(root, "sketch.excalidraw"), join(other, "far.md")];
+        for (const path of asked) await tauri.emit("open-file", path);
+        for (const name of ["page.html", "far.html", "notes.md", "sketch.excalidraw", "far.md"]) await expect(fileTabs(screen, name)).toHaveCount(1);
+        await expect(screen.getByRole("heading", "Far away")).toBeVisible();
+      } finally {
+        rmSync(other, { recursive: true, force: true });
+      }
+    },
+  );
+
   test(
     "open-from-outside: a file that does not open says why, and does not stop the next one",
     { platforms: ["tauri"] },

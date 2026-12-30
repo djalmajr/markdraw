@@ -2268,7 +2268,7 @@ export function App() {
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
   // With `draft` the file is that draft, just saved: it opens in the pane of the
-  // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
+  // draft, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
   async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | ExternalOpenReason> {
@@ -2298,7 +2298,9 @@ export function App() {
       pane.tabs.updateTabContent(before.id, { diskChange: saved });
       flush();
     }
-    await tabActions.openFile(entry, rootId, draft !== undefined, true, pane);
+    // Fixed, as with a double click in the tree: the next one of the same request does
+    // not take its place.
+    await tabActions.openFile(entry, rootId, true, true, pane);
     flush();
     const tab = pane.tabs.findTabByFile(entry.path, rootId);
     if (tab && !tab.needsLoad && tab.diskChange !== saved) return true;
@@ -2510,8 +2512,10 @@ export function App() {
       navigator.platform.startsWith("Win")
         ? `http://markdraw-preview.${token}.preview.localhost`
         : `markdraw-preview://${token}`,
+    rootPath: (rootId: string) => rootPaths().get(rootId),
     async register(rootId: string, fileRelPath: string) {
-      const rootPath = rootPaths().get(rootId);
+      // `rootPath` tells when to register again.
+      const rootPath = untrack(() => rootPaths().get(rootId));
       if (!rootPath) return null;
       // The Rust side picks the serving directory (the file's own dir for a
       // self-rooted SPA, the workspace folder for a relative document) by
