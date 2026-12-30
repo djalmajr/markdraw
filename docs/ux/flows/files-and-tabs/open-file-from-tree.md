@@ -29,6 +29,9 @@ coverage:
   - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:58`
   - `packages/ui/src/components/desktop-folder-link.vtest.tsx`
   - `tests/e2e/tauri/folder-link.e2e.ts`
+  - `tests/e2e/tauri/open-from-outside.e2e.ts`
+  - `apps/desktop/src/lib/pending-open-files.test.ts`
+  - `apps/desktop/src/lib/external-open-toast.test.ts`
   - `packages/ui/src/components/desktop-folders-apart.vtest.tsx`
   - `tests/e2e/tauri/go-back-over-a-gap.e2e.ts`
 files:
@@ -38,6 +41,9 @@ files:
   - packages/ui/src/composables/create-file-tree-expansion.ts
   - packages/ui/src/composables/create-tab-store.ts
   - apps/desktop/src/lib/file-loader.ts
+  - apps/desktop/src/lib/files-to-open.ts
+  - apps/desktop/src/lib/pending-open-files.ts
+  - apps/desktop/src/lib/external-open.ts
   - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/navigation.ts
   - apps/desktop/src/lib/tab-actions.ts
@@ -70,6 +76,8 @@ Ler vários documentos num mesmo workspace.
 14. Variação: **clicar, num documento, em um link para uma pasta que está dentro das pastas abertas** → a pasta fica selecionada na árvore, aberta, e a lista rola até ela; a barra lateral aparece se estava fechada. As pastas abertas, as abas e o documento não mudam. Se a árvore não lista a pasta (uma pasta oculta, por exemplo), um aviso diz "The folder “.private” is hidden in the list.", e nada mais muda. Se a pasta não existe, aparece "File not found". Um link para uma pasta de fora pergunta antes, com o caminho real ("Open a folder outside your folders?"): "Cancel" não muda nada, e só "Open" põe a pasta nas pastas abertas.
 15. Variação: **clicar, num documento, em um link para um arquivo cujo caminho sai das pastas abertas** (`../`, `file:` ou um caminho absoluto) → uma pergunta mostra o caminho real ("Open a file outside your folders?") e diz que o arquivo pode ir ao provedor de IA; "Cancel" não muda nada, e só "Open" abre. Se não há nada no caminho, "File not found" aparece depois de "Open". Um `../` que termina em outra pasta aberta abre na hora, e também um arquivo cujo caminho escrito fica na pasta aberta, mesmo que seja um link do disco para fora dela.
 16. Variação: **com um arquivo que a árvore não lista** (oculto, ignorado ou de fora da pasta) aberto numa aba, **escrever nele, mudar outro arquivo da pasta ou clicar na aba dele** → ele continua na tela, com o texto da pessoa, e o salvamento automático grava nele. Se outro programa mudou o arquivo com a aba em segundo plano, ela mostra o texto novo; com texto não salvo, a faixa de sempre pergunta. Só quando o disco diz que o arquivo não existe mais ele sai da tela. A aba dele também vai para o outro painel, e a lista de arquivos recentes também o abre.
+17. Variação: **abrir um arquivo por fora do aplicativo** (`markdraw notas.md` num terminal, "Abrir com" do sistema ou o Finder), com ele fechado ou já aberto → o arquivo abre numa aba, no workspace em que já está ou na própria pasta. Vale para os mesmos tipos que a árvore abre, também `.html` e `.excalidraw`. Um nome sem pasta é procurado na pasta do terminal. Vários abrem um por vez, na ordem; com uma pergunta na tela, esperam a resposta. Uma pasta (`markdraw ~/notas`) abre como workspace.
+18. Variação: **abrir por fora um arquivo que o aplicativo não mostra** → um aviso diz o nome e o motivo: o tipo não abre, ele não existe, não pode ser lido ou está oculto na árvore. Vários recusados são um aviso só, com quantos foram e o motivo de cada um, até cinco.
 
 ## Resultado esperado
 Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.
