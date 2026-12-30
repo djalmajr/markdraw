@@ -761,6 +761,219 @@ describe("secret scrubbing round-trip (restoreSecretsIn)", () => {
   });
 });
 
+describe("a typed value, and places inside a secret (MRK-313)", () => {
+  /** Read once so the map knows the secret, then edit through the real tool. */
+  async function edited(before: string, args: Record<string, unknown>) {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", before);
+    await toolByName(deps, "app__read_file").execute({ path: "a.md" });
+    const res = await toolByName(deps, "app__edit_file").execute({ path: "a.md", ...args });
+    return { calls, deps, files, res };
+  }
+
+  /** The last write the spy recorded, or undefined when nothing was written. */
+  const written = (calls: { op: string; args: string[] }[]) => calls.at(-1)?.args[1];
+
+  it("a short value changes alone, and its name stays (E2)", async () => {
+    const { calls, res } = await edited("API_KEY=hunter2x9\n", { find: "hunter2x9", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(written(calls)).toBe("API_KEY=newValue99x\n");
+  });
+
+  it("a lone marker changes only the value, and the name stays (E2)", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\n");
+    const read = (await toolByName(deps, "app__read_file").execute({ path: "a.md" })) as { content: string };
+    // The whole line is one marker: the name went with it.
+    expect(read.content).toMatch(/^\[secret-[^\]]+\]\n$/);
+    const find = /\[secret-[^\]]+\]/.exec(read.content)?.[0]!;
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(written(calls)).toBe("api_key=newValue99x\n");
+  });
+
+  it("a text with the name changes the whole line, name and all (E2)", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "API_KEY=hunter2x9\n");
+    // The marker of the whole line, as the model saw it on read.
+    const read = (await toolByName(deps, "app__read_file").execute({ path: "a.md" })) as { content: string };
+    expect(read.content).toContain("[secret-");
+    const res = await toolByName(deps, "app__edit_file").execute({ find: read.content.trimEnd(), path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited" });
+    expect(written(calls)).toBe("newValue99x\n");
+  });
+
+  it("a value between the same marks changes alone, and the marks stay (E3)", async () => {
+    const { calls, res } = await edited("password: **hunter2x9**\n", { find: "hunter2x9", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(written(calls)).toBe("password: **newValue99x**\n");
+  });
+
+  it("marks that are not the same do not make the shorter text a value (E3)", async () => {
+    for (const before of ["password: *hunter2x9~\n", "password: hunter2x9*\n"]) {
+      const { calls, res } = await edited(before, { find: "hunter2x9", replace: "newValue99x" });
+      expect(res).toMatchObject({ status: "error" });
+      expect(calls.filter((call) => call.op === "writeFileAbs")).toHaveLength(0);
+    }
+  });
+
+  it("the last half of a value is not a place to change (E4)", async () => {
+    const { calls, res } = await edited("password: hunter2!x9\n", { find: "ter2!x9", replace: "ter2!y9" });
+    expect(res).toMatchObject({ status: "error" });
+    expect(calls.filter((call) => call.op === "writeFileAbs")).toHaveLength(0);
+    // Control: the whole value changes alone.
+    const { calls: after, res: ok } = await edited("password: hunter2!x9\n", { find: "hunter2!x9", replace: "hunter2!y9" });
+    expect(ok).toMatchObject({ status: "edited" });
+    expect(written(after)).toBe("password: hunter2!y9\n");
+  });
+
+  it("a common word that is also a whole password changes only outside it, with all: true (E4)", async () => {
+    const { calls, res } = await edited("PASSWORD=swordfish\n\nA swordfish.\n", {
+      all: true,
+      find: "swordfish",
+      replace: "administrator",
+    });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(written(calls)).toBe("PASSWORD=swordfish\n\nA administrator.\n");
+  });
+
+  it("a whole value together with half of the next one is not a place to change (E4)", async () => {
+    const { calls, res } = await edited("password: hunter2!x9\ntoken: ab12cd34ef56\n", {
+      find: "hunter2!x9\ntoken: ab12",
+      replace: "newValue99x",
+    });
+    expect(res).toMatchObject({ status: "error" });
+    expect(calls.filter((call) => call.op === "writeFileAbs")).toHaveLength(0);
+  });
+});
+
+describe("a marker with a name in it, by the three ways to edit (C1)", () => {
+  /** Read the file once, then give the marker the read showed. */
+  async function markerFor(deps: InProcessToolDeps, files: Map<string, string>, path = "a.md") {
+    const read = (await toolByName(deps, "app__read_file").execute({ path })) as { content: string };
+    return /\[secret-[^\]]+\]/.exec(read.content)?.[0]!;
+  }
+
+  it("find mode: a replace that writes the name does not write it twice", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "api_key=newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("api_key=newValue99x\n");
+  });
+
+  it("find mode: text around the marker keeps its place", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "key: api_key=abc123def456,\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find: `key: ${find},`, path: "a.md", replace: "key: newValue99x," });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("key: api_key=newValue99x,\n");
+  });
+
+  it("find mode: an empty replace takes the line out", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("\n");
+  });
+
+  it("find mode: a value in quotes keeps its quotes", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", 'token: "abc123def456"\n');
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe('token: "newValue99x"\n');
+  });
+
+  it("find mode: a Bearer keeps its word", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "Authorization: Bearer abc123def456ghi7\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("Authorization: Bearer newValue99x\n");
+  });
+
+  it("find mode: two equal secrets change with all: true", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\napi_key=abc123def456\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ all: true, find, path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 2 });
+    expect(calls.at(-1)?.args[1]).toBe("api_key=newValue99x\napi_key=newValue99x\n");
+  });
+
+  it("each of these is written once, whatever the model sends", async () => {
+    const cases: [string, (marker: string, other: string) => [string, string], string][] = [
+      // Two keys in the text, and one of them changes.
+      ["api_key=abc123def456\ntoken=xyz789uvw012\n", (a, b) => [`${a}\n${b}`, `newValue99x\n${b}`], "api_key=newValue99x\ntoken=xyz789uvw012\n"],
+      ["api_key=abc123def456\ntoken=xyz789uvw012\n", (a, b) => [`${a}\n${b}`, `${a}\nnewValue99x`], "api_key=abc123def456\ntoken=newValue99x\n"],
+      // The new value with the quotes, with the name, or with its word.
+      ['token: "abc123def456"\n', (a) => [a, '"newValue99x"'], 'token: "newValue99x"\n'],
+      ['token: "abc123def456"\n', (a) => [a, '""'], 'token: ""\n'],
+      ['token: "abc123def456"\n', (a) => [a, ""], "\n"],
+      ["api_key=abc123def456\n", (a) => [a, "API_KEY: newValue99x"], "API_KEY: newValue99x\n"],
+      ["Authorization: Bearer abc123def456ghi7\n", (a) => [a, "Bearer newValue99x"], "Authorization: Bearer newValue99x\n"],
+      // The signs are of the password: there is no name to keep.
+      ["password: *Zx81!Qw9*\n", (a) => [a, "newValue99x"], "password: newValue99x\n"],
+    ];
+    for (const [text, send, expected] of cases) {
+      const { calls, deps, files } = depsWithScrubbingFs();
+      files.set("a.md", text);
+      const read = (await toolByName(deps, "app__read_file").execute({ path: "a.md" })) as { content: string };
+      const [first, second] = read.content.match(/\[secret-[^\]]+\]/g)!;
+      const [find, replace] = send(first!, second!);
+      const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace });
+      expect(res, text).toMatchObject({ status: "edited", replacements: 1 });
+      expect(calls.at(-1)?.args[1]).toBe(expected);
+    }
+  });
+
+  it("find mode: CRLF stays CRLF", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\r\nrest\r\n");
+    const find = await markerFor(deps, files);
+    const res = await toolByName(deps, "app__edit_file").execute({ find, path: "a.md", replace: "newValue99x" });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("api_key=newValue99x\r\nrest\r\n");
+  });
+
+  it("propose_edit: the name stays, by the new value alone", async () => {
+    const { deps, files, secretMap } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\n");
+    let document = "api_key=abc123def456\n";
+    deps.getActiveDoc = () => scrubSecrets(document, secretMap).text;
+    deps.getActiveDocPath = () => "a.md";
+    deps.proposeEdit = async ({ find, replace }) => {
+      if (!document.includes(find)) return "not found";
+      document = document.replace(find, () => replace);
+      return "applied";
+    };
+    const find = /\[secret-[^\]]+\]/.exec(scrubSecrets(document, secretMap).text)?.[0]!;
+    const res = await toolByName(deps, "app__propose_edit").execute({ find, replace: "newValue99x" });
+    expect(res).toEqual({ status: "applied" });
+    expect(document).toBe("api_key=newValue99x\n");
+  });
+
+  it("edits mode: the name stays, by the new value alone", async () => {
+    const { calls, deps, files } = depsWithScrubbingFs();
+    files.set("a.md", "api_key=abc123def456\n");
+    const read = (await toolByName(deps, "app__read_file").execute({ numbered: true, path: "a.md" })) as { content: string };
+    const marker = /\[secret-[^\]]+\]/.exec(read.content)?.[0]!;
+    const res = await toolByName(deps, "app__edit_file").execute({
+      edits: [{ endLine: 1, expectedText: marker, replace: "newValue99x", startLine: 1 }],
+      path: "a.md",
+    });
+    expect(res).toMatchObject({ status: "edited", replacements: 1 });
+    expect(calls.at(-1)?.args[1]).toBe("api_key=newValue99x\n");
+  });
+});
+
 /** Deps with a plan spy: records every updatePlan call (the full item list,
  *  or null for a clear) so we can assert exactly what reaches the host. */
 function depsWithPlanSpy() {

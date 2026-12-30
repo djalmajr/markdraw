@@ -544,6 +544,13 @@ mod security_fix_tests {
             "-eyJ",
             "://a:b1@",
             "password=ab1[secret]",
+            "*",
+            "_",
+            "~",
+            "==",
+            ">",
+            "\\",
+            "_ ",
         ] {
             let time = |size: usize| {
                 let text = piece.repeat(size / piece.len());
