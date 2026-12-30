@@ -74,6 +74,50 @@ describe("createAnchorNavigation", () => {
     expect(navigations).toHaveLength(1);
   });
 
+  it("abre at once a title the index already knows, while a reading is in flight", async () => {
+    // Mutation: waiting for `pending` before resolving would hold the
+    // click for the whole folder reading (MRK-354).
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const { handle, navigations } = setup(() => ({ index, pending }));
+    await handle(source);
+    expect(navigations).toEqual([{
+      target: { rootId: "root", path: "chapters/one.adoc" }, fragment: "intro",
+    }]);
+    expect(toasts).toHaveLength(0);
+    finish();
+  });
+
+  it("waits for a title the index does not know yet", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const empty = buildAnchorIndex([]);
+    let state: AnchorIndexState = { index: empty, pending };
+    const { handle, navigations } = setup(() => state);
+    const running = handle(source);
+    await Promise.resolve();
+    expect(navigations).toHaveLength(0);
+    state = { index, pending: null };
+    finish();
+    await running;
+    expect(navigations).toHaveLength(1);
+  });
+
+  it("does not take the person back when they moved before the reading ends", async () => {
+    let active = paneFor(source);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    let state: AnchorIndexState = { index: buildAnchorIndex([]), pending };
+    const { handle, navigations } = setup(() => state, () => active);
+    const running = handle(source);
+    active = paneFor({ ...source, tabId: "tab-other", path: "other.adoc" });
+    state = { index, pending: null };
+    finish();
+    await running;
+    expect(navigations).toEqual([]);
+    expect(toasts).toEqual([]);
+  });
+
   it("espera a montagem mais nova se ela substituir a anterior", async () => {
     let finishOld!: () => void;
     let finishNew!: () => void;

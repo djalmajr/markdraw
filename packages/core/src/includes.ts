@@ -237,7 +237,7 @@ class IncludeCount {
 const MAIN = "<stdin>";
 
 /** `IncludeDirectiveRx` of Asciidoctor, without the escaped one. */
-const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
+export const DIRECTIVE = /^include::([^\s[](?:[^[]*[^\s[])?)\[.*\]$/;
 /** A condition with its text in the same line. */
 const CONDITION = /^ifn?def::\S*?\[(.*)\]$/;
 
@@ -250,7 +250,7 @@ function addressIn(line: string | undefined): string | undefined {
 
 /** Where a cell of a table can have an include: after what is no word, or a tab. One
  *  that is escaped at the start of a line loses its `\` before the cell is read. */
-const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
+export const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
 
 /** A line that starts or ends a table, or a block in which nothing is read. */
 const FENCE = /^(?:[|,:!]={3,}|-{4,}|\.{4,}|\/{4,}|\+{4,}|```.*)$/;
@@ -371,7 +371,7 @@ const PLACE = ["docdir", "docfile", "docfilesuffix", "docname", "user-home"] as 
 
 /** The value of each one. A `/` at the start is the open folder, as in the address of
  *  an include: nothing here is of the computer. */
-function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
+export function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
   const dir = dirOf(filePath);
   const name = filePath.slice(dir ? dir.length + 1 : 0);
   const suffix = /.(\.[^.]*)$/.exec(name)?.[1] ?? "";

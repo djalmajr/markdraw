@@ -176,7 +176,7 @@ import { createDrawingCanvases } from "./components/drawing-canvases.ts";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
-import { chatReadFailureToast, fileKind, fileManagerLabel, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { chatReadFailureToast, fileKind, fileManagerLabel, hasTextBuffer, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
@@ -2907,6 +2907,63 @@ export function App() {
     navigate: navigation.handleNavigate,
   });
 
+  /** "Reload document": re-reads the open file from the disk, and the
+   *  references, the symbols and the titles of that file with it — also
+   *  when the system said nothing about the change. A text that was not
+   *  saved is not lost without a question: the person is asked, and the
+   *  loader only adopts the disk when the buffer is clean. */
+  async function reloadActiveDocument() {
+    const pane = state.paneManager.activePane();
+    const entry = pane.selectedFile();
+    const tab = pane.tabs.getActiveTab();
+    const rootId = documentRootId(pane);
+    const rootPath = rootId ? rootPaths().get(rootId) : undefined;
+    if (!entry || entry.kind !== "file" || !tab || !rootPath) return;
+    const absolute = `${rootPath}/${entry.path}`;
+    // The person can change the tab or the document while a question is
+    // open or the file is read: the text of one file must never land in
+    // another, so the pane and the tab are read again after each await.
+    const sameDocument = () => {
+      const nowPane = state.paneManager.activePane();
+      const nowTab = nowPane.tabs.getActiveTab();
+      return nowPane === pane && nowTab?.id === tab.id && nowTab.rootId === rootId
+        && nowTab.filePath === entry.path && nowPane.selectedFile()?.path === entry.path;
+    };
+    const dirty = pane.editorContent() !== pane.savedContent();
+    const dirtyText = pane.editorContent();
+    if (dirty) {
+      const confirmed = await confirm({
+        title: m.toolbar_reload_unsaved_title(),
+        description: m.toolbar_reload_unsaved_description(),
+        confirmLabel: m.toolbar_reload_document(),
+        variant: "destructive",
+      });
+      if (!confirmed || !sameDocument()) return;
+    }
+    // The loader keeps the buffer while it is dirty, and says nothing
+    // when the file cannot be read. Read it here first: a failure is
+    // told, and a dirty buffer takes the disk text so the reload
+    // below adopts it. Text typed during the reading stays.
+    let diskText: string;
+    try {
+      diskText = await readFileContent(absolute);
+    } catch {
+      if (sameDocument()) showToast({ title: m.toolbar_reload_document(), description: m.toolbar_reload_failed(), variant: "error", duration: 4000 });
+      return;
+    }
+    if (!sameDocument()) return;
+    if (dirty && pane.editorContent() === dirtyText) {
+      pane.setEditorContent(diskText);
+      pane.setSavedContent(diskText);
+    }
+    const currentPane = state.paneManager.activePane();
+    const currentTab = currentPane.tabs.getActiveTab();
+    const currentEntry = currentPane.selectedFile();
+    if (currentPane !== pane || currentTab?.id !== tab.id || currentEntry?.path !== entry.path || !currentTab || !currentEntry) return;
+    indices.changedOnDisk([absolute]);
+    await loader.loadTabContent(currentPane, currentEntry, currentTab, false, true);
+  }
+
   // ── Workspace index (Fast/Complete tiers, DJA-15) ─────────────────────────
   // Enumerate → sha-diff → chunk → embed (Complete) → push to the per-root Rust
   // index. Re-runs on workspace open, root changes, and tier switches; the
@@ -4400,6 +4457,8 @@ export function App() {
       onNewTab={handleNewTab}
       onMoveTab={tabActions.moveTab}
       onToggleSplit={toggleSplit}
+      // An image, a PDF and a drawing have no text that this could bring back.
+      onReload={hasTextBuffer(state.paneManager.activePane().selectedFile()?.name ?? "") ? () => { void reloadActiveDocument(); } : undefined}
       quickOpenOpen={quickOpenVisible()}
       quickOpenRecents={quickOpenRecents()}
       onQuickOpenSelect={handleQuickOpenSelect}
