@@ -121,6 +121,8 @@ export interface PaneViewProps {
      *  serves custom schemes as http://<scheme>.localhost — see
      *  HtmlPreviewFolderRoot). */
     docOrigin: (token: string) => string;
+    /** The path of an open folder. */
+    rootPath?: (rootId: string) => string | undefined;
     register: (rootId: string, fileRelPath: string) => Promise<{ token: string; entryRel: string; ownRoot: boolean } | null>;
     setOverlay: (token: string, relPath: string, content: string) => void | Promise<void>;
     clearOverlay: (token: string, relPath: string) => void | Promise<void>;
@@ -374,11 +376,20 @@ export function PaneView(props: PaneViewProps) {
     return `${src.replace(/(%2[fF]|\/)+$/, "")}/`;
   };
 
+  // The path of its folder alone: with the whole list, another folder that opens
+  // registers the page on the screen again, and while that is under way Solid holds the
+  // other changes, as the tab of the file that the folder was opened for.
+  const htmlRootPath = createMemo(() => {
+    const rootId = docRootId();
+    return rootId ? props.htmlPreviewHost?.rootPath?.(rootId) : undefined;
+  });
   // Desktop SPA preview: a per-file host the HtmlPreview registers to serve the
   // file's directory as an isolated origin. A NEW object identity per file (the
   // closure captures f.path/rootId) makes the preview re-register on switch.
   const htmlFolderRoot = createMemo(() => {
     if (!isHtml()) return undefined;
+    // A folder that opens after its page, as at the start.
+    htmlRootPath();
     const host = props.htmlPreviewHost;
     const f = pane().selectedFile();
     const rootId = docRootId();
