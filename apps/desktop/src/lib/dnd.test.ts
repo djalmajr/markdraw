@@ -67,6 +67,8 @@ function dragEvent(types: string[], uriList = "", files?: Array<{ name: string }
   return event as unknown as DragEvent & { prevented: boolean; stopped: boolean };
 }
 
+let showAllFilesOn = false;
+
 function fakeState() {
   const recentFiles: Array<{ entry: FSEntry; rootName: string; rootPath: string }> = [];
   const remove = (path: string, rootPath: string) => {
@@ -78,6 +80,7 @@ function fakeState() {
     recentFiles,
     overFlags,
     showHiddenEntries: () => false,
+    showAllFiles: () => showAllFilesOn,
     rootName: () => "root",
     pushRecentFile: (args: { entry: FSEntry; rootName: string; rootPath: string }) => {
       recentFiles.push(args);
@@ -121,6 +124,7 @@ function openerDeps(overrides: {
 beforeEach(() => {
   readTreeCalls.length = 0;
   toastCalls.length = 0;
+  showAllFilesOn = false;
   readTreeImpl = async () => {
     throw new Error("not a directory");
   };
@@ -641,6 +645,31 @@ describe("createDroppedPathOpener", () => {
     await createDroppedPathOpener(deps)("/home/u/notes.md");
     expect(addRootCalls).toEqual(["/home/u/notes.md"]);
     expect(state.recentFiles).toEqual([]);
+  });
+
+  it("opens a dropped .html and a dropped .excalidraw, as the tree does", async () => {
+    for (const name of ["page.html", "sketch.excalidraw"]) {
+      const { addRootCalls, openFileCalls, state, deps } = openerDeps({});
+      await createDroppedPathOpener(deps)(`/home/u/notes/${name}`);
+      expect(addRootCalls).toEqual(["/home/u/notes"]);
+      expect(openFileCalls).toEqual([
+        { entry: { name, kind: "file", path: name }, rootId: "/home/u/notes", pinned: false, pushHistory: true },
+      ]);
+      expect(state.recentFiles.map((file) => file.entry.path)).toEqual([name]);
+    }
+    expect(toastCalls).toEqual([]);
+  });
+
+  it("opens a dropped .txt only when Show All Files is on", async () => {
+    const refused = openerDeps({});
+    await createDroppedPathOpener(refused.deps)("/home/u/notes/plain.txt");
+    expect(refused.addRootCalls).toEqual([]);
+    expect(toastCalls).toHaveLength(1);
+    showAllFilesOn = true;
+    const opened = openerDeps({});
+    await createDroppedPathOpener(opened.deps)("/home/u/notes/plain.txt");
+    expect(opened.openFileCalls).toHaveLength(1);
+    expect(toastCalls).toHaveLength(1);
   });
 
   it("toasts an unsupported file without opening anything", async () => {

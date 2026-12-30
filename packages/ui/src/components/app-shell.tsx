@@ -7,7 +7,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
 import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
@@ -640,7 +640,7 @@ export function AppShell(props: AppShellProps) {
   const quickOpenFiles = createMemo<IndexedFile[]>(() => {
     if (!props.quickOpenOpen) return [];
     const files = flattenWorkspace(s.rootsList());
-    return s.showAllFiles() ? files : files.filter((f) => isTreeVisibleFileType(f.name));
+    return files.filter((f) => isListedInTree(f.name, s.showAllFiles()));
   });
 
   // Workspace files + folders for @-mention autocomplete in the chat composer.

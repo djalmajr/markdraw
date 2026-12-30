@@ -175,13 +175,15 @@ import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
+import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
+import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
+import type { ExternalOpenReason } from "./lib/external-open.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
 import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
-import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
+import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
@@ -193,10 +195,7 @@ import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } fr
 import { createFilesToOpen } from "./lib/files-to-open.ts";
 import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
 import { createUnsavedBack } from "./lib/unsaved-back.ts";
-import {
-  replayPendingOpenFiles,
-  requestPendingOpenFile,
-} from "./lib/pending-open-files.ts";
+import { createPendingOpenFiles } from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
@@ -2264,18 +2263,21 @@ export function App() {
   // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | "type" | "hidden"> {
-    const normalized = absolutePath.replace(/\\/g, "/");
+  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | ExternalOpenReason> {
+    const normalized = absolutePath.replace(/\\/g, "/").replace(/(?<=[^/:])\/+$/, "");
+    // A folder opens as a workspace, as one that is dropped on the window.
+    if (!draft && await readTree(normalized).then(() => true, () => false)) {
+      return (await folder.openFolderPath(normalized)) || "unreadable";
+    }
     const lastSlash = normalized.lastIndexOf("/");
-    if (lastSlash < 0) return false;
+    if (lastSlash < 0) return draft ? false : "unreadable";
     const dirPath = normalized.slice(0, lastSlash);
     const fileName = normalized.slice(lastSlash + 1);
-    // A draft can be of any type that the tree lists, which is every one with "Show
-    // All Files": it opens as a click there does.
-    if (!(draft ? state.showAllFiles() || isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return "type";
+    // The tree's rule, with "Show All Files" as it stands.
+    if (!isListedInTree(fileName, state.showAllFiles())) return "type";
 
     const found = await findInWorkspaces(normalized, dirPath);
-    if (typeof found === "string") return found === "hidden" ? "hidden" : false;
+    if (typeof found === "string") return draft ? (found === "hidden" ? "hidden" : false) : found;
     const { entry, rootId } = found;
 
     // The split may have closed during the dialog or while the folder was read.
@@ -2308,16 +2310,19 @@ export function App() {
       draft.onBack();
       tabActions.activateTab(pane, draft.tab.id);
     }
-    return false;
+    return draft ? false : "unreadable";
   }
 
   /** The entry of a file, in the open workspace it is in (the innermost one), or
-   *  in its own folder, opened as a workspace. "hidden": the folder was read now,
-   *  and its tree does not have the file, which is there. "unopened": the folder or
-   *  the file could not be read, so nothing is known about the tree. */
+   *  in its own folder, opened as a workspace. "hidden": read, but the tree does
+   *  not have it. "missing": the disk says there is no file. "unreadable": the
+   *  folder or the file could not be read. */
   async function findInWorkspaces(path: string, dirPath: string) {
     // Another program may have taken it away.
-    const notListed = async () => "text" in await folder.documentDisk.read(path) ? "hidden" : "unopened";
+    const notListed = async (): Promise<"hidden" | "missing" | "unreadable"> => {
+      const found = await folder.documentDisk.read(path);
+      return "text" in found ? "hidden" : found.missing ? "missing" : "unreadable";
+    };
     const prefix = (root: string) => (root.endsWith("/") ? root : `${root}/`);
     const rootId = Array.from(rootPaths().keys())
       .filter((root) => path.startsWith(prefix(root)))
@@ -2329,22 +2334,24 @@ export function App() {
         // Newer than the tree, which the watcher may still be about to read.
         const wasRead = await folder.refreshRoot(rootId);
         entry = state.findEntryByPath(inside, rootId);
-        if (!entry && !wasRead && rootId === dirPath) return "unopened";
+        if (!entry && !wasRead && rootId === dirPath) return "unreadable";
       }
       if (entry) return { entry, rootId };
       // Hidden or ignored there: only a workspace of its own can show it.
       if (rootId === dirPath) return await notListed();
     }
-    if (!(await folder.openFolderPath(dirPath))) return "unopened";
+    if (!(await folder.openFolderPath(dirPath))) return "unreadable";
     const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
     let entry = entryNow();
     if (!entry) {
       // Another open of the folder may have read it before the file was there.
-      if (!(await folder.refreshRoot(dirPath))) return "unopened";
+      if (!(await folder.refreshRoot(dirPath))) return "unreadable";
       entry = entryNow();
     }
     return entry ? { entry, rootId: dirPath } : await notListed();
   }
+
+  const externalRefusals = createExternalOpenToastReporter();
 
   // Cold start (also a webview reload, e.g. Vite HMR in dev): reopen the saved
   // roots, settle the tab session, then honor a file argument. The sequence is
@@ -2368,38 +2375,34 @@ export function App() {
         const keep = folder.savedRootIds();
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
       },
-      getStartupFile: async () => {
-        // It may be the file that ends the page: the notice names it.
-        if (safeOpening) return null;
-        return await filesToOpen.startup(isSupportedFile);
+      openStartupFiles: async () => {
+        // One of them may be the file that ends the page: the notice names them.
+        if (safeOpening) return;
+        for (const path of await filesToOpen.startup()) pendingOpenFiles.request(path);
       },
-      openStartupFile: (path) => filesToOpen.open(path),
     }).then(async () => {
       // The safe page settles first the ones that it only names.
       await closedFilesTold;
-      // Sent while the page was dead, or before this one listened.
-      for (const { path } of await filesToOpen.sent()) openSentFile(path);
+      // Sent while the page was dead: through the one queue, in order.
+      for (const { path } of await filesToOpen.sent()) {
+        pendingOpenFiles.request(path);
+      }
     }).catch((error: unknown) => console.error("Failed to open the files sent to the app:", error));
   });
 
-  const filesToOpen = createFilesToOpen((path) => openFileByAbsolutePath(path));
-  const openSentFile = (path: string) => requestPendingOpenFile(path, filesToOpen.open, isConfirmOpen);
+  const filesToOpen = createFilesToOpen(async (path) => {
+    externalRefusals.record(path, await openFileByAbsolutePath(path));
+  });
+  const pendingOpenFiles = createPendingOpenFiles({
+    open: filesToOpen.open,
+    isDialogOpen: isConfirmOpen,
+    onQuiet: () => externalRefusals.flush(),
+  });
 
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
-    const unlisten = listen<string>("open-file", (event) => {
-      // MRK-131 slice 2 F1: behind an open confirmation the request is
-      // QUEUED (arrival order), not dropped — it replays once the dialog
-      // settles (pending-open-files.ts); with no dialog open it opens at
-      // once, as today.
-      openSentFile(event.payload);
-    });
-    // The queued requests replay on every settle: one at a time, in order,
-    // while no dialog is open; a dialog reopening mid-replay leaves the
-    // remaining items for the next settle.
-    const stopReplay = onConfirmSettled(() => {
-      void replayPendingOpenFiles(filesToOpen.open, isConfirmOpen);
-    });
+    const unlisten = listen<string>("open-file", (event) => pendingOpenFiles.request(event.payload));
+    const stopReplay = onConfirmSettled(() => void pendingOpenFiles.replay());
     return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
 
@@ -2944,12 +2947,13 @@ export function App() {
    *  was dead, and does open. */
   async function tellClosedFiles(): Promise<void> {
     const sent = await filesToOpen.sent();
+    // Only the ones the app would open: a refused type is told by its
+    // notice, not named here.
     const asked = [
-      await filesToOpen.startup(isSupportedFile),
+      ...(await filesToOpen.startup()).filter((path) => isListedInTree(path, state.showAllFiles())),
       ...sent.filter(({ tried }) => tried).map(({ path }) => path),
     ];
-    for (const path of asked) {
-      if (path === null) continue;
+    for (const path of [...new Set(asked)]) {
       filesToOpen.settle(path);
       if (!closedFiles.has(path)) closedFiles.set(path, path);
     }
