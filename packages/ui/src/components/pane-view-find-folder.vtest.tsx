@@ -659,5 +659,10 @@ describe("the size chosen for an image", () => {
     app.panes[0]!.setHtml('<p>three <img src="a.png"></p>');
     await until(() => expect(document.querySelector("article")!.textContent).toBe("three "));
     expect(sizes()[0]).toBe("small");
+    // Another file with the old name, and an image with the same address.
+    await app.show("/a", "pictures.md", 0);
+    expect(app.panes[0]!.tabs.activeTabId()).toBe(id);
+    await until(() => expect(document.querySelector("article")!.textContent).toBe("one "));
+    expect(sizes()[0]).toBe("fit");
   });
 });

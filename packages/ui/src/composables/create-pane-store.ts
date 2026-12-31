@@ -345,6 +345,8 @@ export function createPaneStore(
       pane.editorSearch.follow(from, to);
       pane.previewSearch.follow(from, to);
       const sizes = imageSizes.get(from);
+      // Another file can get the old name.
+      imageSizes.delete(from);
       if (sizes) imageSizes.set(to, sizes);
       onDocumentMoved?.(pane, from, to);
     },
