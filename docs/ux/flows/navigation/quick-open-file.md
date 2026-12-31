@@ -30,7 +30,7 @@ Abrir um arquivo sem caçar na árvore.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. **Pressionar `Ctrl+P`** → o Quick Open abre ("Type a file name…").
-2. **Digitar `guide`** → a lista filtra para os arquivos correspondentes.
+2. **Digitar `guide`** → a lista filtra para os arquivos correspondentes. Um espaço antes ou depois não muda nada.
 3. **Pressionar Enter** → o arquivo abre e a paleta fecha.
 4. Ao reabrir, **conferir que a consulta e a linha anteriores persistem**; **clicar no ×** → a consulta limpa e a lista completa volta.
 5. Variação: termo sem correspondência mostra "No matches"; **Esc fecha sem abrir nada** e o foco volta para onde estava (o filtro da árvore, por exemplo, de onde `Ctrl+P` também abre). Clicar fora faz o mesmo; se o clique cai num campo de texto, o foco vai para ele.
