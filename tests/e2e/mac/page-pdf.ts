@@ -167,13 +167,16 @@ async function pagePdf(app: App): Promise<string> {
   const again = await exportPage(app);
   if (!again.text.includes("SECOND PAGE TEXT")) throw new Error("the second export came without the page");
 
-  // Nothing of the paper is left, not even hidden. macOS makes windows of its own for the
-  // first print and keeps them: from then on there is not one more for each paper.
+  // Nothing of the paper is left, not even hidden. The app forgets the window at once. The
+  // system frees it when the app takes its next event, and here nobody moves the mouse.
   await until("only the window of the app", 10_000, async () => (await names(app)) === '["main"]')
     .catch(async (error) => { throw new Error(`${(error as Error).message}; the windows are ${await names(app)}`); });
-  await until("no window more than after the first paper", 10_000, async () => (await sizes(app)).length <= afterFirst.length)
-    .catch(async (error) => { throw new Error(`${(error as Error).message}; start ${start}; first ${afterFirst}; now ${await sizes(app)}`); });
-  console.log(`  windows: start ${start}; after the first paper ${afterFirst}; at the end ${await sizes(app)}`);
+  const still = await sizes(app);
+  await until("no window of the size of the paper", 10_000, async () => {
+    await mouse(await inFrame(app, 0.5, 0.9));
+    return !(await sizes(app)).includes("1024x768");
+  }).catch(async (error) => { throw new Error(`${(error as Error).message}; start ${start}; first ${afterFirst}; now ${await sizes(app)}`); });
+  console.log(`  windows: start ${start}; after the first paper ${afterFirst}; at the end ${still}; after a click ${await sizes(app)}`);
   // The app ends by itself, as always.
   await askToEnd(app.pid);
   const ms = await app.ends();
