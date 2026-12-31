@@ -38,6 +38,7 @@ import { useLocale } from "@markdraw/i18n/solid";
 import { findTextMatches, SearchOverlay } from "./search-overlay.tsx";
 import { createSearchState, nearestResult, type SearchOptions, type SearchState } from "../composables/create-search-state.ts";
 import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
+import { textChanges } from "../lib/text-changes.ts";
 import {
   aiDiffCount,
   aiDiffField,
@@ -778,10 +779,18 @@ export function Editor(props: EditorProps) {
     };
   });
 
-  /** Replace the whole document from outside (not a user edit). */
-  function swapDocument(text: string): void {
-    view?.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: text },
+  /** Give the document the text that came from outside (not a user edit). The
+   *  same document of a tab changes only where the text is another (the other
+   *  pane, or another program, saved it): the person can still undo what they
+   *  wrote here, and the caret stays (MRK-420). Without a key it may be the text
+   *  of another file, and nothing of the one before is left to undo. */
+  function swapDocument(text: string, key: string | undefined): void {
+    if (!view) return;
+    const changes = key === undefined
+      ? { from: 0, to: view.state.doc.length, insert: text }
+      : textChanges(view.state.doc.toString(), text.replace(/\r\n?/g, "\n"));
+    view.dispatch({
+      changes,
       // Tag the dispatch so updateListener can skip onChange —
       // this is a content swap from the parent, not a user edit.
       // Keep it out of the undo history too (MRK-75): a file/tab swap
@@ -862,7 +871,7 @@ export function Editor(props: EditorProps) {
         installState(takeSavedState(nextKey, content, text)
           ?? EditorState.create({ doc: text, extensions: buildExtensions() }));
       } else {
-        swapDocument(text);
+        swapDocument(text, nextKey);
       }
       refreshSearch();
     },
