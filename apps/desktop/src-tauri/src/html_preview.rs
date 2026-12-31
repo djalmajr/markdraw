@@ -33,6 +33,8 @@
 //! lexically and via canonicalization.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -40,7 +42,7 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use tauri::http::{Request, Response};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, Url};
 
 /// The custom URI scheme. App-namespaced to avoid collisions; the frontend adds
 /// the file to the address that `origin` makes with it.
@@ -149,6 +151,49 @@ impl HtmlPreviewState {
     fn is_key(&self, file: &Path) -> bool {
         let is_key = |key| crate::safe_write::is_same_file(file, key);
         self.key_file.get().is_some_and(|key| is_key(key))
+    }
+
+    /// Whether `address` is a page this app serves RIGHT NOW, and its canonical
+    /// origin. Every part is checked, because a stranger can hand an address
+    /// out and the print of a stranger's page prints a stranger's page: the
+    /// scheme is the registered one (the engine writes it in lower case, and on
+    /// Windows the name sits inside the host), the host is exactly one token
+    /// registered in this session, and there is no user, no password and no
+    /// port to smuggle anything in. The whole origin, the way `origin` writes
+    /// it, comes back.
+    pub fn registered(&self, address: &str, windows: bool) -> Option<String> {
+        let url = Url::parse(address).ok()?;
+        // On Windows the page is served as a plain `http` host; elsewhere the
+        // custom scheme carries the token itself.
+        if url.scheme() != if windows { "http" } else { SCHEME } {
+            return None;
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+            return None;
+        }
+        let host = url.host_str()?;
+        // The address as the page really has it (`origin`'s own form): on
+        // Windows the scheme is a label inside the host, and a second label
+        // in there is somebody else's host; elsewhere the host is the token
+        // alone — a host with dots fails the lookup below all the same.
+        let token = match windows {
+            true => host
+                .strip_prefix(SCHEME)?
+                .strip_prefix('.')?
+                .strip_suffix(WINDOWS_HOST_END)?,
+            false => host,
+        };
+        if token.is_empty() || token.contains('.') {
+            return None;
+        }
+        // The token must be one of a folder registered in this session: a
+        // well-formed stranger prints nothing.
+        self.inner
+            .lock()
+            .unwrap()
+            .by_token
+            .contains_key(token)
+            .then(|| origin(token, windows))
     }
 
     fn token(&self, dir: &Path) -> Result<String, String> {
@@ -351,7 +396,8 @@ fn effective_rel(rel: String, query: &str) -> String {
 
 /// Serve one preview request, for the directory that its host names (`origin`).
 /// Registered on the Tauri builder; runs on Tauri's protocol thread (blocking
-/// file IO is fine — preview assets are small and local).
+/// file IO is fine — preview assets are small and local, and a media answer
+/// reads at most [`RANGE_CAP`] of the file, [`media_read::MAX_BYTES`] whole).
 pub fn serve<R: Runtime>(
     app: &AppHandle<R>,
     request: Request<Vec<u8>>,
@@ -416,6 +462,30 @@ pub fn serve<R: Runtime>(
     };
     if !canon.starts_with(&root) || state.is_key(&canon) {
         return not_found();
+    }
+    // The engine's player asks for a media file in ranges and refuses one
+    // whose answer has none, and a long video must not be read whole into
+    // memory. Media takes its own path after every rule above: open the file
+    // once, and take the size and the bytes from that one open file. A CSS
+    // module is a JS text whatever its name, so it keeps the whole read.
+    if is_media(&rel) && !as_css_module {
+        let range = parse_range(
+            request
+                .headers()
+                .get("Range")
+                .and_then(|value| value.to_str().ok()),
+        );
+        // A folder has a size too, and to open a pipe waits for who writes in it.
+        if !std::fs::metadata(&canon).is_ok_and(|meta| meta.is_file()) {
+            return not_found();
+        }
+        let Ok(mut file) = File::open(&canon) else {
+            return not_found();
+        };
+        let Ok(size) = file.metadata().map(|meta| meta.len()) else {
+            return not_found();
+        };
+        return media_answer(corp, &rel, &mut file, size, range).unwrap_or_else(|_| not_found());
     }
     let Ok(bytes) = std::fs::read(&canon) else {
         return not_found();
@@ -503,6 +573,11 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// the time. What did not come by then is stopped with the rest. Videos, frames and
 /// fonts are not waited for.
 ///
+/// A link inside the page can have led the frame to another page, and what prints
+/// is what is on the screen: asked (`where`), the page answers with the address it
+/// is at, part included. The app believes it only as an address of its own scheme
+/// and host, and it is what a paper window of its own opens (macOS, `print_page.rs`).
+///
 /// An image that was stopped stays broken, so after the paper each one that was asked
 /// for waits for the screen again, with the address that it has by then. The one that
 /// counts is what was on its way right before the stop: an image that came can have got
@@ -515,7 +590,8 @@ document.currentScript.remove();\
 window.addEventListener('message',function(e){\
 if(e.source!==app||app===window||e.data!=='markdraw-print'||!e.ports[0])return;\
 e.stopImmediatePropagation();var port=e.ports[0];\
-port.onmessage=function(e){if(e.data==='images')images(port);else{\
+port.onmessage=function(e){var word=e.data;if(word==='images')images(port);else if(word==='where'){\
+port.postMessage(String(location.href))}else{\
 var all=asked.splice(0).map(function(image){return{image:image,cut:busy(image)}});\
 stop();print();all.forEach(back)}};\
 port.postMessage('ready')},true);\
@@ -730,7 +806,9 @@ fn clean_rel(path: &str) -> String {
 
 /// Content-Type by extension. Critical: `.js`/`.mjs` MUST be `text/javascript`
 /// (not `text/plain`) or the webview refuses to execute `<script type=module>`,
-/// which is the whole point of serving SPAs.
+/// which is the whole point of serving SPAs. The media types are the table of
+/// `MIME_BY_EXT` (`apps/desktop/src/lib/media-asset.ts`): the same extensions,
+/// the same types; a player that has to guess `octet-stream` refuses the file.
 fn content_type_for(rel: &str) -> &'static str {
     let ext = Path::new(rel)
         .extension()
@@ -752,6 +830,23 @@ fn content_type_for(rel: &str) -> &'static str {
         "webp" => "image/webp",
         "avif" => "image/avif",
         "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "m4v" => "video/x-m4v",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "mpg" | "mpeg" => "video/mpeg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mp3" | "mpga" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "weba" => "audio/webm",
         "wasm" => "application/wasm",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
@@ -759,6 +854,161 @@ fn content_type_for(rel: &str) -> &'static str {
         "otf" => "font/otf",
         _ => "application/octet-stream",
     }
+}
+
+/// One answer of a media file reads at most this much of it: the player asks
+/// for the rest in another range, and many requests at once for a long file
+/// must not each hold it in memory.
+const RANGE_CAP: u64 = 4 * 1024 * 1024;
+
+/// Whether the engine's player plays this file itself, in ranges: the video
+/// and audio types of `MIME_BY_EXT`. Images and PDFs arrive whole as today.
+fn is_media(rel: &str) -> bool {
+    let kind = content_type_for(rel);
+    kind.starts_with("video/") || kind.starts_with("audio/")
+}
+
+/// What one `Range` header asks for, before the size of the file is known.
+enum Requested {
+    /// `bytes=a-b` (with b ≥ a) or `bytes=a-`.
+    From(u64, Option<u64>),
+    /// `bytes=-n`, the last n bytes (n of zero asks for no byte, which is
+    /// unsatisfiable, not a whole file).
+    Suffix(u64),
+}
+
+/// The one simple byte range of a header. Anything else — no header, another
+/// unit, two ranges, letters, numbers that do not fit in u64, an end below
+/// its start — is `None`: the file goes whole, as with no header. No
+/// arithmetic here can overflow: the parts are parsed as u64 or refused.
+fn parse_range(header: Option<&str>) -> Option<Requested> {
+    let (unit, spec) = header?.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    let number = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    match (first, last) {
+        ("", "") => None,
+        ("", last) => number(last).map(Requested::Suffix),
+        (first, "") => number(first).map(|first| Requested::From(first, None)),
+        (first, last) => number(first)
+            .zip(number(last))
+            .filter(|(first, last)| last >= first)
+            .map(|(first, last)| Requested::From(first, Some(last))),
+    }
+}
+
+/// The answer for a media file opened as the one that passed the rules above:
+/// the range it was asked for, or the whole file — and over
+/// [`media_read::MAX_BYTES`] the file is not read into memory, so one part of
+/// it answers. The size and the bytes come from the one open `file`; a file
+/// that became shorter during the read answers with what was read, and a file
+/// that left nothing to read is an error, never a panic.
+fn media_answer(
+    corp: &'static str,
+    rel: &str,
+    file: &mut File,
+    size: u64,
+    requested: Option<Requested>,
+) -> std::io::Result<Response<Vec<u8>>> {
+    let kind = content_type_for(rel);
+    let Some(requested) = requested else {
+        if size > crate::media_read::MAX_BYTES {
+            let bytes = read_span(file, 0, RANGE_CAP)?;
+            if bytes.is_empty() {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+            }
+            return Ok(partial(corp, kind, bytes, 0, size));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        return Ok(whole_media(corp, kind, bytes));
+    };
+    let start = match requested {
+        Requested::From(first, _) => first,
+        Requested::Suffix(n) => size.saturating_sub(n),
+    };
+    if start >= size {
+        return Ok(not_satisfiable(corp, size));
+    }
+    let wanted = match requested {
+        Requested::From(_, Some(last)) => last.min(size - 1) - start + 1,
+        _ => size - start,
+    };
+    let bytes = read_span(file, start, wanted.min(RANGE_CAP))?;
+    if bytes.is_empty() {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+    }
+    Ok(partial(corp, kind, bytes, start, size))
+}
+
+/// From the one open file: seek, then read at most `len` bytes. What the file
+/// still has may be less than `len`; that part answers.
+fn read_span(file: &mut File, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// One part of the file: `206` with the part, its place, and the offer of
+/// more. The end names what was actually read, so no header says more than
+/// the body holds.
+fn partial(
+    corp: &'static str,
+    kind: &str,
+    bytes: Vec<u8>,
+    start: u64,
+    size: u64,
+) -> Response<Vec<u8>> {
+    let end = start + bytes.len() as u64 - 1;
+    Response::builder()
+        .status(206)
+        .header("Content-Type", kind)
+        .header("Cache-Control", "no-store")
+        .header("Cross-Origin-Resource-Policy", corp)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes {start}-{end}/{size}"))
+        .header("Content-Length", bytes.len().to_string())
+        .body(bytes)
+        .unwrap()
+}
+
+/// The whole file, as `ok`, and the player learns that ranges are taken.
+fn whole_media(
+    corp: &'static str,
+    kind: &str,
+    bytes: Vec<u8>,
+) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(200)
+        .header("Content-Type", kind)
+        .header("Cache-Control", "no-store")
+        .header("Cross-Origin-Resource-Policy", corp)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", bytes.len().to_string())
+        .body(bytes)
+        .unwrap()
+}
+
+/// The range starts at or after the end: `416` with the size of the file and
+/// none of its bytes.
+fn not_satisfiable(corp: &'static str, size: u64) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(416)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("Cross-Origin-Resource-Policy", corp)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes */{size}"))
+        .body(b"Range Not Satisfiable".to_vec())
+        .unwrap()
 }
 
 /// Whether the text has the word `sandbox`, in any case of letters: a page
@@ -887,6 +1137,73 @@ mod tests {
         // `am-entry` answer for `entry` (or vice versa).
         assert_eq!(query_param("am-entry=a.html", "entry"), None);
         assert_eq!(query_param("v=1", "am-entry"), None);
+    }
+
+    /// The address `print_page` may print: `page_access` asks it, and a wrong
+    /// answer here puts a stranger's page on the paper.
+    #[test]
+    fn registered_wants_a_serving_token_and_nothing_smuggled() {
+        let state = HtmlPreviewState::default();
+        state
+            .inner
+            .lock()
+            .unwrap()
+            .by_token
+            .insert("0a1b".to_string(), PathBuf::from("/srv"));
+        // A page of a registered folder, on each system, in the form the page
+        // really has it (`origin`'s own).
+        assert_eq!(
+            state.registered("markdraw-preview://0a1b/page.html?v=1", false),
+            Some("markdraw-preview://0a1b".to_string())
+        );
+        assert_eq!(
+            state.registered(
+                "http://markdraw-preview.0a1b.preview.localhost/page.html",
+                true
+            ),
+            Some("http://markdraw-preview.0a1b.preview.localhost".to_string())
+        );
+        // Mutation: accepting any well-formed token printed a page the app
+        // never registered — a stranger's address, served as a 404.
+        assert_eq!(
+            state.registered("markdraw-preview://dead/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.dead.preview.localhost/", true),
+            None
+        );
+        // Smuggled parts of an address: no port, no user, no other scheme.
+        assert_eq!(
+            state.registered("markdraw-preview://0a1b:81/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("markdraw-preview://u@0a1b/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("https://markdraw-preview.0a1b.preview.localhost/", true),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.preview.localhost:81/", true),
+            None
+        );
+        // The host of the wrong system, and hosts that only look the part.
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.preview.localhost/", false),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.x.preview.localhost/", true),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.preview.localhost/", true),
+            None
+        );
+        assert_eq!(state.registered("not an address", false), None);
     }
 
     #[test]
@@ -1119,6 +1436,25 @@ mod tests {
             assert!(ours < out.find("own()").unwrap(), "{out}");
             assert_eq!(out.matches("own()").count(), 1);
         }
+    }
+
+    /// The paper window of a Mac opens the page that is on the screen: asked
+    /// `where`, the listener answers with its own address, and only that and
+    /// `images` keep the page from printing.
+    #[test]
+    fn the_print_listener_answers_where_with_its_own_address() {
+        let out = inject_preview_chrome("<!doctype html><p>x</p>");
+        let handler = &out[out.find("port.onmessage").expect("no handler")..];
+        // Mutation: routing `where` to the print branch leaves the paper without
+        // an address of the screen; answering it after the print is answering a
+        // page that already stopped.
+        assert!(handler.contains("word==='images')images(port)"), "{handler}");
+        assert!(handler.contains("word==='where'"), "{handler}");
+        assert!(handler.contains("port.postMessage(String(location.href))"), "{handler}");
+        assert!(
+            handler.find("port.postMessage(String(location.href))") < handler.find("stop();print()"),
+            "the answer comes after a print: {handler}"
+        );
     }
 
     #[test]
@@ -1589,5 +1925,351 @@ mod tests {
         let out = inject_preview_chrome("<head><script>own()</script></head>");
         let ours = out.find("'markdraw-open-link'").expect("no listener");
         assert!(ours < out.find("own()").unwrap(), "{out}");
+    }
+
+    /// The bytes of a media fixture at one place: counted in the test, never
+    /// taken from what the answer says.
+    fn part_of(at: u64) -> u8 {
+        (at % 251) as u8
+    }
+
+    fn write_media(session: &Session, folder: &str, name: &str, size: u64) {
+        let path = session.folders.path().join(folder).join(name);
+        let bytes: Vec<u8> = (0..size).map(part_of).collect();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Asks for one file with these headers and returns the whole answer.
+    fn fetch(
+        session: &Session,
+        token: &str,
+        file: &str,
+        headers: &[(&str, &str)],
+    ) -> Response<Vec<u8>> {
+        let mut request = Request::builder().uri(format!("{}/{file}", origin(token, false)));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Vec::new()).unwrap();
+        serve(session.app.handle(), request, false)
+    }
+
+    fn header_of(answer: &Response<Vec<u8>>, name: &str) -> String {
+        answer
+            .headers()
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name} in the answer"))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn media_session() -> (Session, String) {
+        let session = Session::new();
+        let token = session.open("one");
+        (session, token)
+    }
+
+    #[test]
+    fn every_type_of_the_media_the_frontend_names() {
+        // One line per entry of `MIME_BY_EXT`, as `media-asset.ts` writes it.
+        for (ext, want) in [
+            ("png", "image/png"),
+            ("jpg", "image/jpeg"),
+            ("jpeg", "image/jpeg"),
+            ("gif", "image/gif"),
+            ("webp", "image/webp"),
+            ("svg", "image/svg+xml"),
+            ("bmp", "image/bmp"),
+            ("ico", "image/x-icon"),
+            ("avif", "image/avif"),
+            ("pdf", "application/pdf"),
+            ("mp4", "video/mp4"),
+            ("m4v", "video/x-m4v"),
+            ("webm", "video/webm"),
+            ("ogv", "video/ogg"),
+            ("mov", "video/quicktime"),
+            ("mpg", "video/mpeg"),
+            ("mpeg", "video/mpeg"),
+            ("mkv", "video/x-matroska"),
+            ("avi", "video/x-msvideo"),
+            ("mp3", "audio/mpeg"),
+            ("m4a", "audio/mp4"),
+            ("wav", "audio/wav"),
+            ("ogg", "audio/ogg"),
+            ("oga", "audio/ogg"),
+            ("opus", "audio/ogg"),
+            ("flac", "audio/flac"),
+            ("aac", "audio/aac"),
+            ("mpga", "audio/mpeg"),
+            ("weba", "audio/webm"),
+        ] {
+            assert_eq!(content_type_for(&format!("movie.{ext}")), want, ".{ext}");
+        }
+    }
+
+    #[test]
+    fn the_part_a_player_asks_for_answers_as_one_part() {
+        let (session, token) = media_session();
+        let size: u64 = 6 * 1024 * 1024;
+        write_media(&session, "one", "clip.mp4", size);
+        let at = |range: &str| fetch(&session, &token, "clip.mp4", &[("Range", range)]);
+        // A closed part: its bytes and only them.
+        let answer = at("bytes=1000-1999");
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body(), &(1000..2000).map(part_of).collect::<Vec<u8>>());
+        assert_eq!(header_of(&answer, "Content-Range"), format!("bytes 1000-1999/{size}"));
+        assert_eq!(header_of(&answer, "Content-Length"), "1000");
+        assert_eq!(header_of(&answer, "Accept-Ranges"), "bytes");
+        assert_eq!(header_of(&answer, "Content-Type"), "video/mp4");
+        // An open end gets the first 4 MiB of it; the player asks for the rest.
+        let answer = at("bytes=1000-");
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body().len(), 4 * 1024 * 1024);
+        assert_eq!(answer.body()[0], part_of(1000));
+        let last = 1000 + 4 * 1024 * 1024 - 1;
+        assert_eq!(header_of(&answer, "Content-Range"), format!("bytes 1000-{last}/{size}"));
+        // The last bytes of the file.
+        let answer = at("bytes=-1000");
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body(), &((size - 1000..size).map(part_of).collect::<Vec<u8>>()));
+        assert_eq!(
+            header_of(&answer, "Content-Range"),
+            format!("bytes {}-{}/{size}", size - 1000, size - 1)
+        );
+        // A closed part longer than the limit is cut at it, not read whole.
+        let answer = at(&format!("bytes=0-{}", size - 1));
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body().len(), 4 * 1024 * 1024);
+        assert_eq!(
+            header_of(&answer, "Content-Range"),
+            format!("bytes 0-{}/{}", 4 * 1024 * 1024 - 1, size)
+        );
+    }
+
+    #[test]
+    fn a_part_at_or_after_the_end_answers_with_the_size_alone() {
+        let (session, token) = media_session();
+        let size: u64 = 10;
+        write_media(&session, "one", "clip.mp4", size);
+        for range in ["bytes=10-", "bytes=11-", "bytes=10-20", "bytes=-0"] {
+            let answer = fetch(&session, &token, "clip.mp4", &[("Range", range)]);
+            assert_eq!(answer.status(), 416, "{range}");
+            assert_eq!(header_of(&answer, "Content-Range"), format!("bytes */{size}"), "{range}");
+            assert_eq!(answer.body(), b"Range Not Satisfiable", "{range} says bytes");
+        }
+    }
+
+    #[test]
+    fn a_header_that_is_not_one_simple_part_of_bytes_is_ignored() {
+        let (session, token) = media_session();
+        let size: u64 = 10;
+        write_media(&session, "one", "clip.mp4", size);
+        let whole = (0..size).map(part_of).collect::<Vec<u8>>();
+        for range in [
+            "bytes=0-1,4-5", // two parts
+            "items=0-1",     // another unit
+            "bytes=abc",     // letters
+            "bytes=",        // nothing where a number goes
+            "bytes=-",
+            "bytes=5-2", // an end below its start
+            "bytes=99999999999999999999999-", // a number that does not fit
+        ] {
+            let answer = fetch(&session, &token, "clip.mp4", &[("Range", range)]);
+            assert_eq!(answer.status(), 200, "{range}");
+            assert_eq!(answer.body(), &whole, "{range}");
+            assert!(answer.headers().get("Content-Range").is_none(), "{range}");
+        }
+    }
+
+    #[test]
+    fn a_number_at_the_end_of_a_computer_word_answers_without_overflowing() {
+        let (session, token) = media_session();
+        let size: u64 = 10;
+        write_media(&session, "one", "clip.mp4", size);
+        let whole = (0..size).map(part_of).collect::<Vec<u8>>();
+        let at = |range: &str| fetch(&session, &token, "clip.mp4", &[("Range", range)]);
+        // A start past every file: refused by its size, not wrapped around.
+        let answer = at("bytes=18446744073709551615-18446744073709551615");
+        assert_eq!(answer.status(), 416);
+        assert_eq!(header_of(&answer, "Content-Range"), format!("bytes */{size}"));
+        // A suffix longer than the file is the whole of it.
+        let answer = at("bytes=-18446744073709551615");
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body(), &whole);
+        assert_eq!(header_of(&answer, "Content-Range"), format!("bytes 0-{}/{size}", size - 1));
+        // An end past the file is cut at the file.
+        let answer = at("bytes=0-18446744073709551615");
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body(), &whole);
+    }
+
+    #[test]
+    fn a_media_file_with_no_part_asked_arrives_whole_with_the_offer() {
+        let (session, token) = media_session();
+        let size: u64 = 10;
+        write_media(&session, "one", "clip.mp4", size);
+        let answer = fetch(&session, &token, "clip.mp4", &[]);
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.body(), &(0..size).map(part_of).collect::<Vec<u8>>());
+        assert_eq!(header_of(&answer, "Accept-Ranges"), "bytes");
+        assert!(answer.headers().get("Content-Range").is_none());
+    }
+
+    #[test]
+    fn a_media_file_too_long_to_hold_is_answered_with_its_first_part() {
+        let (session, token) = media_session();
+        let path = session.folders.path().join("one/clip.mp4");
+        let size = crate::media_read::MAX_BYTES + 1024;
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        let answer = fetch(&session, &token, "clip.mp4", &[]);
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body().len(), 4 * 1024 * 1024);
+        assert_eq!(header_of(&answer, "Content-Length"), "4194304");
+        assert_eq!(
+            header_of(&answer, "Content-Range"),
+            format!("bytes 0-{}/{}", 4 * 1024 * 1024 - 1, size)
+        );
+    }
+
+    #[test]
+    fn a_refused_media_file_says_nothing_of_its_size_to_a_range() {
+        let session = Session::new();
+        let settings = session.folders.path().join("home/settings");
+        session.app.state::<HtmlPreviewState>().keep_key_in(&settings);
+        let token = session.open("home");
+        std::fs::hard_link(settings.join("preview-key"), settings.join("clip.mp4")).unwrap();
+        let answer = fetch(
+            &session,
+            &token,
+            "settings/clip.mp4",
+            &[("Range", "bytes=0-3")],
+        );
+        assert_eq!(answer.status(), 404);
+        assert_eq!(answer.body(), b"Not Found");
+        assert!(answer.headers().get("Content-Range").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_media_link_to_a_network_place_says_nothing_of_its_size_to_a_range() {
+        let (session, token) = media_session();
+        let root = session.folders.path().join("one");
+        let place = concat!("\\\\", "fake-server\\", "share\\", "clip.mp4");
+        std::fs::write(
+            PathBuf::from(format!("{}/{}", root.display(), place)),
+            "clip",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(place, root.join("far.mp4")).unwrap();
+        let answer = fetch(&session, &token, "far.mp4", &[("Range", "bytes=0-3")]);
+        assert_eq!(answer.status(), 404);
+        assert_eq!(answer.body(), b"Not Found");
+        assert!(answer.headers().get("Content-Range").is_none());
+    }
+
+    #[test]
+    fn a_folder_with_the_name_of_a_video_says_nothing_of_its_size() {
+        let (session, token) = media_session();
+        std::fs::create_dir(session.folders.path().join("one/season.mp4")).unwrap();
+        for range in ["bytes=0-3", "bytes=99999999-", "bytes=-2", "bytes=-0"] {
+            let answer = fetch(&session, &token, "season.mp4", &[("Range", range)]);
+            assert_eq!(answer.status(), 404, "{range}");
+            assert!(answer.headers().get("Content-Range").is_none(), "{range}");
+        }
+    }
+
+    /// Whole, a part, and no part: the page of another folder is kept out of each.
+    #[test]
+    fn a_media_file_has_the_same_policy_as_any_other_file() {
+        let (session, token) = media_session();
+        write_media(&session, "one", "clip.mp4", 10);
+        let text = fetch(&session, &token, "one.txt", &[]);
+        for (range, status) in [(None, 200), (Some("bytes=0-3"), 206), (Some("bytes=10-"), 416)] {
+            let headers: Vec<_> = range.map(|range| ("Range", range)).into_iter().collect();
+            let answer = fetch(&session, &token, "clip.mp4", &headers);
+            assert_eq!(answer.status(), status);
+            for name in ["Cross-Origin-Resource-Policy", "Cache-Control"] {
+                assert_eq!(header_of(&answer, name), header_of(&text, name), "{name} of {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_the_player_does_not_ask_for_answers_byte_by_byte_as_today() {
+        let (session, token) = media_session();
+        let png = (0..10).map(part_of).collect::<Vec<u8>>();
+        std::fs::write(session.folders.path().join("one/a.png"), &png).unwrap();
+        std::fs::write(session.folders.path().join("one/script.js"), b"let x = 1;").unwrap();
+        let at = |name: &str| fetch(&session, &token, name, &[("Range", "bytes=0-3")]);
+        // A media type with no player of its own and the texts stay whole.
+        let answer = at("a.png");
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.body(), &png);
+        // The scripts keep their whole text and get no part, no offer.
+        let answer = at("script.js");
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.body(), b"let x = 1;");
+        let answer = at("one.txt");
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.body(), b"one");
+        for name in ["a.png", "script.js", "one.txt"] {
+            let answer = at(name);
+            assert!(answer.headers().get("Content-Range").is_none(), "{name}");
+            assert!(answer.headers().get("Accept-Ranges").is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_size_and_the_bytes_come_from_the_one_open_file() {
+        let (session, token) = media_session();
+        write_media(&session, "one", "clip.mp4", 10);
+        let answer = fetch(&session, &token, "clip.mp4", &[("Range", "bytes=2-5")]);
+        assert_eq!(answer.status(), 206);
+        // The total is the file that is on the disk, and the part is its bytes.
+        assert_eq!(header_of(&answer, "Content-Range"), "bytes 2-5/10");
+        assert_eq!(answer.body(), &(2..6).map(part_of).collect::<Vec<u8>>());
+    }
+
+    /// The file that is opened is the one that was checked, and a file that
+    /// becomes shorter between the size and the read of that one handle is
+    /// answered here. Production takes the metadata and then the bytes of the
+    /// same open file in this order; the shortening between the two, which no
+    /// single-threaded test can time, is what this injects.
+    #[test]
+    fn a_file_that_became_shorter_answers_with_what_was_read_or_an_error() {
+        let dirs = tempfile::tempdir().unwrap();
+        let path = dirs.path().join("clip.mp4");
+        std::fs::write(&path, (0..10).map(part_of).collect::<Vec<u8>>()).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let size = file.metadata().unwrap().len();
+        // The file is cut to 3 bytes after the size was taken.
+        std::fs::write(&path, (0..3).map(part_of).collect::<Vec<u8>>()).unwrap();
+        let answer = media_answer(
+            "same-origin",
+            "clip.mp4",
+            &mut file,
+            size,
+            parse_range(Some("bytes=2-")),
+        )
+        .unwrap();
+        assert_eq!(answer.status(), 206);
+        assert_eq!(answer.body(), &vec![part_of(2)]);
+        assert_eq!(header_of(&answer, "Content-Length"), "1");
+        assert_eq!(header_of(&answer, "Content-Range"), "bytes 2-2/10");
+        // A file that left nothing to read is an error, which `serve` answers
+        // as `404` — never a panic.
+        std::fs::write(&path, "").unwrap();
+        assert!(media_answer(
+            "same-origin",
+            "clip.mp4",
+            &mut file,
+            size,
+            parse_range(Some("bytes=5-"))
+        )
+        .is_err());
     }
 }

@@ -123,9 +123,16 @@ fn element_exists(library: &CStr, element: &CStr) -> Result<bool, LookupError> {
 
 /// Whether this program is the one inside the AppImage mounted at `appdir`. The
 /// variable alone is not enough: a program started from another AppImage, a
-/// terminal for example, inherits it.
+/// terminal for example, inherits it. The folder can be named through a link: the
+/// place that the link leads to counts too, when it has the start program of an
+/// AppImage. Without that, a link to `/` would make every program one of it.
 fn is_appimage(appdir: Option<&OsStr>, exe: &Path) -> bool {
-    appdir.is_some_and(|dir| !dir.is_empty() && exe.starts_with(dir))
+    let Some(dir) = appdir.filter(|dir| !dir.is_empty()) else {
+        return false;
+    };
+    exe.starts_with(dir)
+        || std::fs::canonicalize(dir)
+            .is_ok_and(|real| exe.starts_with(&real) && real.join("AppRun").exists())
 }
 
 /// Turn media off in every webview when this machine cannot play it. The hook
@@ -216,6 +223,31 @@ mod tests {
         assert!(!is_appimage(mounted, Path::new("/usr/bin/markdraw")));
         assert!(!is_appimage(None, inside));
         assert!(!is_appimage(Some(OsStr::new("")), inside));
+    }
+
+    #[test]
+    fn an_appimage_named_through_a_link_is_still_the_appimage() {
+        let dirs = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(dirs.path()).unwrap();
+        let mounted = here.join(".mount_Markdr");
+        std::fs::create_dir_all(mounted.join("usr/bin")).unwrap();
+        std::fs::write(mounted.join("AppRun"), "").unwrap();
+        // The mount named through a link: the value written differs, the place
+        // is the same, and the program inside is the one of the AppImage.
+        let link = here.join("app");
+        std::os::unix::fs::symlink(&mounted, &link).unwrap();
+        let inside = mounted.join("usr/bin/markdraw");
+        assert!(is_appimage(Some(link.as_os_str()), &inside));
+        assert!(!is_appimage(Some(link.as_os_str()), Path::new("/usr/bin/markdraw")));
+        // A link to a place that is no AppImage does not make one of an installed program.
+        let root = here.join("root");
+        std::os::unix::fs::symlink("/", &root).unwrap();
+        assert!(!is_appimage(Some(root.as_os_str()), Path::new("/usr/bin/markdraw")));
+        // When the name cannot be resolved, the value as it is written answers.
+        assert!(is_appimage(
+            Some(OsStr::new("/gone/.mount_Markdr")),
+            Path::new("/gone/.mount_Markdr/usr/bin/markdraw"),
+        ));
     }
 
     #[test]

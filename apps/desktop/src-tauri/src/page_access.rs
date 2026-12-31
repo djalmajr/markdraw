@@ -29,7 +29,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{Builder, Manager, Runtime, Url, Webview};
 
 use crate::mcp_server::Registry;
-use crate::{html_preview, local_files};
+use crate::{html_preview, local_files, print_page};
 
 /// Everything of this module, on the builder of the app. A scheme is registered
 /// here and nowhere else: a test reads the sources for it.
@@ -52,6 +52,9 @@ pub fn guard<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             },
         )
         .manage(html_preview::HtmlPreviewState::default())
+        .manage(print_page::PrintPageState::new())
+        // The paper dies with `main` (P7), beside the rule of `page_rule`.
+        .on_window_event(print_page::on_window_event)
         .channel_interceptor(deliver)
         .plugin(window_guard())
 }
@@ -150,11 +153,25 @@ fn window_guard<R: Runtime>() -> TauriPlugin<R> {
             if !cfg!(target_os = "macos") || payload.event() != PageLoadEvent::Started {
                 return;
             }
-            let server = dev_server(webview);
-            if !is_app(payload.url(), false, server.as_ref()) {
-                let webview = webview.clone();
-                // Out of the hook, which holds the plugins of the app.
-                tauri::async_runtime::spawn(async move { webview.navigate(home(server)) });
+            let decision = webview
+                .state::<print_page::PrintPageState>()
+                .decide(webview.label(), payload.url().as_str());
+            match route(payload.url(), dev_server(webview).as_ref(), decision) {
+                Home::Stay => {}
+                Home::Go => {
+                    let server = dev_server(webview);
+                    let webview = webview.clone();
+                    // Out of the hook, which holds the plugins of the app.
+                    tauri::async_runtime::spawn(async move { webview.navigate(home(server)) });
+                }
+                // The paper has one origin and nothing else (H6): a load of
+                // any other closes the window, and `print_page`'s hook of the
+                // window ends the prepare that waits on it.
+                Home::ClosePaper => {
+                    if let Err(error) = webview.window().destroy() {
+                        crate::warning::warn(format!("the paper window did not close: {error}"));
+                    }
+                }
             }
         });
     #[cfg(target_os = "linux")]
@@ -167,6 +184,38 @@ fn window_guard<R: Runtime>() -> TauriPlugin<R> {
         }
     });
     plugin.build()
+}
+
+/// What the window does when a page that is not the app starts to load.
+#[derive(PartialEq, Eq, Debug)]
+enum Home {
+    /// The page may be.
+    Stay,
+    /// The app comes back to its place.
+    Go,
+    /// The paper window loads a stranger: it closes (P4, P6).
+    ClosePaper,
+}
+
+/// The decision of `on_page_load` (H6): the live paper keeps only the origin
+/// it opened at, the page of the app of all included — a load of anything
+/// else closes it — and the window of the app keeps its rule whole. The load
+/// of an old paper changes nothing: it is on its way out. `print_page`'s
+/// `decide` says whose load this is; what it is to that window is decided
+/// here.
+fn route(url: &Url, server: Option<&Url>, decision: print_page::Decision) -> Home {
+    match decision {
+        print_page::Decision::Live(print_page::Load::Stay) => Home::Stay,
+        print_page::Decision::Live(print_page::Load::Refuse) => Home::ClosePaper,
+        print_page::Decision::Old => Home::Stay,
+        print_page::Decision::Not => {
+            if is_app(url, false, server) {
+                Home::Stay
+            } else {
+                Home::Go
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -481,6 +530,38 @@ pub(crate) mod tests {
                 assert_eq!(is_app(&url, system, None), installed, "{address}");
             }
         }
+    }
+
+    /// The paper window (MRK-390, H6): one origin while it is open, the app
+    /// page refused in it, and the rule of the window of the app untouched.
+    #[test]
+    fn the_paper_keeps_its_origin_and_the_window_keeps_its_rule() {
+        use print_page::{Decision, Load};
+        let app: Url = "tauri://localhost/index.html".parse().unwrap();
+        let preview: Url = "markdraw-preview://0a1b/page.html".parse().unwrap();
+        let other: Url = "https://example.com/".parse().unwrap();
+        // The window of the app (`Not`): its page stays, every other comes
+        // back home.
+        assert_eq!(route(&app, None, Decision::Not), Home::Stay);
+        assert_eq!(route(&preview, None, Decision::Not), Home::Go);
+        assert_eq!(route(&other, None, Decision::Not), Home::Go);
+        // The live paper, in both directions: its own origin stays; the page
+        // of the app, which used to stay first for any label, is a stranger
+        // that closes the paper.
+        assert_eq!(
+            route(&preview, None, Decision::Live(Load::Stay)),
+            Home::Stay
+        );
+        assert_eq!(
+            route(&app, None, Decision::Live(Load::Refuse)),
+            Home::ClosePaper
+        );
+        assert_eq!(
+            route(&other, None, Decision::Live(Load::Refuse)),
+            Home::ClosePaper
+        );
+        // An old paper: its loads change nothing.
+        assert_eq!(route(&other, None, Decision::Old), Home::Stay);
     }
 
     /// What the engine is told. On Linux and macOS it asks about frames as well,

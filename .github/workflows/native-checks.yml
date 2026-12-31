@@ -13,17 +13,21 @@ on:
   workflow_dispatch:
     inputs:
       mac_quit:
-        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-389), not the matrix.
+        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-389, MRK-390), not the matrix.
         type: boolean
         default: false
       mac_quit_code:
         description: Branch, tag or commit whose apps/ and packages/ that check builds. Empty builds this branch.
         type: string
         default: ""
+      mac_page_pdf:
+        description: Run only the PDF proof of an .html page on macOS (MRK-390), not the matrix.
+        type: boolean
+        default: false
 
 # The check on another code is a run of its own: neither cancels the other.
 concurrency:
-  group: native-checks-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mac_quit }}-${{ inputs.mac_quit_code }}
+  group: native-checks-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mac_quit }}-${{ inputs.mac_quit_code }}-${{ inputs.mac_page_pdf }}
   cancel-in-progress: true
 
 permissions:
@@ -32,7 +36,7 @@ permissions:
 jobs:
   native:
     # A draft waits (VALIDATION.md, "When to run what").
-    if: ${{ !inputs.mac_quit && !github.event.pull_request.draft }}
+    if: ${{ !inputs.mac_quit && !inputs.mac_page_pdf && !github.event.pull_request.draft }}
     name: Native Rust (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -158,6 +162,11 @@ jobs:
         shell: bash
         run: bun tests/e2e/mac/panes.ts apps/desktop/src-tauri/target/debug/markdraw
 
+      - name: Export of an .html page on the paper
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/page-pdf.ts apps/desktop/src-tauri/target/debug/markdraw
+
       - name: Keep the logs of a failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
@@ -168,3 +177,44 @@ jobs:
           path: |
             .tmp/mac-quit/**/*.log
             .tmp/mac-quit/**/*.png
+            .tmp/mac-page-pdf/**/*.log
+            .tmp/mac-page-pdf/**/*.png
+
+  # Proves, on a Mac, that an .html page prints from a hidden web view of its
+  # own (MRK-390, slice mac-page-pdf). By hand, for it needs no app:
+  #   gh workflow run native-checks.yml --ref <branch> -f mac_page_pdf=true
+  mac-page-pdf:
+    if: ${{ inputs.mac_page_pdf }}
+    name: PDF of an .html page (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the proof program
+        shell: bash
+        run: |
+          mkdir -p .tmp/mac-page-pdf
+          swiftc -parse-as-library tests/e2e/mac/page-pdf-proof.swift -o .tmp/mac-page-pdf/page-pdf-proof
+
+      - name: Run the proof program
+        shell: bash
+        # One process for each way: one that never comes back is ended, and the next runs.
+        run: |
+          cd .tmp/mac-page-pdf
+          for way in env {B1,B2,B3}-{printOperation-run,printOperation-runModal,createPDF} C-printOperation-run C-printOperation-runModal P6; do
+            perl -e 'alarm 100; exec @ARGV or die' ./page-pdf-proof --only "$way" --out-dir . --timeout 30 \
+              || echo "{\"id\":\"$way\",\"status\":\"ended by the limit or a crash\",\"exit\":$?}" | tee -a page-pdf-proof.log
+          done
+
+      - name: Keep the PDFs and the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-page-pdf
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            .tmp/mac-page-pdf/**/*.pdf
+            .tmp/mac-page-pdf/page-pdf-proof.log

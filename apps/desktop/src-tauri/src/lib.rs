@@ -82,6 +82,9 @@ use html_preview::{
 // Which pages may give commands, and where the window may go.
 mod local_files;
 mod page_access;
+// The window that prints an HTML page on a Mac.
+mod print_page;
+use print_page::{page_print_cancel, page_print_prepare, page_print_run};
 
 #[cfg(test)]
 mod http_body_reads;
@@ -2645,6 +2648,9 @@ pub fn run() {
             html_preview_register,
             html_preview_set_overlay,
             html_preview_clear_overlay,
+            page_print_prepare,
+            page_print_run,
+            page_print_cancel,
             find_crash_recoveries,
             recover_crashed_save,
         ]))
@@ -2852,16 +2858,18 @@ mod tests {
             &mut found,
         );
         found.sort();
-        // Files that are only tests.
-        let only_tests = [
+        // Files that are only tests, but for one.
+        let known = [
             "command_tests.rs",
             "http_body_reads.rs",
+            // Not a test: the hidden window that prints a page on a Mac.
+            "print_page.rs",
             "save_file_copy_tests.rs",
             // Of `mcp_programs` and of `mcp_server`.
             "tests.rs",
             "tests.rs",
         ];
-        assert_eq!(found, only_tests);
+        assert_eq!(found, known);
     }
 
     #[test]
