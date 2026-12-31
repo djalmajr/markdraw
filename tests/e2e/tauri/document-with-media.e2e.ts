@@ -125,6 +125,7 @@ interface ArticleState {
   paragraphs: string[];
   notes: string[];
   media: number;
+  play: number;
 }
 
 /** The article on screen. A dead page makes this call fail. */
@@ -142,6 +143,7 @@ const readArticle = async (
             paragraphs: texts('p'),
             notes: texts('[role="note"]'),
             media: article?.querySelectorAll('audio, video').length ?? 0,
+            play: article?.querySelectorAll('[data-media-play]').length ?? 0,
           });
         })()`,
       ),
@@ -160,7 +162,9 @@ const expectDocument = async (
   const article = await settled(() => readArticle(tauri));
   expect(article.title).toBe(title);
   expect(article.paragraphs).toContain(`after ${title.toLowerCase()}`);
-  expect(article.media).toBe(mediaOff ? 0 : 1);
+  // On Linux a button waits for the person in the place of the player (MRK-168).
+  const waits = process.platform === "linux";
+  expect([article.media, article.play]).toEqual(mediaOff ? [0, 0] : waits ? [0, 1] : [1, 0]);
   expect(article.notes).toHaveLength(mediaOff ? 1 : 0);
   if (mediaOff) expect(article.notes[0]).toMatch(NOTICE);
 };

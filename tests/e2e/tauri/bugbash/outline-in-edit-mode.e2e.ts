@@ -188,8 +188,8 @@ describe("bugbash MRK-130 #7/#9 and #12 Edit-only Outline", () => {
 
       await openOutline(screen, tauri);
       await expectOutline(screen, tauri, [
-        // "= Sample guide" is the AsciiDoc DOCUMENT title (level 0):
-        // Asciidoctor's TOC lists sections only, so it is not an entry.
+        // The title of the document is an entry too, as in Markdown.
+        "Sample guide",
         "First section",
         "Second section",
       ]);

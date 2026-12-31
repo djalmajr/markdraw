@@ -375,7 +375,16 @@ mod tests {
     /// The listing of the folder, as the app does it, then the candidates
     /// from the names it noted.
     fn listed(dir: &Path) -> Vec<CrashRecovery> {
-        crate::read_dir_recursive(dir, dir, false, None).unwrap();
+        crate::read_dir_recursive(
+            dir,
+            dir,
+            &crate::ReadDirOptions {
+                include_hidden_entries: false,
+                respect_gitignore: false,
+                opened: &[],
+            },
+        )
+        .unwrap();
         candidates(dir)
     }
 

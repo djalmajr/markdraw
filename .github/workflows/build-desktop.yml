@@ -194,6 +194,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The AppImage takes the GStreamer plugins that are installed here. The base and the
+      # good ones play WebM, MP3, FLAC, Ogg and WAV for 9 MB more. MP4 needs libav: with it
+      # the file goes from 115 to 170 MB (measured on 2026-12-31, MRK-168).
       - name: Install system dependencies (Ubuntu)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -202,6 +205,8 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
             patchelf
 
       - name: Setup Bun

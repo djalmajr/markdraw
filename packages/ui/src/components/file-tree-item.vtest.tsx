@@ -45,6 +45,7 @@ function renderRow(
   entry: FSEntry,
   onAddToChat?: (entry: FSEntry) => void,
   app: AppState = makeAppStub(),
+  onOpenInDefaultApp?: (entry: FSEntry, rootId: string) => void,
 ) {
   const rowMenu = createMenuController<TreeMenuRequest>();
   const [menuOpenFor, setMenuOpenFor] = createSignal<string | null>(null);
@@ -61,6 +62,7 @@ function renderRow(
         selectedPath={null}
         onSelect={() => {}}
         onAddToChat={onAddToChat}
+        onOpenInDefaultApp={onOpenInDefaultApp}
         rowMenu={rowMenu}
         menuOpenFor={() => menuOpenFor()}
       />
@@ -198,6 +200,36 @@ describe("FileTreeItem — dirty markers follow open tabs", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+const OPEN_IN_DEFAULT_APP = /open in default app|abrir no aplicativo padrão|abrir en la aplicación predeterminada/i;
+
+describe("FileTreeItem — Open in default app", () => {
+  it("offers it on a file row, and hands the entry and its root to the host", () => {
+    const onOpenInDefaultApp = vi.fn();
+    const { baseElement } = renderRow(file("report.xlsx"), undefined, makeAppStub(), onOpenInDefaultApp);
+    openRowMenu(baseElement);
+    expect(screen.getByText(COPY_PATH)).not.toBeNull();
+    fireEvent.click(screen.getByText(OPEN_IN_DEFAULT_APP));
+    flush();
+    expect(onOpenInDefaultApp.mock.calls).toEqual([[{ name: "report.xlsx", path: "report.xlsx", kind: "file" }, "r1"]]);
+  });
+
+  it("does not offer it on a folder row", () => {
+    const onOpenInDefaultApp = vi.fn();
+    const { baseElement } = renderRow(directory("media"), undefined, makeAppStub(), onOpenInDefaultApp);
+    openRowMenu(baseElement);
+    expect(screen.getByText(COPY_PATH)).not.toBeNull();
+    expect(screen.queryByText(OPEN_IN_DEFAULT_APP)).toBeNull();
+    expect(onOpenInDefaultApp).not.toHaveBeenCalled();
+  });
+
+  it("does not offer it without a host", () => {
+    const { baseElement } = renderRow(file("report.xlsx"));
+    openRowMenu(baseElement);
+    expect(screen.getByText(COPY_PATH)).not.toBeNull();
+    expect(screen.queryByText(OPEN_IN_DEFAULT_APP)).toBeNull();
   });
 });
 

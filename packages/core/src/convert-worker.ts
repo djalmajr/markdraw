@@ -26,7 +26,7 @@ import container from "markdown-it-container";
 import { uniqueSlug } from "./heading-ids.ts";
 import { type IncludeNotice, noticesOutOfMath, placeNotices } from "./include-notice.ts";
 import { type AdocResult, type CollectedIncludes, convertWithIncludes } from "./includes.ts";
-import { escapeHtml } from "./utils.ts";
+import { tocOf } from "./markdown-toc.ts";
 
 // ─── AsciiDoc ───────────────────────────────────────────────────────────────
 
@@ -174,28 +174,6 @@ function getMd(): MarkdownItInstance {
   return md;
 }
 
-interface TocEntry { id: string; text: string; level: number; }
-
-function buildTocHtml(entries: TocEntry[]): string {
-  if (entries.length === 0) return "";
-  let html = '<div id="toc" class="toc">\n<div id="toctitle" class="title">Table of Contents</div>\n';
-  const minLevel = Math.min(...entries.map((e) => e.level));
-  const normalized = entries.map((e) => ({ ...e, depth: e.level - minLevel }));
-  let currentDepth = 0;
-  html += "<ul>\n";
-  for (let i = 0; i < normalized.length; i++) {
-    const entry = normalized[i]!;
-    const nextDepth = normalized[i + 1]?.depth ?? 0;
-    while (currentDepth > entry.depth) { html += "</ul></li>\n"; currentDepth--; }
-    html += `<li><a href="#${entry.id}">${escapeHtml(entry.text)}</a>`;
-    if (nextDepth > entry.depth) { html += "\n<ul>\n"; currentDepth = entry.depth + 1; }
-    else html += "</li>\n";
-  }
-  while (currentDepth > 0) { html += "</ul></li>\n"; currentDepth--; }
-  html += "</ul>\n</div>\n";
-  return html;
-}
-
 function convertMarkdownSync(processedContent: string, includeWord?: string): string {
   const md = getMd();
   // Parse once. md.render() would re-parse from scratch — wasteful since we
@@ -203,18 +181,7 @@ function convertMarkdownSync(processedContent: string, includeWord?: string): st
   // of the pipeline; reusing the tokens halves total time on large docs.
   const env: Record<string, unknown> = { includeWord };
   const tokens = md.parse(processedContent, env);
-  const tocEntries: TocEntry[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]!;
-    if (token.type === "heading_open") {
-      const level = parseInt(token.tag.slice(1), 10);
-      const inlineToken = tokens[i + 1];
-      if (inlineToken && inlineToken.type === "inline") {
-        tocEntries.push({ id: slugify(inlineToken.content), text: inlineToken.content, level });
-      }
-    }
-  }
-  return buildTocHtml(tocEntries) + md.renderer.render(tokens, md.options, env);
+  return tocOf(tokens) + md.renderer.render(tokens, md.options, env);
 }
 
 // ─── Message handler ────────────────────────────────────────────────────────

@@ -4,7 +4,9 @@ import { EditorView } from "@codemirror/view";
 import { useDroppable } from "../lib/dnd/index.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { fileKind, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { fileKind, fileManagerLabel, UNSUPPORTED_CONTENT, visiblePath } from "@markdraw/core/utils.ts";
+import { htmlPageOutline } from "../lib/html-fragment.ts";
+import type { MediaRoute } from "../lib/document-media.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -21,7 +23,7 @@ import { closestInApp, findInApp } from "../lib/app-elements.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
-import { onEscapeLeft } from "./selection-popover.tsx";
+import { anchorFromCoords, anchorFromRange, onEscapeLeft, type SelectionAnchor } from "./selection-popover.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MediaViewer, type MediaViewReader } from "./media-viewer.tsx";
@@ -29,6 +31,7 @@ import { PaneNotice } from "./pane-notice.tsx";
 import { Preview } from "./preview.tsx";
 import { HtmlPreview } from "./html-preview.tsx";
 import { TabBar } from "./tab-bar.tsx";
+import { Button } from "./ui/button.tsx";
 
 /** Build the dnd id for the pane-level drop zone. Tabs from a different
  *  pane that drop here trigger a move (no exact tab target needed —
@@ -101,7 +104,9 @@ export interface PaneViewProps {
   favorites?: FavoriteFile[];
   contentWrapper?: (content: JSX.Element) => JSX.Element;
   /** The pane is the one that shows the document, which can be the one without focus. */
-  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
+  /** What can play the audio and video of the document; see `lib/document-media.ts`. */
+  resolveMediaSrc?: (src: string, pane: PaneStore) => MediaRoute | null;
   /** Resolve a workspace-relative file path into an asset URL the webview
    *  can load (desktop via `convertFileSrc`). Used by the media viewer to
    *  display images/PDFs. Returns null when the host can't resolve it. */
@@ -156,6 +161,12 @@ export interface PaneViewProps {
   // Keep the id argument for AppShell's existing callback signature.
   onUnresolvedFragment?: (id: string, source: FragmentSource) => void;
   onOpenExternal?: (url: string) => void;
+  /** Open a file in the program of the system (desktop-only). The pane
+   *  passes the document's folder, so a link from the preview resolves
+   *  from where the document lives. */
+  onOpenInDefaultApp?: (path: string, rootId?: string) => void | Promise<void>;
+  /** Desktop-only: reveal a file in the OS file manager. */
+  onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   /** Called when the EmptyState's discoverability ghost button is
    *  clicked. The host opens the shortcuts modal — same handler as
    *  Cmd+/. Hidden when omitted. */
@@ -186,24 +197,57 @@ export function PaneView(props: PaneViewProps) {
     load: (tabId) => s.loadEditorHistory(pane(), tabId),
     drop: (tabId) => s.dropEditorHistory(pane(), tabId),
   };
+  /** What this pane can say about the live position of its selection. */
+  type PaneWithAnchor = PaneStore & {
+    editorApi?: EditorApi;
+    selectionAnchor?: (info: NonNullable<ReturnType<AppState["selectionPopover"]>>) => SelectionAnchor | null;
+  };
   let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
-  const onSelectionPopover = (info: typeof shownSelection) => {
+  const onSelectionPopover = (info: typeof shownSelection, from: "editor" | "preview") => {
+    const current = untrack(s.selectionPopover);
     // A pane no longer in use takes away only the button of its own text. The
     // manager knows which one is in use; `isActive` is false with one pane alone.
     const isInUse = untrack(() => s.paneManager.activePane() === pane());
-    if (!isInUse && (info || untrack(s.selectionPopover) !== shownSelection)) return;
-    shownSelection = info;
-    s.setSelectionPopover(info);
+    if (info) {
+      if (!isInUse) return;
+      shownSelection = info;
+      // Another pane can have shown its own after this one.
+      (pane() as PaneWithAnchor).selectionAnchor = (at) => at !== info ? null
+        : from === "preview"
+          ? anchorFromRange(livePreviewRange(), previewPanelRef?.querySelector(".content") ?? previewPanelRef, at)
+          : anchorFromCoords("to" in at ? (pane() as PaneWithAnchor).editorApi?.coordsAtPos(at.to) : null,
+            editorPanelRef?.querySelector(".editor-container") ?? editorPanelRef, at);
+      s.setSelectionPopover(info);
+      return;
+    }
+    // A place that loses its text takes away only the button it showed: another
+    // selection (in the preview after the editor, or in the other pane) stays.
+    if (!shownSelection || current !== shownSelection) return;
+    if (("source" in shownSelection ? "preview" : "editor") !== from) return;
+    shownSelection = null;
+    (pane() as PaneWithAnchor).selectionAnchor = undefined;
+    s.setSelectionPopover(null);
+  };
+  const livePreviewRange = (): Range | null => {
+    const sel = typeof window === "undefined" ? null : window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    return previewPanelRef?.contains(range.endContainer) ? range : null;
   };
   // The editor stays mounted behind the preview, with its selection.
   createEffect(editorMode, (mode) => {
-    if (mode === "preview" && shownSelection && !("source" in shownSelection)) onSelectionPopover(null);
+    if (mode === "preview" && shownSelection && !("source" in shownSelection)) onSelectionPopover(null, "editor");
   });
 
   // A closed pane's id is reused by the next split (`pane-1` again): drop its
   // anchor requests when this pane leaves the layout, so the new pane never
   // inherits them. A pane that only remounts (still listed) keeps its own.
   onCleanup(() => {
+    if (shownSelection && untrack(s.selectionPopover) === shownSelection) {
+      shownSelection = null;
+      (pane() as PaneWithAnchor).selectionAnchor = undefined;
+      s.setSelectionPopover(null);
+    }
     const closing = pane();
     const listed = s.paneManager ? untrack(s.paneManager.panes) : [closing];
     if (!listed.includes(closing)) s.setPendingHtmlNavigation(closing.paneId, null);
@@ -355,6 +399,23 @@ export function PaneView(props: PaneViewProps) {
     const f = pane().selectedFile();
     return !!f && fileKind(f.name) === "html";
   };
+  // The preview gives the outline of a document. A page has no preview of the app.
+  createEffect(
+    () => {
+      const file = pane().selectedFile();
+      if (!props.tocContainer || !file || !isHtml()) return null;
+      useLocale();
+      return { container: props.tocContainer, path: file.path, rootId: docRootId(), source: pane().editorContent() };
+    },
+    (page) => {
+      if (!page) return;
+      const outline = htmlPageOutline(page.source, m.toc_html_unreachable(), (fragment) => {
+        if (page.rootId) s.setPendingHtmlNavigation(pane().paneId, { rootId: page.rootId, path: page.path, fragment });
+      });
+      page.container.replaceChildren(...(outline ? [outline] : []));
+      s.setHasToc(!!outline);
+    },
+  );
   // asset:// URL of the file's directory (with a REAL trailing slash) so the
   // previewed HTML resolves its relative resources (CSS / images / links).
   //
@@ -406,6 +467,16 @@ export function PaneView(props: PaneViewProps) {
   // be neither rendered nor edited (a binary that isn't an image/PDF). Show
   // the notice instead of editor/preview.
   const isUnsupported = () => pane().html() === UNSUPPORTED_CONTENT;
+
+  /** The same words the tree uses for the file manager, on this system. */
+  function revealLabel(): string {
+    useLocale();
+    return fileManagerLabel(typeof navigator !== "undefined" ? navigator.userAgent : "", {
+      finder: m.tree_reveal_finder(),
+      explorer: m.tree_reveal_explorer(),
+      "file-manager": m.tree_reveal_file_manager(),
+    });
+  }
 
   // Per-pane editor controls — undo/redo triggers, history flags, and
   // the scroll-to-line bus shared between this pane's editor and
@@ -626,8 +697,10 @@ export function PaneView(props: PaneViewProps) {
           html={pane().html()}
           frontmatter={pane().frontmatter()}
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
+          resolveMediaSrc={(src) => props.resolveMediaSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
           search={pane().previewSearch}
+          imageSizes={pane().imageSizes}
           searchOpen={s.previewSearchOpen()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}
@@ -675,8 +748,9 @@ export function PaneView(props: PaneViewProps) {
             }));
           }}
           onOpenExternal={props.onOpenExternal}
+          onOpenInDefaultApp={(path) => void props.onOpenInDefaultApp?.(path, docRootId() ?? undefined)}
           onSearchOpenChange={s.setPreviewSearchOpen}
-          onSelectionPopover={onSelectionPopover}
+          onSelectionPopover={(info) => onSelectionPopover(info, "preview")}
           onTocChange={(has) => s.setHasToc(has)}
         />
           }
@@ -813,8 +887,37 @@ export function PaneView(props: PaneViewProps) {
           <div class="preview-panel">
             <div class="media-stage">
               <div class="media-message">
-                {(useLocale(), m.viewer_unsupported_format({ name: pane().selectedFile()?.name ?? "" }))}
+                {(useLocale(), m.viewer_unsupported_format({ name: visiblePath(pane().selectedFile()?.name ?? "") }))}
               </div>
+              <Show when={props.onOpenInDefaultApp || props.onRevealInFileManager}>
+                <div style={{ display: "flex", gap: "8px", margin: "0 auto" }}>
+                  <Show when={props.onOpenInDefaultApp}>
+                    <Button
+                      variant="outline"
+                      data-testid="open-in-default-app"
+                      onClick={() => {
+                        const file = pane().selectedFile();
+                        if (file) void props.onOpenInDefaultApp?.(file.path, docRootId() ?? undefined);
+                      }}
+                    >
+                      {(useLocale(), m.open_default_app())}
+                    </Button>
+                  </Show>
+                  <Show when={props.onRevealInFileManager}>
+                    <Button
+                      variant="outline"
+                      data-testid="reveal-in-file-manager"
+                      onClick={() => {
+                        const file = pane().selectedFile();
+                        const rootId = docRootId();
+                        if (file && rootId) void props.onRevealInFileManager?.(file, rootId);
+                      }}
+                    >
+                      {(useLocale(), revealLabel())}
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
             </div>
           </div>
         </Show>
@@ -879,7 +982,7 @@ export function PaneView(props: PaneViewProps) {
                 (pane() as PaneStore & { editorApi?: EditorApi }).editorApi = api;
                 queueMicrotask(placeEditor);
               }}
-              onSelectionPopover={onSelectionPopover}
+              onSelectionPopover={(info) => onSelectionPopover(info, "editor")}
               redoTrigger={editorRedoTrigger()}
               search={pane().editorSearch}
               searchOpen={s.editorSearchOpen()}

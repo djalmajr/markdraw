@@ -24,6 +24,9 @@ import { createSignal } from "solid-js";
  */
 export interface FileTreeExpansion {
   isPathExpanded(rootId: string, path: string): boolean;
+  /** The expanded paths of a root: the one list `read_dir` is sent, so
+   *  expansion and "opened" can never disagree. */
+  openPaths(rootId: string): string[];
   setPathExpanded(rootId: string, path: string, expanded: boolean): void;
   expandPaths(rootId: string, paths: string[]): void;
   /** A folder has a new path: it and the folders inside it are open there as
@@ -56,6 +59,9 @@ export function createFileTreeExpansion(): FileTreeExpansion {
   return {
     isPathExpanded(rootId, path) {
       return state().get(rootId)?.has(path) ?? false;
+    },
+    openPaths(rootId) {
+      return [...(state().get(rootId) ?? [])];
     },
     setPathExpanded(rootId, path, expanded) {
       withRoot(rootId, (paths) => {

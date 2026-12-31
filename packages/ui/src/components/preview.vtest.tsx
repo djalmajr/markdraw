@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSignal, flush, untrack } from "solid-js";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
@@ -16,10 +16,13 @@ const diagramCtl = vi.hoisted(() => ({
     kroki: null as ((value: string) => void) | null,
   },
   started: { mermaid: [] as string[], kroki: [] as string[] },
+  /** Optional SVG returned by the mocked Mermaid frame, by diagram id and theme. */
+  svg: null as ((id: string, theme: string) => string) | null,
   /** What a renderer that fails says. */
   message: "it failed",
   reset() {
     this.message = "it failed";
+    this.svg = null;
     this.mode.mermaid = "resolve";
     this.mode.kroki = "resolve";
     this.pending.mermaid = null;
@@ -32,7 +35,7 @@ const diagramCtl = vi.hoisted(() => ({
 vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
   ...await original(),
   ensureMermaidWarm: async () => {},
-  renderInFrame: (id: string) => {
+  renderInFrame: (id: string, _source?: string, theme?: string) => {
     diagramCtl.started.mermaid.push(id);
     if (diagramCtl.mode.mermaid === "reject") {
       return Promise.reject(new Error(diagramCtl.message));
@@ -42,7 +45,9 @@ vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
         diagramCtl.pending.mermaid = resolve;
       });
     }
-    return Promise.resolve({ svg: `<svg id="${id}" viewBox="0 0 10 400"><defs><marker id="arrow" /></defs><text>arrow</text><path marker-end="url(#arrow)" /></svg>` });
+    return Promise.resolve({ svg: diagramCtl.svg
+      ? diagramCtl.svg(id, theme ?? "default")
+      : `<svg id="${id}" viewBox="0 0 10 400"><defs><marker id="arrow" /></defs><text>arrow</text><path marker-end="url(#arrow)" /></svg>` });
   },
 }));
 
@@ -78,7 +83,9 @@ import { mermaidCache } from "../lib/mermaid-cache.ts";
 afterEach(() => mermaidCache.clear());
 import { DiagramViewer } from "./diagram-viewer.tsx";
 import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
+import { flushPendingMermaid } from "../lib/mermaid-flush.ts";
 import { PaneView } from "./pane-view.tsx";
+import type { ImageSizes } from "../composables/create-pane-store.ts";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
@@ -111,6 +118,7 @@ interface BaseProps {
 function withDefaults(p: BaseProps = {}) {
   return {
     html: p.html ?? "",
+    imageSizes: p.imageSizes,
     frontmatter: p.frontmatter ?? null,
     loading: p.loading ?? false,
     searchOpen: p.searchOpen ?? false,
@@ -122,6 +130,7 @@ function withDefaults(p: BaseProps = {}) {
     tocContainer: p.tocContainer,
     findTrigger: p.findTrigger ?? 0,
     currentFilePath: p.currentFilePath ?? null,
+    currentTabId: p.currentTabId,
     pendingFragment: p.pendingFragment ?? null,
     pendingHeadingText: p.pendingHeadingText ?? null,
     onNavigate: p.onNavigate ?? (() => {}),
@@ -1630,6 +1639,26 @@ describe("Preview — a document stays inside the preview", () => {
     expect(onOpenExternal).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    "mailto:ana@example.test",
+    "MAILTO:ana@example.test",
+    "tel:+551199999999",
+  ])("%s opens in the program of the system", async (href) => {
+    const { article, onOpenExternal, onNavigate } = await mount(`<a class="title" href="${href}">x</a>`);
+    expect(send(article.querySelector(".title")!).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[href]]);
+    expect(onNavigate.mock.calls).toEqual([]);
+  });
+
+  it.each(["ftp://example.test/a", "slack://open", "data:text/plain,hi"])(
+    "%s is not opened",
+    async (href) => {
+      const { article, onOpenExternal } = await mount(`<a class="title" href="${href}">x</a>`);
+      expect(send(article.querySelector(".title")!).defaultPrevented).toBe(true);
+      expect(onOpenExternal.mock.calls).toEqual([]);
+    },
+  );
+
   it("an area and an SVG link to a document open it in the app", async () => {
     const { article, onNavigate } = await mount('<map><area href="one.md"></map><svg><a xlink:href="two.md"><text>x</text></a></svg>');
     send(article.querySelector("area")!);
@@ -1767,5 +1796,271 @@ describe("Preview — a document stays inside the preview", () => {
     expect(send(text).defaultPrevented).toBe(true);
     expect(send(text, "auxclick", 1).defaultPrevented).toBe(true);
     expect(onOpenExternal.mock.calls).toEqual([[WEB], [WEB]]);
+  });
+});
+
+describe("MRK-377 — as classes de um desenho são suas", () => {
+  const drawing = (id: string, dark = false) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" class="flowchart" viewBox="0 0 10 20">`
+    + `<style>#${id} .hidden>*{fill:rgb(255,0,0)!important;}#${id} .node{fill:${dark ? "#222" : "#eee"}}</style>`
+    + `<g class="node hidden"><rect/><text>Box</text></g></svg>`;
+  const doc = '<div class="mermaid">flowchart LR\n  A[Box]:::hidden --> B[Other]</div>';
+  const sheets = () => Array.from(document.querySelectorAll<HTMLStyleElement>("style[data-mermaid-css]"));
+  /** The HTML parser of happy-dom drops the style of a drawing and what is in a label. */
+  const readDrawingsAsSvg = () => {
+    const parse = DOMParser.prototype.parseFromString;
+    vi.spyOn(DOMParser.prototype, "parseFromString").mockImplementation(function (this: DOMParser, markup, type) {
+      if (type !== "text/html" || !String(markup).startsWith("<svg")) return parse.call(this, markup, type);
+      const page = parse.call(this, "", type);
+      page.body.append(page.importNode(parse.call(this, markup, "image/svg+xml").documentElement, true));
+      return page;
+    });
+  };
+  const tick = () => new Promise((done) => setTimeout(done, 0));
+  const mount = async (html: string) => {
+    const { container } = render(() => <Preview {...withDefaults({ html })} />);
+    const article = container.querySelector("article")!;
+    await waitFor(() => expect(article.childNodes.length).toBeGreaterThan(0));
+    return { article, container };
+  };
+  const drawn = (selector: string) => waitFor(() => {
+    const found = document.querySelector(selector);
+    expect(found).not.toBeNull();
+    return found!;
+  }, { timeout: 2000 });
+  const send = (el: Element, type = "click", button = 0) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button });
+    el.dispatchEvent(event);
+    return event;
+  };
+
+  beforeEach(() => {
+    // happy-dom's CSSOM has no working `selectorText` setter for Mermaid rules.
+    vi.stubGlobal("CSSStyleSheet", class {
+      cssRules: Array<{ selectorText: string; readonly cssText: string }> = [];
+      replaceSync(css: string) {
+        this.cssRules = Array.from(css.matchAll(/([^{}]+)\{([^{}]*)\}/g), ([, prelude, body]) => ({
+          selectorText: prelude!.trim(),
+          get cssText() { return `${this.selectorText} { ${body!.trim()} }`; },
+        }));
+      }
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    diagramCtl.reset();
+  });
+
+  afterEach(() => {
+    document.documentElement.classList.remove("dark");
+    mermaidCache.clear();
+  });
+
+  it("põe o prefixo no SVG e na CSS ao mesmo tempo, no primeiro desenho", async () => {
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    const { article } = await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    expect(article.contains(svg)).toBe(true);
+    const className = Array.from(svg.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX))!;
+    expect(className).toMatch(/^mermaid-css-[0-9a-f]{8}$/);
+    expect(svg.classList.contains("flowchart")).toBe(false);
+    expect(svg.classList.contains(`mdraw-flowchart`)).toBe(true);
+    expect(svg.querySelector("g")!.getAttribute("class")).toBe(`mdraw-node mdraw-hidden`);
+    expect(sheets()).toHaveLength(1);
+    const css = sheets()[0]!.textContent!;
+    expect(css).toContain(`.${className} .mdraw-hidden>*`);
+    expect(css).toContain(`.${className} .mdraw-node`);
+    expect(css).not.toContain(".hidden>");
+  });
+
+  // Safari before 16.4, in a Mac with an old system.
+  it("num sistema que não lê uma folha à parte, a CSS que fica no desenho tem os mesmos nomes", async () => {
+    vi.stubGlobal("CSSStyleSheet", undefined);
+    readDrawingsAsSvg();
+    diagramCtl.svg = (id) => drawing(id).replace("<style>", "<style>@media (min-width:.5px){.hidden text{fill:blue}}");
+    await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    const selectors = [...svg.querySelector("style")!.textContent!.matchAll(/([^{}]+)\{(?=[^{}]*\})/g)].map(([, one]) => one!.trim());
+    expect(selectors).toHaveLength(3);
+    expect(selectors.map((one) => svg.parentElement!.querySelectorAll(one).length)).toEqual([1, 2, 1]);
+    expect(svg.querySelector("style")!.textContent).toContain("(min-width:.5px)");
+    expect(svg.querySelector("g")!.classList.contains("hidden")).toBe(false);
+  });
+
+  it("um rótulo que se diz fórmula não dá ao desenho nem a si mesmo uma classe do app", async () => {
+    readDrawingsAsSvg();
+    diagramCtl.svg = (id) => drawing(id).replace("<text>Box</text>", '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><span class="katex hidden"><span class="hidden mfrac">x</span></span></div></foreignObject>');
+    await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    expect(svg.querySelectorAll(".hidden")).toHaveLength(0);
+    expect(svg.querySelector("g")!.getAttribute("class")).toBe("mdraw-node mdraw-hidden");
+    expect(svg.querySelector(".katex > .mfrac")?.textContent).toBe("x");
+    expect(sheets()[0]!.textContent).toContain(".mdraw-hidden>*");
+  });
+
+  it("não põe o prefixo duas vezes no caminho do cache e mantém uma folha por CSS", async () => {
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    await mount(doc);
+    const first = await drawn(".mermaid svg");
+    const firstClass = Array.from(first.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX));
+    cleanup();
+    await mount(doc);
+    await waitFor(() => expect(document.querySelectorAll(".mermaid svg")).toHaveLength(1));
+    const second = document.querySelector<SVGElement>(".mermaid svg")!;
+    const secondClass = Array.from(second.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX));
+    expect(secondClass).toBe(firstClass);
+    expect(second.querySelector("g")!.getAttribute("class")).toBe(`mdraw-node mdraw-hidden`);
+    expect(sheets()).toHaveLength(1);
+    expect(sheets()[0]!.textContent).not.toContain("mdraw-mdraw-");
+  });
+
+  it("dois painéis com o mesmo desenho compartilham uma folha prefixada", async () => {
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    render(() => <div><Preview {...withDefaults({ html: doc })} /><Preview {...withDefaults({ html: doc })} /></div>);
+    await waitFor(() => expect(document.querySelectorAll(".mermaid svg")).toHaveLength(2));
+    const svgs = Array.from(document.querySelectorAll(".mermaid svg"));
+    const classes = svgs.map((svg) => Array.from(svg.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX)));
+    expect(classes[0]).toBe(classes[1]);
+    // Each pane owns its own registry, but the same CSS gives one sheet per pane.
+    expect(sheets()).toHaveLength(2);
+    expect(sheets()[0]!.textContent).toBe(sheets()[1]!.textContent);
+    for (const svg of svgs) expect(svg.querySelector("g")!.getAttribute("class")).toBe(`mdraw-node mdraw-hidden`);
+  });
+
+  it("na troca de tema e em texto novo com o mesmo desenho, cada folha tem o prefixo", async () => {
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    document.documentElement.classList.add("dark");
+    const first = await mount(doc);
+    const darkSvg = await drawn(".mermaid svg");
+    const darkClass = Array.from(darkSvg.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX))!;
+    document.documentElement.classList.remove("dark");
+    render(() => <Preview {...withDefaults({ html: `${doc}<p>changed text</p>` })} />, { container: first.article.parentElement! });
+    await waitFor(() => expect(document.querySelectorAll(".mermaid svg")).toHaveLength(2));
+    await tick();
+    const svgs = Array.from(document.querySelectorAll(".mermaid svg"));
+    const classes = svgs.map((svg) => Array.from(svg.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX)));
+    expect(new Set([darkClass, ...classes]).size).toBe(2);
+    for (const svg of svgs) expect(svg.querySelector("g")!.getAttribute("class")).toBe(`mdraw-node mdraw-hidden`);
+    for (const s of sheets()) expect(s.textContent).toContain(`.mdraw-hidden`);
+  });
+
+  it("a vista ampliada leva o CSS prefixado e o mantém quando o tema muda", async () => {
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    send(svg);
+    const style = await drawn(".diagram-viewer-transform style");
+    expect(style.textContent).toContain(`.mdraw-hidden`);
+    expect(document.querySelector(".diagram-viewer-transform svg g")!.getAttribute("class"))
+      .toBe(`mdraw-node mdraw-hidden`);
+    const className = Array.from(svg.classList).find((name) => name.startsWith(MERMAID_CSS_CLASS_PREFIX))!;
+    const empty = svgWithMermaidStyles(svg, new MermaidStyleRegistry(document.head));
+    expect(empty.some((el) => el.localName === "style")).toBe(false);
+    document.documentElement.classList.add("dark");
+    const registry = new MermaidStyleRegistry(document.head);
+    registry.add(className, sheets()[0]!.textContent!);
+    const [viewerStyle] = svgWithMermaidStyles(svg, registry);
+    expect(viewerStyle!.textContent).toContain(`.mdraw-hidden`);
+    registry.dispose();
+  });
+
+  it("o papel leva o desenho claro prefixado ao lado do escuro", async () => {
+    document.documentElement.classList.add("dark");
+    diagramCtl.svg = (id, theme) => drawing(id, theme === "dark");
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.append(scroller);
+    try {
+      render(() => <Preview {...withDefaults({ html: doc })} />, { container: scroller });
+      await waitFor(() => expect(scroller.querySelector(".mermaid svg")).not.toBeNull());
+      await flushPendingMermaid();
+      await flushPendingMermaid();
+      const paper = scroller.querySelector<HTMLElement>(".mermaid > .print-diagram")!;
+      expect(paper).not.toBeNull();
+      expect(paper.querySelector("svg g")!.getAttribute("class")).toBe(`mdraw-node mdraw-hidden`);
+      expect(sheets().length).toBeGreaterThanOrEqual(2);
+      for (const s of sheets()) expect(s.textContent).toContain(`.mdraw-hidden`);
+    } finally {
+      scroller.remove();
+    }
+  });
+});
+
+describe("Preview — the size chosen in the menu of an image (L5)", () => {
+  const setup = async (html: string, tabId: string, imageSizes: ImageSizes = new Map()) => {
+    const [source, setSource] = createSignal(html);
+    const [tab, setTab] = createSignal(tabId);
+    const { container, unmount } = render(() => <Preview {...withDefaults({ html: source(), currentTabId: tab(), imageSizes })} />);
+    await waitFor(() => expect(container.querySelector("article img")).not.toBeNull());
+    const imgs = () => [...container.querySelectorAll<HTMLImageElement>("article img")];
+    const send = (el: Element) => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      el.dispatchEvent(event);
+      return event;
+    };
+    const pick = async (index: number, title: string) => {
+      send(imgs()[index]!);
+      await waitFor(() => expect(document.querySelector(".img-size-menu")).not.toBeNull());
+      const button = [...document.querySelectorAll<HTMLButtonElement>(".img-size-btn")]
+        .find((one) => one.title === title)!;
+      send(button);
+    };
+    const sizes = () => imgs().map((img) => img.dataset.size ?? "fit");
+    return { setSource, setTab, imgs, pick, sizes, sourceOf: source, unmount };
+  };
+
+  afterEach(() => {
+    cleanup();
+    diagramCtl.reset();
+  });
+
+  it("survives a redraw of the preview, a switch of tab and back, and a late load", async () => {
+    switchLocale("en");
+    const made = await setup('<p>a</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>', "tab-a");
+    await made.pick(0, "Small");
+    expect(made.sizes()).toEqual(["small", "fit"]);
+    // A key typed in the editor redraws the article.
+    made.setSource('<p>a!</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>');
+    await waitFor(() => expect(made.imgs()[0]?.parentElement?.parentElement?.textContent).toContain("a!"));
+    expect(made.sizes()).toEqual(["small", "fit"]);
+    // Switching to another tab and back.
+    made.setTab("tab-b");
+    made.setSource('<p>other</p><img src="a.png"><p>the end</p>');
+    await waitFor(() => expect(made.imgs()[0]?.parentElement?.parentElement?.textContent).toContain("other"));
+    expect(made.sizes()).toEqual(["fit"]);
+    made.setTab("tab-a");
+    made.setSource('<p>a!</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["small", "fit"]));
+    // A late-loading image still gets its size when it loads.
+    made.setSource('<p>a!</p><img src="a.png" loading="lazy"><p>b</p><img src="b.png"><p>the end</p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["small", "fit"]));
+  });
+
+  it("stays when the preview goes away and comes back, as in the mode Edit", async () => {
+    switchLocale("en");
+    const ofPane: ImageSizes = new Map();
+    const first = await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane);
+    await first.pick(1, "Small");
+    first.unmount();
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane)).sizes()).toEqual(["fit", "small"]);
+    cleanup();
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-e", ofPane)).sizes()).toEqual(["fit", "fit"]);
+  });
+
+  it("two images with the same address keep each its own size, through a reorder", async () => {
+    switchLocale("en");
+    const made = await setup('<p><img src="a.png"><img src="a.png"></p>', "tab-c");
+    await made.pick(1, "Original size");
+    expect(made.sizes()).toEqual(["fit", "original"]);
+    made.setSource('<p><img src="a.png"><span>middle</span><img src="a.png"></p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["fit", "original"]));
+    // The size is not written into the document source.
+    expect(made.sourceOf()).not.toContain("data-size");
   });
 });

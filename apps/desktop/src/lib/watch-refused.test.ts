@@ -37,6 +37,14 @@ describe("untoldRefusals", () => {
     markTold(fresh, told);
     expect(untoldRefusals(["/ws/a"], told, OPEN)).toEqual([]);
   });
+
+  it("tells a refused folder under an open root, and ignores one outside", () => {
+    const told = new Set<string>();
+    expect(untoldRefusals(["/ws/a/.git/objects", "/elsewhere/x", "/ws/abc"], told, OPEN))
+      .toEqual(["/ws/a/.git/objects"]);
+    markTold(["/ws/a/.git/objects"], told);
+    expect(untoldRefusals(["/ws/a\\.git\\objects"], told, OPEN)).toEqual([]);
+  });
 });
 
 describe("refusalName", () => {

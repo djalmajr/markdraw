@@ -38,14 +38,17 @@ import { closestInApp } from "../lib/app-elements.ts";
 import { mermaidCache, mermaidCacheKey } from "../lib/mermaid-cache.ts";
 import { ensureMermaidWarm, renderInFrame, retainMermaidFrame, withMermaidLock } from "../lib/mermaid-frame.ts";
 import { createMermaidLazyRenderer, type MermaidLazyRenderer } from "../lib/mermaid-lazy.ts";
-import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepareMermaidSvg, renameMermaidInlineCss, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
+import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prefixCssText, prefixSvgClasses, prepareMermaidSvg, renameMermaidInlineCss, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
+import { createMediaScope, type ResolveMedia } from "../lib/document-media.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
+import type { ImageSize, ImageSizes } from "../composables/create-pane-store.ts";
+import { keepScroll, measureWideContent, rememberPlace, wrapDrawingsForScroll } from "../lib/wide-content.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -82,6 +85,8 @@ function uniqueMermaidIds(svg: string, updateStyleText = true): string {
   // querySelectorAll visits descendants only: the cached SVG's own id must
   // be renamed too, or two insertions of the same SVG share a DOM id.
   const elements = [root, ...Array.from(root.querySelectorAll("*"))];
+  // Also in a browser where the style stays in the SVG.
+  prefixSvgClasses(root);
   for (const el of elements) {
     const id = el.getAttribute("id");
     if (!id) continue;
@@ -116,7 +121,7 @@ function uniqueMermaidIds(svg: string, updateStyleText = true): string {
     }
     if (updateStyleText && el.localName === "style") {
       const css = el.textContent ?? "";
-      el.textContent = renameMermaidInlineCss(css, ids) ?? replaceReferences(css);
+      el.textContent = renameMermaidInlineCss(css, ids) ?? replaceReferences(prefixCssText(css));
     }
   }
   return serialize();
@@ -470,15 +475,39 @@ function setupMermaidBlocks(
  */
 function rewriteImageSources(
   container: HTMLElement,
-  resolve: (src: string) => string | null,
+  resolve: (src: string) => string | Promise<string | null> | null,
 ): void {
-  const imgs = container.querySelectorAll<HTMLImageElement>("img");
-  for (const img of imgs) {
+  const show = (img: HTMLImageElement, address: string | null) => {
+    if (address) img.setAttribute("src", address);
+  };
+  for (const img of container.querySelectorAll("img")) {
     const src = img.getAttribute("src");
     if (!src) continue;
-    const resolved = resolve(src);
-    if (resolved) img.setAttribute("src", resolved);
+    const address = resolve(src);
+    if (address instanceof Promise) address.then((ready) => show(img, ready), () => {});
+    else show(img, address);
   }
+}
+
+/** Which image of the document each one is, for `ImageSizes`. */
+const imageKeys = new WeakMap<HTMLImageElement, string>();
+
+/** Before the addresses of the document become the ones that load. */
+function giveImageSizes(container: HTMLElement, sizes: Map<string, ImageSize> | undefined): void {
+  const seen = new Map<string, number>();
+  // The poster of a player (document-media.ts) is not an image of the document.
+  for (const img of container.querySelectorAll<HTMLImageElement>("img:not(.doc-media-print)")) {
+    const address = img.getAttribute("src") ?? "";
+    const nth = seen.get(address) ?? 0;
+    seen.set(address, nth + 1);
+    imageKeys.set(img, `${nth} ${address}`);
+    showImageSize(img, sizes?.get(imageKeys.get(img)!));
+  }
+}
+
+function showImageSize(img: HTMLImageElement, size: ImageSize | undefined): void {
+  if (size && size !== "fit") img.dataset.size = size;
+  else if (size) delete img.dataset.size;
 }
 
 /**
@@ -532,76 +561,6 @@ function wrapImagesForScroll(container: HTMLElement): void {
     parent.insertBefore(wrapper, img);
     wrapper.appendChild(img);
   }
-}
-
-/** A drawing that is written in the document cannot scroll by itself. Its wrapper
- *  has no box until the drawing is wider than the text (`letWideContentScroll`). */
-function wrapDrawingsForScroll(container: HTMLElement): void {
-  for (const svg of container.querySelectorAll("svg")) {
-    if (svg.parentElement?.closest("svg, .katex, .mermaid, .kroki, .doc-svg-scroll")) continue;
-    const wrapper = document.createElement("div");
-    wrapper.className = "doc-svg-scroll";
-    svg.replaceWith(wrapper);
-    wrapper.append(svg);
-  }
-}
-
-/** Where the content of `el` ends. */
-function endOf(el: Element): number {
-  const { left, right } = el.getBoundingClientRect();
-  return Math.max(right, left + el.scrollWidth);
-}
-
-/** Whether what is wider than `el` scrolls in it, or is cut because its style says so. */
-function hasOwnEdge(el: Element): boolean {
-  return /auto|scroll|hidden|clip/.test(getComputedStyle(el).overflowX);
-}
-
-/** Lets what passes `limit` in `box` scroll, in the smallest box that can.
- *  Returns false when that has to be `box` itself. */
-function scrollWideContent(box: Element, limit: number): boolean {
-  let isReached = true;
-  const isRow = /flex|grid/.test(getComputedStyle(box).display);
-  for (const el of box.children as HTMLCollectionOf<HTMLElement>) {
-    if (endOf(el) <= limit) continue;
-    const { display, position } = getComputedStyle(el);
-    if (position === "absolute" || position === "fixed") continue;
-    const fits = el.getBoundingClientRect().right <= limit;
-    // The box of an admonition cuts its corners, and what is wide with them.
-    if (fits && hasOwnEdge(el) && !el.matches(".admonitionblock")) continue;
-    if (fits && scrollWideContent(el, limit)) continue;
-    // The others have no box of their own, or lose the sign of a list in it.
-    if (/^(?:block|flow-root|flex|grid|inline-\w+)$/.test(display)) {
-      el.setAttribute("data-wide", "");
-      const { left, right } = el.getBoundingClientRect();
-      if (right <= limit) continue;
-      // It starts far from the edge of the text: it has the room that is left. In
-      // a row, that would crush the last ones, so the row scrolls.
-      if (!isRow && left < limit) {
-        el.style.setProperty("--wide-room", `${Math.floor(limit - left)}px`);
-        continue;
-      }
-      el.removeAttribute("data-wide");
-    }
-    isReached = false;
-  }
-  return isReached && endOf(box) <= limit;
-}
-
-/** The article cuts at its edge what is wider than it. A table, a code block, an
- *  image and a diagram have their own scroll; this gives one to anything else that
- *  does not fit, and to nothing when all of it does. Runs after a layout. */
-function letWideContentScroll(article: HTMLElement): void {
-  const limit = article.getBoundingClientRect().left + article.clientWidth + 1;
-  const boxes = [article, ...article.querySelectorAll(".admonitionblock")];
-  if (boxes.every((box) => box.scrollWidth <= box.clientWidth)) return;
-  for (const wrapper of article.querySelectorAll(".doc-svg-scroll")) {
-    if ((wrapper.firstElementChild?.getBoundingClientRect().right ?? 0) <= limit) continue;
-    let scroller = wrapper.parentElement!;
-    while (scroller !== article && !hasOwnEdge(scroller)) scroller = scroller.parentElement!;
-    if (scroller === article) wrapper.setAttribute("data-wide", "");
-  }
-  scrollWideContent(article, limit);
 }
 
 /** The text of a block whose diagram is not there yet is plain DOM: rewrite it
@@ -852,10 +811,11 @@ export function setupTocScrollTracking(container: HTMLElement, tocEl?: HTMLEleme
   };
 }
 
-import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
+import { fileKind, isAdocFile } from "@markdraw/core/utils.ts";
 
 /**
- * Check if a link href points to a supported document file.
+ * Check if a link href points to a file that Markdraw shows: a document, a page,
+ * an image, a PDF or a drawing.
  * Handles:
  * - Direct references: other.adoc, docs/readme.md
  * - AsciiDoc xref with .html extension: other.html (converted from .adoc by asciidoctor)
@@ -863,9 +823,8 @@ import { isSupportedFile, isAdocFile } from "@markdraw/core/utils.ts";
  */
 function isSupportedHref(href: string): boolean {
   const path = href.split("#")[0]!;
-  if (isSupportedFile(path)) return true;
-  // AsciiDoc xref converts .adoc to .html — treat .html links as navigable
-  if (path.toLowerCase().endsWith(".html")) return true;
+  // AsciiDoc xref converts .adoc to .html, and a page is shown too.
+  if (fileKind(path) !== "other") return true;
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
@@ -981,6 +940,8 @@ interface PreviewProps {
   currentFilePath: string | null;
   /** The tab bound to this pane, so a restore never lands in another tab. */
   currentTabId?: string | null;
+  /** Of the pane: they outlive this preview, which goes away in the mode Edit. */
+  imageSizes?: ImageSizes;
   /** Tab-store selection version; a rename only changes currentTabId. */
   tabActivationVersion?: number;
   cacheTabs?: readonly Pick<TabState, "id" | "diskChange">[];
@@ -1011,14 +972,27 @@ interface PreviewProps {
   onUnresolvedFragment?: (id: string) => void;
   /** Open an external URL (http/https) in the system browser. Desktop-only. */
   onOpenExternal?: (url: string) => void;
+  /** Open a link to a file Markdraw does not show in the program of the
+   *  system, with the path resolved from the current file. Desktop-only:
+   *  without it, such a link does nothing. */
+  onOpenInDefaultApp?: (path: string) => void;
   /**
    * Resolve an `<img>` src that appears in the document into a URL the
-   * webview can fetch (e.g. via Tauri's asset protocol). Should return
-   * `null` for already-absolute URLs (`http://`, `data:`, etc.) so the
-   * original src is left untouched. Only platforms with filesystem access
-   * (desktop) need to provide this.
+   * webview can fetch (e.g. via Tauri's asset protocol, or a `blob:` URL read
+   * through the confined command for a dot folder). Should return `null` for
+   * already-absolute URLs (`http://`, `data:`, etc.) so the original src is
+   * left untouched. Only platforms with filesystem access (desktop) need this.
    */
-  resolveImageSrc?: (src: string) => string | null;
+  resolveImageSrc?: (src: string) => string | Promise<string | null> | null;
+  /**
+   * Resolve the `src` of an `<audio>`/`<video>` (and of a `<source>` inside
+   * them) into what can play it: an address of the app, or a file to read only
+   * when the person presses the button (see `lib/document-media.ts`). Answers
+   * at once. Should return `null` for already-absolute URLs so the original
+   * src is left untouched. Desktop-only, like `resolveImageSrc`; a `poster`
+   * goes by `resolveImageSrc`, not by this one.
+   */
+  resolveMediaSrc?: ResolveMedia;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
   /** What the find bar looks for, kept by the pane. */
@@ -1075,11 +1049,16 @@ export function Preview(props: PreviewProps) {
   const [sizeMenuImg, setSizeMenuImg] = createSignal<HTMLImageElement | null>(null);
   const [sizeMenuPos, setSizeMenuPos] = createSignal<{ top: number; left: number }>({ top: 0, left: 0 });
 
-  function applyImageSize(size: "small" | "fit" | "wide" | "original") {
+  function applyImageSize(size: ImageSize) {
     const img = sizeMenuImg();
     if (!img) return;
-    if (size === "fit") delete img.dataset.size;
-    else img.dataset.size = size;
+    showImageSize(img, size);
+    const key = imageKeys.get(img);
+    const tabId = untrack(() => props.currentTabId);
+    if (key === undefined || !tabId) return;
+    const { imageSizes } = props;
+    if (!imageSizes?.has(tabId)) imageSizes?.set(tabId, new Map());
+    imageSizes?.get(tabId)!.set(key, size);
   }
   function openImageZoom() {
     const img = sizeMenuImg();
@@ -1307,10 +1286,16 @@ export function Preview(props: PreviewProps) {
     }
   }
 
+  // The media of this document: one scope per `Preview`. Only it stashes,
+  // settles and ends its slots, and when this preview goes, everything it
+  // holds goes with it — the parked articles and the reads on their way too.
+  const mediaScope = createMediaScope();
+
   onCleanup(clearPendingScrollTarget);
   onCleanup(stopTrackingAnchor);
   onCleanup(retainMermaidFrame());
   onCleanup(() => {
+    mediaScope.dispose();
     ++renderGen;
     krokiController?.abort();
     unregisterMermaidFlush();
@@ -1617,8 +1602,8 @@ export function Preview(props: PreviewProps) {
     // Mailto, tel, and other non-http schemes → open externally
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       e.preventDefault();
-      // http/https and other openable schemes → system browser
-      if (/^https?:\/\//i.test(href) || href.startsWith("mailto:")) {
+      // http/https, mailto and tel → the program of the system
+      if (isExternalLink(href)) {
         props.onOpenExternal?.(href);
       }
       // file:// → navigate if supported document
@@ -1626,13 +1611,28 @@ export function Preview(props: PreviewProps) {
         const hash = href.indexOf("#");
         props.onNavigate(hash < 0 ? href : href.slice(0, hash), normalizeHref(href).fragment);
       }
+      // A file:// address to a file Markdraw does not show opens in the
+      // program of the system; the host asks before it leaves the folders.
+      if (/^file:\/\//i.test(href) && !isSupportedHref(href.replace(/^file:\/\//i, ""))) {
+        const hash = href.indexOf("#");
+        props.onOpenInDefaultApp?.(hash < 0 ? href : href.slice(0, hash));
+      }
       // All other schemes (ftp, tel, slack, etc.) → blocked silently
       return;
     }
 
-    // Check if it's a supported file link (.adoc, .md, .html, etc.)
+    // A link to a file Markdraw does not show (a spreadsheet, a film, …)
+    // opens in the program of the system,
+    // and the document stays on the screen. The host decides.
     if (!isSupportedHref(href)) {
       e.preventDefault();
+      e.stopPropagation();
+      // Decoded once, here: a plain path is never decoded again in Rust.
+      // A `file://` address goes whole, and Rust decodes only that one.
+      const { path: writtenPath } = normalizeHref(href);
+      const normalizedPath = decoded(writtenPath);
+      const currentPath = props.currentFilePath;
+      props.onOpenInDefaultApp?.(currentPath ? resolveRelativePath(currentPath, normalizedPath) : normalizedPath);
       return;
     }
 
@@ -1741,32 +1741,27 @@ export function Preview(props: PreviewProps) {
 
   // An observer answers once when it starts, and at each new size, always with the
   // layout ready. The version starts another one for each new content.
-  let measured: { article: HTMLElement; width: number } | undefined;
   createEffect(
     () => ({ article: activeArticle(), version: contentVersion() }),
     ({ article }) => {
       if (!article || typeof ResizeObserver === "undefined") return;
-      const measure = () => {
-        const width = article.clientWidth;
-        // A pane that is not on the screen.
-        if (width === 0) return;
-        if (measured?.article !== article || measured.width !== width) {
-          const wide = Array.from(article.querySelectorAll<HTMLElement>("[data-wide]"), (el) => [el, el.scrollLeft] as const);
-          for (const [el] of wide) {
-            el.removeAttribute("data-wide");
-            el.style.removeProperty("--wide-room");
-          }
-          letWideContentScroll(article);
-          for (const [el, left] of wide) el.scrollLeft = left;
-        } else {
-          letWideContentScroll(article);
-        }
-        measured = { article, width };
+      let frame = 0;
+      const remember = () => {
+        frame ||= requestAnimationFrame(() => {
+          frame = 0;
+          rememberPlace(article);
+        });
       };
+      const pane = article.closest(".content");
       try {
-        const observer = new ResizeObserver(measure);
+        const observer = new ResizeObserver(() => measureWideContent(article));
         observer.observe(article);
-        return () => observer.disconnect();
+        pane?.addEventListener("scroll", remember, { passive: true });
+        return () => {
+          observer.disconnect();
+          pane?.removeEventListener("scroll", remember);
+          cancelAnimationFrame(frame);
+        };
       } catch {
         // Only this scroll is lost: the document still shows.
         return;
@@ -1795,8 +1790,12 @@ export function Preview(props: PreviewProps) {
   createEffect(cacheTabs, (tabs) => {
     const reusable = new Set(tabs?.filter((tab) => !tab.diskChange).map((tab) => tab.id));
     let removed = false;
-    for (const id of parkedPreviews.keys()) {
-      if (!reusable.has(id)) removed = parkedPreviews.delete(id) || removed;
+    for (const [id, parked] of parkedPreviews) {
+      if (!reusable.has(id)) {
+        mediaScope.releaseArticle(parked.article);
+        parkedPreviews.delete(id);
+        removed = true;
+      }
     }
     if (removed) scheduleMermaidStylePrune(renderGen);
   });
@@ -1819,7 +1818,10 @@ export function Preview(props: PreviewProps) {
     if (activated) pendingRestoreTabId = tabId;
     else if (pendingRestoreTabId !== tabId) pendingRestoreTabId = null;
 
-    if (themeChanged) parkedPreviews.clear();
+    if (themeChanged) {
+      for (const parked of parkedPreviews.values()) mediaScope.releaseArticle(parked.article);
+      parkedPreviews.clear();
+    }
 
     const gen = ++renderGen;
     krokiController?.abort();
@@ -1842,8 +1844,13 @@ export function Preview(props: PreviewProps) {
       if (!themeChanged && renderedPreview && leavingId && reusable(leavingId)) {
         parkedPreviews.set(leavingId, renderedPreview);
         if (parkedPreviews.size >= RECENT_PREVIEW_LIMIT) {
-          parkedPreviews.delete(parkedPreviews.keys().next().value!);
+          const evicted = parkedPreviews.entries().next().value!;
+          mediaScope.releaseArticle(evicted[1].article);
+          parkedPreviews.delete(evicted[0]);
         }
+      } else if (renderedPreview) {
+        // Not parked: this article is gone for good.
+        mediaScope.releaseArticle(renderedPreview.article);
       }
       replaceArticle(cached?.article ?? document.createElement("article"));
       setSizeMenuImg(null);
@@ -1858,6 +1865,7 @@ export function Preview(props: PreviewProps) {
       // Transparent is not empty: the old text could still be read, found,
       // clicked and scrolled.
       articleRef.replaceChildren();
+      mediaScope.settle();
       cleanupToc?.();
       cleanupToc = undefined;
       tocNode = undefined;
@@ -1931,6 +1939,7 @@ export function Preview(props: PreviewProps) {
 
     // Shared post-swap logic: TOC handling, collapse toggles, reveal, fragment scroll
     function afterSwap(container: HTMLElement, scrollToTop: boolean) {
+      mediaScope.settle();
       const scrollContainer = articleRef!.closest<HTMLElement>(".content");
       const hasPendingJump = !!untrack(() => props.pendingFragment ?? props.pendingHeadingText);
       const currentTabId = untrack(() => props.currentTabId) ?? null;
@@ -1974,7 +1983,8 @@ export function Preview(props: PreviewProps) {
         toc.remove();
       }
 
-      props.onTocChange(!!toc);
+      // The outline on the screen is of the pane that is active.
+      if (tocContainer) props.onTocChange(!!toc);
 
       // Set up collapse toggles and scroll tracking
       cleanupToc?.();
@@ -2030,14 +2040,26 @@ export function Preview(props: PreviewProps) {
     const container = isNewDocument ? document.createElement("div") : preview.article;
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
+    mediaScope.stash(container);
     keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
     labelIncludes(container);
-    if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
+    const resolveMediaSrc = untrack(() => props.resolveMediaSrc);
+    if (isMediaOff() && !resolveMediaSrc) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
+    if (!isNewDocument) keepScroll(container, prevScrollTop);
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
+    if (resolveMediaSrc) {
+      mediaScope.setup(container, {
+        resolve: resolveMediaSrc,
+        resolvePoster: resolveImageSrc ?? undefined,
+        noticeText: mediaNoticeText(),
+        noticeClass: MEDIA_NOTICE_CLASS,
+      });
+    }
+    giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 
     if (isNewDocument) {
@@ -2046,6 +2068,7 @@ export function Preview(props: PreviewProps) {
         () => highlight(container),
         async () => {
           preview.article.replaceChildren(...Array.from(container.childNodes));
+          keepScroll(preview.article, 0);
           afterSwap(preview.article, true);
         },
         () => nextPaintFrame(),

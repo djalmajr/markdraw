@@ -78,9 +78,13 @@ describe("computeReadingMetrics", () => {
 
 describe("what separates words", () => {
   it("is every space of Unicode and every mark of formatting, and nothing else", () => {
+    // Chinese, Japanese and Thai go through Intl.Segmenter, which splits
+    // scripts regardless of these separators (MRK-339); they have their own tests.
+    const segmented = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
     const separators: number[] = [];
     for (let code = 0; code <= 0xffff; code++) {
-      if (computeReadingMetrics(`a${String.fromCharCode(code)}b`).words === 2) separators.push(code);
+      const char = String.fromCharCode(code);
+      if (!segmented.test(char) && computeReadingMetrics(`a${char}b`).words === 2) separators.push(code);
     }
     const spaces = [9, 10, 11, 12, 13, 32, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
       0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff];
@@ -207,8 +211,102 @@ describe("words of a converted document (MRK-81)", () => {
     expect(await adoc(text)).toBe(words);
   });
 
-  it("a sentence of a language without spaces is one word, as before", async () => {
-    expect(await md("日本語の文章です。次の文。\n\n二つ目\n")).toBe(2);
+  it("a sentence of Japanese counts its words, with Intl.Segmenter (MRK-339)", async () => {
+    // 日本語 / の / 文章 / です / 次 / の / 文 / 二つ / 目 → 9 words.
+    expect(await md("日本語の文章です。次の文。\n\n二つ目\n")).toBe(9);
+  });
+});
+
+describe("marks and scripts do not make words (MRK-339)", () => {
+  // Each case is counted by hand from what the reader sees.
+  it.each([
+    ["a link with its punctuation", "See [it](x).", 2],
+    ["bold with a comma", "**bold**, and", 2],
+    ["an em dash alone", "a — b", 2],
+    ["parentheses alone", "( x )", 1],
+    ["an ellipsis alone", "...", 0],
+    ["numbers and contractions", "3.14 it's e-mail C++", 4],
+    ["an emoji alone", "😀", 0],
+    ["an emoji between words", "hello 😀 world", 2],
+  ])("%s", (name, text, words) => {
+    expect(computeReadingMetrics(text).words, name).toBe(words);
+  });
+
+  it.each([
+    ["a link with its punctuation", "<p>See <a href=\"x\">it</a>.</p>", 2],
+    ["bold with a comma", "<p><strong>bold</strong>, and</p>", 2],
+    ["an em dash alone", "<p>a — b</p>", 2],
+    ["parentheses alone", "<p>( x )</p>", 1],
+    ["an ellipsis alone", "<p>…</p>", 0],
+    ["an emoji alone", "<p>😀</p>", 0],
+  ])("HTML: %s", (name, html, words) => {
+    expect(computeReadingMetricsFromHtml(html).words, name).toBe(words);
+  });
+
+  it.each([
+    ["Chinese", "你好世界，这是一个测试。", 6],
+    ["Japanese", "日本語の文章です。次の文。\n\n二つ目", 9],
+    ["Thai", "สวัสดีครับ วันนี้ อากาศ ดี", 6],
+  ])("%s words are segmented, not one run", (name, text, words) => {
+    expect(computeReadingMetrics(text).words, name).toBe(words);
+  });
+
+  it("one word of Japanese does not change how the other words count", () => {
+    const text = "an e-mail to a well-known client";
+    expect(computeReadingMetrics(text).words).toBe(6);
+    expect(computeReadingMetrics(`${text} 日本語`).words).toBe(7);
+  });
+
+  it("falls back to half a word per character when Intl.Segmenter is absent", () => {
+    const segmenter = Intl.Segmenter;
+    try {
+      Object.defineProperty(Intl, "Segmenter", { value: undefined, configurable: true });
+      // 日本語の文章です = 8 characters → 4 half-words; punctuation is no word.
+      expect(computeReadingMetrics("日本語の文章です。").words).toBe(4);
+    } finally {
+      Object.defineProperty(Intl, "Segmenter", { value: segmenter, configurable: true });
+    }
+  });
+
+  it("counts emoji and punctuation in converted documents as no words", async () => {
+    const readFile = async () => null;
+    const html = (await convertMarkdown({ filePath: "a.md", fileContent: "See [it](x). **bold**, and a — b ( x ) ... 😀", readFile })).html;
+    // See / it / bold / and / a / b / x → 7.
+    expect(computeReadingMetricsFromHtml(html).words).toBe(7);
+  });
+});
+
+describe("the cost of metricsOf (MRK-339 S10)", () => {
+  const megabyte = (piece: string) =>
+    piece.repeat(Math.ceil(1024 * 1024 / Buffer.byteLength(piece, "utf8")));
+  /** Warm the JIT once, then take the median of 5 runs of one megabyte. */
+  const measure = (text: string) => {
+    computeReadingMetrics("warm up a café 日本語");
+    const times: number[] = [];
+    let words = 0;
+    for (let i = 0; i < 5; i++) {
+      const started = performance.now();
+      words = computeReadingMetrics(text).words;
+      times.push(performance.now() - started);
+    }
+    return { ms: times.sort((a, b) => a - b)[2]!, words };
+  };
+
+  it("stays fast for 1 MB of English, Portuguese with links and Japanese", () => {
+    const english = megabyte("The quick brown fox jumps over the lazy dog. ");
+    const portuguese = megabyte("O [link](https://example.com/docs/guide) tem acentuação e mais texto. ");
+    const japanese = megabyte("日本語の文章です。次の文。");
+
+    const en = measure(english);
+    const pt = measure(portuguese);
+    const ja = measure(japanese);
+    expect(en.words).toBeGreaterThan(100_000);
+    expect(pt.words).toBeGreaterThan(20_000);
+    expect(ja.words).toBeGreaterThan(20_000);
+    // A wide limit, for a busy computer: a cost that grows with the square of the text
+    // is far over it. Alone, 1 MB takes 2 ms, and 20 ms in Japanese.
+    expect(Math.max(en.ms, pt.ms)).toBeLessThan(200);
+    expect(ja.ms).toBeLessThan(1_000);
   });
 });
 
@@ -218,7 +316,7 @@ describe("computeReadingMetricsFromPage (MRK-82)", () => {
     ["code, which the page shows", "<pre>one two</pre><p>three</p>", 3],
     ["a > in an attribute", '<p title="no > no">one</p>', 1],
     ["spaces written as entities", "one&#32;two&#x20;three&ensp;four&amp;nbsp;", 4],
-    ["an entity of no character", "one &#99999999; two", 3],
+    ["an entity of no character (its replacement mark is no word)", "one &#99999999; two", 2],
     ["a tag that is not closed", "one two <p class=no", 2],
     ["text that is not HTML", "# Probe heading\nHello from the probe file.", 7],
   ])("%s", (_name, html, words) => {

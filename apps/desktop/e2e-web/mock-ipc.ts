@@ -117,6 +117,12 @@ export function installE2eWebMock(): void {
         return null;
       }
       // Nothing brings a page back here, as on Windows and macOS.
+      // No real program opens in the web mock: the command refuses, and
+      // the app tells the refusal. The real rule is in Rust.
+      case "open_in_default_app": {
+        servedOnce(cmd);
+        return { result: "no_program", path: null };
+      }
       case "unsaved_text_read": {
         servedOnce(cmd);
         return null;
@@ -241,7 +247,10 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return "0.0.0-e2e-web";
       }
-      case "watch_dirs":
+      case "watch_dirs": {
+        servedOnce(cmd);
+        return [];
+      }
       case "watch_paths":
       case "stop_watching":
       case "stop_watching_dirs":

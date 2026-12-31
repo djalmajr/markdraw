@@ -1,11 +1,12 @@
-import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, onSettled, untrack } from "solid-js";
+import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, onSettled, untrack, flush } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { FileTreeItem } from "./file-tree-item.tsx";
 import type { TreeMenuRequest } from "./tree-row-menu.ts";
 import { createMenuController } from "@ui-sdk/solid/menu";
-import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
+import { activeDragItem, setActiveDragItem, type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
+import { collectRowKeys, countAllRows, createTreeRowsController, SMALL_TREE_ROWS, TreeRows, TreeRowsContext } from "./tree-rows.tsx";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
 import { lastOpenedFolder, provideCreatePlace, setOpenedFolder } from "./file-tree-selection.ts";
@@ -14,7 +15,7 @@ import {
   createFileTreeExpansion,
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
-import { computeVisiblePaths, findEntryInTree } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, findEntryInTree, unreadAncestors } from "../composables/create-app-state.ts";
 import { MenuCheckboxItem } from "@ui-sdk/solid/menu";
 import {
   DropdownMenu,
@@ -95,6 +96,8 @@ interface FileTreeProps {
   onCloseAllWorkspaces?: () => void | Promise<void>;
   onCopyPath?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
+  /** Desktop-only: open a file in the program of the system. */
+  onOpenInDefaultApp?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
   /** Desktop-only: commit an inline-created file/folder under `parentPath`
    *  ("" = workspace root). When omitted, New File/Folder entries are hidden. */
@@ -116,6 +119,13 @@ interface FileTreeProps {
   onToggleShowHiddenEntries?: () => void;
   onToggleShowAllDirs?: () => void;
   onToggleShowAllFiles?: () => void;
+  /** Desktop-only: an unread folder is opened — read its first level.
+   *  When omitted (web/extension) unread folders never occur. */
+  onOpenUnreadFolder?: (rootId: string, path: string) => void | Promise<void>;
+  /** Desktop-only: a folder that was read only because it was opened is
+   *  closed — page only, its entry goes back to `unread` with no disk
+   *  read. `path` is the closed folder ("" = the whole root). */
+  onCollapseOnDemand?: (rootId: string, path: string) => void;
   /** Desktop-only: flips the `respectGitignore` preference. When
    *  undefined the dropdown item is hidden — matches the existing
    *  pattern with the other three visibility toggles. */
@@ -127,10 +137,13 @@ interface FileTreeProps {
   showItemMenu?: boolean;
 }
 
-/** The folders of a tree, at every level. */
+/** The folders of a tree, at every level. Unread folders are not listed:
+ *  "Expand all" must not enter (or read) them. */
 function folderPaths(entries: FSEntry[]): string[] {
   return entries.flatMap((entry) =>
-    entry.kind === "directory" ? [entry.path, ...folderPaths(entry.children ?? [])] : [],
+    entry.kind === "directory" && !entry.unread
+      ? [entry.path, ...folderPaths(entry.children ?? [])]
+      : [],
   );
 }
 
@@ -215,6 +228,21 @@ export function FileTree(props: FileTreeProps) {
   // sidebar — which unmounts this component — no longer drops it. The
   // fallback keeps standalone mounts on the old per-instance behaviour.
   const expansion = props.expansion ?? createFileTreeExpansion();
+  /** Expand `paths`, then read the root once if any of them is unread.
+   *  The read goes on a microtask: Solid groups the writes, so the
+   *  opened list is ready only after the batch settles — a read started
+   *  right after `expandPaths` would send the old list and wait for ever
+   *  on the unread folders. */
+  function expandThenRead(rootId: string, paths: string[]): void {
+    expansion.expandPaths(rootId, paths);
+    queueMicrotask(() => {
+      const root = findRoot(rootId);
+      if (!root) return;
+      if (paths.some((path) => findEntryInTree(root.entries, path)?.unread)) {
+        void props.onOpenUnreadFolder?.(rootId, paths[0]!);
+      }
+    });
+  }
   // The one menu of every row: a row opens it by the right button or its ⋮
   // button, with its own entries as payload. Light rows mount no menu state.
   const rowMenu = createMenuController<TreeMenuRequest>();
@@ -271,17 +299,15 @@ export function FileTree(props: FileTreeProps) {
         for (let i = 1; i < parts.length; i++) {
           ancestors.push(parts.slice(0, i).join("/"));
         }
-        untrack(() => expansion.expandPaths(rootId, ancestors));
+        // Reveal of a document reads the unread folders on the way.
+        untrack(() => expandThenRead(rootId, ancestors));
       }
 
       queueMicrotask(() => {
         // The name field of a new entry scrolls to itself when it takes the
         // focus; scrolling to the open file could push it out of view.
         if (!navRef || navRef.querySelector(".tree-create-input")) return;
-        const el = navRef.querySelector<HTMLElement>(
-          `.tree-item[data-path="${CSS.escape(sel)}"][data-root-id="${CSS.escape(rootId)}"]`,
-        );
-        el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        revealRow(sel, rootId, "center", "smooth");
       });
     },
   );
@@ -343,15 +369,16 @@ export function FileTree(props: FileTreeProps) {
       expansion.expandPaths(rootId, parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/")));
       // After the row is on the page.
       queueMicrotask(() => {
-        navRef?.querySelector(".tree-item.focused")?.scrollIntoView({ block: "nearest" });
+        if (path) revealRow(path, rootId, "nearest");
       });
     }
     nav.focus();
   }
 
+  const askedToReadForCreate = new WeakSet<object>();
   createEffect(
-    () => app.creatingAt(),
-    (target) => {
+    () => ({ target: app.creatingAt(), roots: props.roots }),
+    ({ target }) => {
       const ended = nameRequest !== target ? nameRequest : null;
       nameRequest = target;
       if (ended) {
@@ -359,17 +386,32 @@ export function FileTree(props: FileTreeProps) {
         untrack(() => goOnFrom(ended));
       }
       if (!target || openedRequests.has(target)) return;
-      openedRequests.add(target);
       untrack(() => {
         const dirs = createTargetDirs();
         if (!dirs) {
+          // A new entry under an unread folder: expand the folders on
+          // the way and read them first, and keep the request for when
+          // they come back.
+          const root = findRoot(target.rootId);
+          const unread = target.parentPath && root
+            ? unreadAncestors(root.entries, target.parentPath)
+            : [];
+          if (unread.length > 0) {
+            if (!askedToReadForCreate.has(target)) {
+              askedToReadForCreate.add(target);
+              expandThenRead(target.rootId, unread);
+            }
+            return;
+          }
+          openedRequests.add(target);
           app.setCreatingAt(null);
           const name = shortEntryName(target.parentPath || target.rootId);
           showToast({ title: m.tree_create_no_place({ name }), variant: "error", duration: 8000 });
           return;
         }
+        openedRequests.add(target);
         if (findRoot(target.rootId)?.collapsed) props.onToggleRootCollapsed?.(target.rootId);
-        expansion.expandPaths(target.rootId, dirs);
+        expandThenRead(target.rootId, dirs);
       });
     },
   );
@@ -441,6 +483,139 @@ export function FileTree(props: FileTreeProps) {
   let suppressRootClickUntil = 0;
   let navRef: HTMLDivElement | undefined;
 
+  /** A row asked for by an effect (a link, a reveal, a name field): its block
+   *  stays drawn across the scroll, and is released by the next reveal. */
+  const [revealPin, setRevealPin] = createSignal<string | null>(null);
+
+  /** The paths whose blocks must have their rows on the page. An ancestor of a
+   *  pinned path is pinned too, so a nested row can always be reached. */
+  const pinnedPaths = createMemo(() => {
+    const pinned = new Set<string>();
+    const add = (path: string | null | undefined, rootId: string | null | undefined) => {
+      if (path !== null && path !== undefined && rootId) pinned.add(`${rootId}\0${path}`);
+    };
+    add(props.selectedPath, props.selectedRootId);
+    add(focusedPath(), activeRootId());
+    const editing = app.editingPath();
+    add(editing?.path, editing?.rootId);
+    const creating = app.creatingAt();
+    add(creating?.parentPath, creating?.rootId);
+    const menu = menuOpenFor();
+    if (menu) pinned.add(menu);
+    const drag = activeDragItem();
+    add(drag?.path, drag?.rootId);
+    const drop = siblingDropParent();
+    add(drop?.path, drop?.rootId);
+    const revealed = revealPin();
+    if (revealed) pinned.add(revealed);
+    return pinned;
+  });
+
+  const visiblePathsForRoot = (rootId: string): Set<string> => {
+    const root = findRoot(rootId);
+    if (!root) return new Set<string>();
+    const matching = computeVisiblePaths(
+      root.entries,
+      props.showAllDirs ?? false,
+      props.showAllFiles ?? false,
+      filterText(),
+    );
+    const field = fieldDirs();
+    if (field?.rootId !== rootId || field.dirs.length === 0) return matching;
+    return new Set([...matching, ...field.dirs]);
+  };
+
+  /** Every row the data shows, in the order of the screen — never read from
+   *  the page, where far rows have no element. */
+  const rowKeys = createMemo(() => {
+    const out: Array<{ path: string; rootId: string; kind: FSEntry["kind"]; expanded: boolean; entry: FSEntry }> = [];
+    for (const root of props.roots) {
+      const visible = visiblePathsForRoot(root.id);
+      collectRowKeys(root.entries, root.id, {
+        visiblePaths: () => visible,
+        isExpanded: (path) => expansion.isPathExpanded(root.id, path),
+        forceExpand: isFiltering(),
+      }, out);
+    }
+    return out;
+  });
+
+  /** Counted from the unfiltered data, so a filter that hides thousands of
+   *  entries never turns the virtualized tree back into a full one. */
+  const allRowCount = createMemo(() => props.roots.reduce(
+    (sum, root) => sum + countAllRows(
+      root.entries,
+      (path) => expansion.isPathExpanded(root.id, path),
+      isFiltering(),
+    ),
+    0,
+  ));
+
+  const virtualize = createMemo(() =>
+    typeof IntersectionObserver !== "undefined" && allRowCount() > SMALL_TREE_ROWS);
+
+  const controller = createTreeRowsController({
+    root: () => navRef ?? null,
+    virtualize,
+    pinned: pinnedPaths,
+  });
+
+  let stopReveal: (() => void) | null = null;
+  onCleanup(() => stopReveal?.());
+
+  /** Pin the row's block, then scroll to it once it is on the page. A read that
+   *  ends after this call (an unread folder) brings the row later. */
+  function revealRow(
+    path: string,
+    rootId: string | null,
+    position: ScrollLogicalPosition = "nearest",
+    behavior?: ScrollBehavior,
+  ): void {
+    stopReveal?.();
+    if (rootId) setRevealPin(`${rootId}\0${path}`);
+    flush();
+    const find = () => navRef?.querySelector<HTMLElement>(
+      `.tree-item[data-path="${CSS.escape(path)}"]${rootId ? `[data-root-id="${CSS.escape(rootId)}"]` : ""}`,
+    );
+    const scroll = (el: HTMLElement) => {
+      if (behavior === "smooth") el.scrollIntoView({ behavior: "smooth", block: position, inline: "nearest" });
+      else el.scrollIntoView({ block: position });
+    };
+    const el = find();
+    if (el) {
+      scroll(el);
+      return;
+    }
+    const container = navRef;
+    if (!container || typeof MutationObserver === "undefined") return;
+    let done = false;
+    // The person goes to another place before the row is there.
+    const leaves = ["wheel", "touchmove", "pointerdown"] as const;
+    const leave = () => {
+      stop();
+      setRevealPin(null);
+    };
+    const stop = () => {
+      done = true;
+      for (const event of leaves) container.removeEventListener(event, leave);
+      observer.disconnect();
+      clearTimeout(timer);
+      if (stopReveal === stop) stopReveal = null;
+    };
+    const observer = new MutationObserver(() => {
+      if (done) return;
+      const found = find();
+      if (found) {
+        scroll(found);
+        stop();
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    for (const event of leaves) container.addEventListener(event, leave, { passive: true });
+    const timer = setTimeout(stop, 2000);
+    stopReveal = stop;
+  }
+
   // ── Free-area context menu (MRK-106) ─────────────────────────────────
   // Right-click outside every row and root header (or Shift+F10 / the Menu
   // key with the tree focused) opens this menu: Open Folder… and — with at
@@ -492,6 +667,10 @@ export function FileTree(props: FileTreeProps) {
   // ── Root drag-and-drop reordering ──────────────────────────────────────
 
   function handleProviderDragStart(event: any) {
+    if (isItemDndId(event?.operation?.source?.id)) {
+      setActiveDragItem((event?.operation?.source?.data as ItemDndData | undefined) ?? null);
+      return;
+    }
     if (!canReorderRoots()) return;
     const sourceRootId = fromRootDndId(event?.operation?.source?.id);
     setActiveDragRootId(sourceRootId);
@@ -532,6 +711,7 @@ export function FileTree(props: FileTreeProps) {
 
   function handleProviderDragEnd(event: any) {
     setSiblingDropParent(null);
+    setActiveDragItem(null);
     // Entry move (drag a file/folder onto a folder, a sibling file, or a
     // workspace root). Distinct from root reordering by the source id
     // namespace. Resolves the destination dir + root, then forwards to
@@ -832,6 +1012,9 @@ export function FileTree(props: FileTreeProps) {
                   expansion.expandPaths(rootId, folderPaths(propsRoot.root().entries));
                 } else {
                   expansion.dropRoot(rootId);
+                  // Every onDemand entry of the root goes back to
+                  // unread on the page, with no disk read.
+                  props.onCollapseOnDemand?.(rootId, "");
                 }
               }}
             >
@@ -876,20 +1059,39 @@ export function FileTree(props: FileTreeProps) {
           <Show when={createRequest()} keyed>
             {(request) => <NewEntryRow request={request} indent={24} onCreate={props.onCreate} />}
           </Show>
-          <For each={propsRoot.root().entries}>
-            {(entry) => (
+          <TreeRows
+            entries={propsRoot.root().entries}
+            depth={1}
+            rootId={rootId}
+            parentPath=""
+            visiblePaths={propsRoot.visiblePaths}
+            isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
+            forceExpand={isFiltering()}
+            renderItem={(entry) => (
               <FileTreeItem
                 depth={1}
-                entry={entry}
+                entry={entry()}
                 visiblePaths={propsRoot.visiblePaths}
                 isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
-                onSetExpanded={(path, exp) => expansion.setPathExpanded(rootId, path, exp)}
+                onSetExpanded={(path, exp) => {
+                  if (exp) {
+                    // Opening reads the unread ones (the arrow turns
+                    // while it reads); the expansion is set first, so
+                    // the read already sends this folder.
+                    expandThenRead(rootId, [path]);
+                    return;
+                  }
+                  // The folders inside keep their state, for when it opens again.
+                  expansion.setPathExpanded(rootId, path, false);
+                  props.onCollapseOnDemand?.(rootId, path);
+                }}
                 focusedPath={propsRoot.rootFocusedPath()}
                 forceExpand={isFiltering()}
                 rootId={rootId}
                 selectedPath={propsRoot.rootSelectedPath()}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
+                onOpenInDefaultApp={props.onOpenInDefaultApp}
                 onRename={onRename()}
                 onDelete={props.onDelete}
                 onSelect={(e) => { selectNode(e.path, rootId); props.onSelect(e, rootId); }}
@@ -905,7 +1107,7 @@ export function FileTree(props: FileTreeProps) {
                 menuOpenFor={() => menuOpenFor()}
               />
             )}
-          </For>
+          />
         </Show>
       </div>
     );
@@ -954,13 +1156,17 @@ export function FileTree(props: FileTreeProps) {
         ).has(path)) setFilterText("");
         if (root.collapsed) props.onToggleRootCollapsed?.(rootId);
         const folders = path ? path.split("/") : [];
-        expansion.expandPaths(rootId, folders.map((_, i) => folders.slice(0, i + 1).join("/")));
+        expandThenRead(rootId, folders.map((_, i) => folders.slice(0, i + 1).join("/")));
         selectNode(path, rootId);
       });
       // After the row is on the page.
       queueMicrotask(() => {
-        navRef?.querySelector(".tree-item.focused, .workspace-root-header.workspace-root-active")
-          ?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        if (target.path) {
+          revealRow(target.path, target.rootId, "center", "smooth");
+        } else {
+          navRef?.querySelector(".workspace-root-header.workspace-root-active")
+            ?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        }
       });
     },
   );
@@ -1019,29 +1225,31 @@ export function FileTree(props: FileTreeProps) {
     );
   });
 
-  function getVisibleItems(): HTMLElement[] {
-    if (!navRef) return [];
-    // offsetParent is null when the element (or any ancestor) has display:none,
-    // which is how we hide entries that don't pass the current filter.
-    return Array.from(navRef.querySelectorAll<HTMLElement>(".tree-item"))
-      .filter((el) => el.offsetParent !== null);
-  }
+  type KeyRow = (ReturnType<typeof rowKeys>)[number];
 
-  function findFocusedIndex(items: HTMLElement[]): number {
+  function findFocusedIndex(items: KeyRow[]): number {
     const fp = focusedPath();
     if (!fp) return -1;
     const root = activeRootId();
     return items.findIndex(
-      (el) => el.dataset.path === fp && (!root || el.dataset.rootId === root),
+      (row) => row.path === fp && (!root || row.rootId === root),
     );
   }
 
-  function moveFocus(items: HTMLElement[], index: number) {
-    const el = items[index];
-    if (el?.dataset.path) {
-      selectNode(el.dataset.path, el.dataset.rootId ?? null);
-      el.scrollIntoView({ block: "nearest" });
-    }
+  /** Pin the row's block and return its element, so keyboard actions reach a
+   *  row even when it had no element on the page a moment ago. */
+  function showRow(row: KeyRow): HTMLElement | undefined {
+    revealRow(row.path, row.rootId);
+    return navRef?.querySelector<HTMLElement>(
+      `.tree-item[data-path="${CSS.escape(row.path)}"][data-root-id="${CSS.escape(row.rootId)}"]`,
+    ) ?? undefined;
+  }
+
+  function moveFocus(items: KeyRow[], index: number) {
+    const row = items[index];
+    if (!row) return;
+    selectNode(row.path, row.rootId);
+    showRow(row);
   }
 
   /** The keys of the tree belong to the tree and its rows. A control inside it
@@ -1074,10 +1282,10 @@ export function FileTree(props: FileTreeProps) {
       return;
     }
 
-    const items = getVisibleItems();
+    const items = rowKeys();
     if (items.length === 0) return;
 
-    let idx = findFocusedIndex(items);
+    const idx = findFocusedIndex(items);
 
     switch (e.key) {
       case "ArrowDown": {
@@ -1095,10 +1303,10 @@ export function FileTree(props: FileTreeProps) {
       case "ArrowRight": {
         e.preventDefault();
         if (idx < 0) break;
-        const el = items[idx];
-        if (el.dataset.kind === "directory") {
-          if (el.dataset.expanded === "false") {
-            el.dispatchEvent(new Event("tree-expand"));
+        const row = items[idx]!;
+        if (row.kind === "directory") {
+          if (!row.expanded) {
+            showRow(row)?.dispatchEvent(new Event("tree-expand"));
           } else if (idx + 1 < items.length) {
             moveFocus(items, idx + 1);
           }
@@ -1108,16 +1316,16 @@ export function FileTree(props: FileTreeProps) {
       case "ArrowLeft": {
         e.preventDefault();
         if (idx < 0) break;
-        const el = items[idx];
-        if (el.dataset.kind === "directory" && el.dataset.expanded === "true") {
-          el.dispatchEvent(new Event("tree-collapse"));
+        const row = items[idx]!;
+        if (row.kind === "directory" && row.expanded) {
+          showRow(row)?.dispatchEvent(new Event("tree-collapse"));
         } else {
           // Move to parent directory
-          const currentPath = el.dataset.path;
-          if (currentPath && currentPath.includes("/")) {
+          const currentPath = row.path;
+          if (currentPath.includes("/")) {
             const parentPath = currentPath.substring(0, currentPath.lastIndexOf("/"));
             const parentIdx = items.findIndex(
-              (it) => it.dataset.path === parentPath && it.dataset.rootId === el.dataset.rootId,
+              (it) => it.path === parentPath && it.rootId === row.rootId,
             );
             if (parentIdx >= 0) moveFocus(items, parentIdx);
           }
@@ -1128,16 +1336,18 @@ export function FileTree(props: FileTreeProps) {
       case " ": {
         e.preventDefault();
         if (idx < 0) break;
+        const row = items[idx]!;
+        const el = showRow(row);
+        if (!el) break;
         // macOS rename shortcut: Cmd+Enter dispatches a rename event instead
         // of activating the item.
         if (e.metaKey && e.key === "Enter") {
-          items[idx].dispatchEvent(new Event("tree-rename"));
-        } else if (items[idx].dataset.kind === "directory") {
+          el.dispatchEvent(new Event("tree-rename"));
+        } else if (row.kind === "directory") {
           // As the click on its arrow does.
-          const open = items[idx].dataset.expanded === "true";
-          items[idx].dispatchEvent(new Event(open ? "tree-collapse" : "tree-expand"));
+          el.dispatchEvent(new Event(row.expanded ? "tree-collapse" : "tree-expand"));
         } else {
-          items[idx].click();
+          el.click();
         }
         break;
       }
@@ -1145,7 +1355,7 @@ export function FileTree(props: FileTreeProps) {
         // Cross-platform rename shortcut (primary on Windows/Linux).
         e.preventDefault();
         if (idx < 0) break;
-        items[idx].dispatchEvent(new Event("tree-rename"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-rename"));
         break;
       }
       case "a":
@@ -1154,7 +1364,7 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
         if (idx < 0 || !props.onAddToChat) return;
         e.preventDefault();
-        items[idx].dispatchEvent(new Event("tree-add-to-chat"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-add-to-chat"));
         break;
       }
       case "c":
@@ -1164,7 +1374,7 @@ export function FileTree(props: FileTreeProps) {
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey) {
           if (idx < 0) return;
           e.preventDefault();
-          items[idx].dispatchEvent(new Event("tree-copy"));
+          showRow(items[idx]!)?.dispatchEvent(new Event("tree-copy"));
           break;
         }
         // ⇧⌘C / Alt+Shift+C → copy the focused item's absolute path.
@@ -1173,7 +1383,7 @@ export function FileTree(props: FileTreeProps) {
         if (!modifierOk) return;
         if (idx < 0) return;
         e.preventDefault();
-        items[idx].dispatchEvent(new Event("tree-copy-path"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-copy-path"));
         break;
       }
       case "x":
@@ -1182,7 +1392,7 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return;
         if (idx < 0) return;
         e.preventDefault();
-        items[idx].dispatchEvent(new Event("tree-cut"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-cut"));
         break;
       }
       case "v":
@@ -1194,7 +1404,7 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return;
         if (idx >= 0) {
           e.preventDefault();
-          items[idx].dispatchEvent(new Event("tree-paste"));
+          showRow(items[idx]!)?.dispatchEvent(new Event("tree-paste"));
           break;
         }
         const root = activeRootId();
@@ -1213,7 +1423,7 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
         if (idx < 0 || !props.onRevealInFileManager) return;
         e.preventDefault();
-        items[idx].dispatchEvent(new Event("tree-reveal"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-reveal"));
         break;
       }
       case "Backspace":
@@ -1223,7 +1433,7 @@ export function FileTree(props: FileTreeProps) {
         if (!isTrashKey(e)) return;
         if (idx < 0) return;
         e.preventDefault();
-        items[idx].dispatchEvent(new Event("tree-trash"));
+        showRow(items[idx]!)?.dispatchEvent(new Event("tree-trash"));
         break;
       }
       case "Home": {
@@ -1329,6 +1539,7 @@ export function FileTree(props: FileTreeProps) {
         </DropdownMenu>
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
+        <TreeRowsContext value={controller}>
         <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
@@ -1341,23 +1552,9 @@ export function FileTree(props: FileTreeProps) {
             <For each={rootIds()}>
               {(rootId) => {
                 const root = createMemo(() => findRoot(rootId)!);
-                const matchingPaths = createMemo(() => {
-                  const r = root();
-                  if (!r) return new Set<string>();
-                  return computeVisiblePaths(
-                    r.entries,
-                    props.showAllDirs ?? false,
-                    props.showAllFiles ?? false,
-                    filterText(),
-                  );
-                });
                 // The folders of the name field show while it is open, even
                 // when the filter leaves them out; the filter text stays.
-                const visiblePaths = createMemo(() => {
-                  const field = fieldDirs();
-                  if (field?.rootId !== rootId || field.dirs.length === 0) return matchingPaths();
-                  return new Set([...matchingPaths(), ...field.dirs]);
-                });
+                const visiblePaths = createMemo(() => visiblePathsForRoot(rootId));
                 const isActiveRoot = () => activeRootId() === rootId;
                 const rootSelectedPath = () => isActiveRoot() ? focusedPath() : null;
                 const rootFocusedPath = () => isActiveRoot() ? focusedPath() : null;
@@ -1422,6 +1619,7 @@ export function FileTree(props: FileTreeProps) {
             </DragOverlay>
           </DragDropProvider>
         </Show>
+        </TreeRowsContext>
       </div>
       <ContextMenu
         open={freeAreaMenuOpen()}

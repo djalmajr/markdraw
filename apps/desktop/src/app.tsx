@@ -21,6 +21,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { createAppState, holdsDocument, type FileToCopy, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
+import { createFileTreeExpansion } from "@markdraw/ui/composables/create-file-tree-expansion.ts";
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
@@ -150,10 +151,13 @@ import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/cor
 import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
-import { FileWatcher } from "./lib/watcher.ts";
+import { eventPaths, FileWatcher } from "./lib/watcher.ts";
 import { markTold, refusalName, untoldRefusals } from "./lib/watch-refused.ts";
+import { buildWatchRequest, nextWatchRequest, watchOpenedPaths, withoutFocused } from "./lib/watch-request.ts";
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
+import { createOpenInDefaultApp, type OpenDefaultRefusal } from "./lib/open-default.ts";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
   capturedPaneStillHoldsTab,
@@ -174,7 +178,7 @@ import { createDrawingCanvases } from "./components/drawing-canvases.ts";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
-import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { chatReadFailureToast, fileKind, fileManagerLabel, hasTextBuffer, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
@@ -186,8 +190,9 @@ import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { imageAddress } from "./lib/image-address.ts";
-import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
+import { imagePath } from "./lib/image-address.ts";
+import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
+import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
@@ -430,8 +435,18 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
-    // WKWebView gives `window.print()` to a delegate that wry does not have.
-    printsFrames: !navigator.platform.startsWith("Mac"),
+    // Every system prints the page of a frame now: on a Mac, where WKWebView
+    // gives `window.print()` to a delegate that wry does not have, the page is
+    // opened again in a paper window of its own (`print_page.rs`).
+    printsFrames: true,
+    pagePaper: navigator.platform.startsWith("Mac")
+      ? {
+          prepare: (address, waitMs) =>
+            invoke("page_print_prepare", { address, waitMs }) as Promise<"loaded" | "missing">,
+          run: () => invoke<void>("page_print_run"),
+          cancel: () => invoke<void>("page_print_cancel"),
+        }
+      : undefined,
     saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),
@@ -1756,6 +1771,14 @@ export function App() {
   // Find in Files (Cmd/Ctrl+Shift+F).
   const [findInFilesVisible, setFindInFilesVisible] = createSignal(false);
 
+  const imageBlobs = createBlobAddresses();
+  createEffect(() => [...rootPaths().values()], (open) => {
+    const outside = (path: string) => !open.some((root) => path.startsWith(`${root}/`));
+    imageBlobs.dropWhere(outside);
+    // The bytes of a video or a sound of a closed folder go back too.
+    documentMediaFiles.dropWhere(outside);
+  });
+
   // File watcher (watches current file + includes for content changes).
   // Also fires for our own autosave writes, so the refresh keeps unsaved edits.
   const ownWrites = createOwnWrites();
@@ -1763,7 +1786,10 @@ export function App() {
     void refreshWatchedFiles(eventPaths, "focused");
   });
   async function refreshWatchedFiles(eventPaths: readonly string[], source: "focused" | "recursive") {
-    drawingFiles.changedOnDisk(pathMatcher(eventPaths).matches);
+    const isChanged = pathMatcher(eventPaths).matches;
+    drawingFiles.changedOnDisk(isChanged);
+    void imageBlobs.renewWhere(isChanged);
+    void documentMediaFiles.renewWhere(isChanged);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
@@ -1801,6 +1827,43 @@ export function App() {
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     onOpenFolder: (path) => folder.openFolderPath(path),
     confirm,
+  });
+
+  /** A file Markdraw does not show opens in the program of the system.
+   *  The refusal notice names the file as text and offers "Show in
+   *  folder" with the words the tree already uses for the manager. */
+  const openInDefaultApp = createOpenInDefaultApp({
+    invoke: (cmd, args) => invoke(cmd, args),
+    rootPaths,
+    confirm,
+    notify: (refusal: OpenDefaultRefusal) => {
+      const { name } = refusal;
+      const title = refusal.reason === "not_there" ? m.open_default_not_there({ name })
+        : refusal.reason === "not_a_file" ? m.open_default_not_a_file({ name })
+        : refusal.reason === "type" ? m.open_default_type({ name })
+        : refusal.reason === "network" ? m.open_default_network({ name })
+        : refusal.reason === "no_program" ? m.open_default_no_program({ name })
+        : m.open_default_failed({ name });
+      showToast({
+        title,
+        variant: "error",
+        duration: 8000,
+        // Only for a file the disk was looked at: a refused server or a
+        // file that is not there gets no button that contacts it.
+        ...(refusal.reveal && refusal.path
+          ? {
+              action: {
+                label: fileManagerLabel(typeof navigator !== "undefined" ? navigator.userAgent : "", {
+                  finder: m.tree_reveal_finder(),
+                  explorer: m.tree_reveal_explorer(),
+                  "file-manager": m.tree_reveal_file_manager(),
+                }),
+                onAction: () => { void revealItemInDir(refusal.path!).catch(() => {}); },
+              },
+            }
+          : {}),
+      });
+    },
   });
 
   const tabActions = createTabActions({
@@ -1895,11 +1958,17 @@ export function App() {
     },
   });
 
+  // One truth for opened folders: the tree's expansion store. The host
+  // sends its open paths to `read_dir` on every read, so a folder that
+  // is expanded on the screen is never `unread` once the read ends, and
+  // a collapsed one is never in the list.
+  const fileTreeExpansion = createFileTreeExpansion();
   const folder = createFolder({
     rootPaths,
     setRootPaths,
     state: folderOpenerState,
     watcher,
+    openedFolders: (rootId) => fileTreeExpansion.openPaths(rootId),
     saveFailures,
     confirmDropText: (name) => confirm({
       title: m.save_changed_drop_title(),
@@ -2027,18 +2096,53 @@ export function App() {
     },
   );
 
-  // Watch workspace directories for file tree changes (rename/delete/create)
+  // Watch workspace directories for file tree changes (rename/delete/create).
+  // The page tells Rust what it already knows: the options, the closed
+  // folders open in the tree, and every document open in a tab (also parked
+  // ones, which the focused content watcher cannot see).
   const toldWatchRefusals = new Set<string>();
+  // C3/D9: only these memos read the tree, and only into folders on the way
+  // to an expanded one. Typing never touches them.
+  const openedForWatch = createMemo(() => watchOpenedPaths(
+    state.rootsList(),
+    (rootId) => rootPaths().get(rootId),
+    (rootId) => fileTreeExpansion.openPaths(rootId),
+  ));
+  const documentsForWatch = createMemo(() => state.paneManager.panes().flatMap((pane) =>
+    pane.tabs.tabs().flatMap((tab) => {
+      const root = tab.rootId ? rootPaths().get(tab.rootId) : undefined;
+      return tab.filePath && root ? [`${root}/${tab.filePath}`] : [];
+    }),
+  ));
+  let lastWatchKey: string | undefined;
   createEffect(
-    () => Array.from(rootPaths().values()),
-    (paths) => {
-      if (paths.length === 0) {
+    () => buildWatchRequest({
+      paths: Array.from(rootPaths().values()),
+      includeHiddenEntries: state.showHiddenEntries(),
+      respectGitignore: state.respectGitignore(),
+      opened: openedForWatch(),
+      documents: documentsForWatch(),
+    }),
+    (wanted) => {
+      // The key is kept where the request is sent: what is computed can be
+      // computed again before it, and the request would be lost.
+      const next = nextWatchRequest(lastWatchKey, wanted);
+      if (!next) return;
+      lastWatchKey = next.key;
+      const req = next.request;
+      if (req.paths.length === 0) {
         void invoke("stop_watching_dirs");
         return;
       }
-      void invoke<string[]>("watch_dirs", { paths })
+      void invoke<string[]>("watch_dirs", {
+        paths: req.paths,
+        includeHiddenEntries: req.includeHiddenEntries,
+        respectGitignore: req.respectGitignore,
+        opened: req.opened,
+        documents: req.documents,
+      })
         .then((refused) => {
-          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals, rootPaths().values());
+          const fresh = untoldRefusals(refused ?? [], toldWatchRefusals, req.paths);
           markTold(fresh, toldWatchRefusals);
           for (const path of fresh) {
             showToast({ title: m.tree_watch_refused({ name: refusalName(path) }), duration: 8000 });
@@ -2051,6 +2155,21 @@ export function App() {
   onSettled(() => {
     const pendingPaths = new Set<string>();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    // Parked documents inside a closed folder arrive on their own event:
+    // `fs-change` belongs to the focused content watcher alone, so a save of
+    // the document in front is handled once, not twice.
+    const unlistenClosedDocs = listen("fs-closed-doc-change", (event) => {
+      const pane = state.paneManager.activePane();
+      const tab = pane?.tabs.getActiveTab();
+      const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
+      const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
+        ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
+        : []);
+      if (paths.length === 0) return;
+      void refreshWatchedFiles(paths, "recursive");
+      indices.changedOnDisk(paths);
+      void navigation.lookAtHistory(folder.changedIn(paths).names);
+    });
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
@@ -2069,6 +2188,7 @@ export function App() {
     return () => {
       clearTimeout(refreshTimer);
       void unlisten.then((fn) => fn());
+      void unlistenClosedDocs.then((fn) => fn());
     };
   });
 
@@ -2468,9 +2588,35 @@ export function App() {
     }
   }
 
-  /** The address of an image that the document of `pane` shows. */
-  function resolveImageSrc(src: string, pane: PaneStore): string | null {
-    return imageAddress(src, pane, rootPaths());
+  /** The address of an image that the document of `pane` shows. Dot components
+   *  go through the confined byte read as a `blob:` URL, never through `asset:`. */
+  function resolveImageSrc(src: string, pane: PaneStore): string | Promise<string | null> | null {
+    const file = pane.selectedFile();
+    const root = rootPaths().get(documentRootId(pane) ?? "");
+    if (!file || !root) return null;
+    const path = imagePath(src, file.path);
+    if (path === null) return null;
+    const route = routeMediaAsset(root, path);
+    if (route.kind === "asset") return route.url;
+    return imageBlobs.get(`${root}/${path}`, route.load);
+  }
+
+  /** The address of an audio or video that the document of `pane` shows. Web
+   *  addresses, `data:` and `blob:` stay as written. A dot component, and any
+   *  file on a Linux whose player will not take the address of the app, goes
+   *  as a `play` route: the button reads it through the confined command. */
+  function resolveMediaSrc(src: string, pane: PaneStore): MediaRoute | null {
+    const file = pane.selectedFile();
+    const rootId = documentRootId(pane) ?? "";
+    const root = rootPaths().get(rootId);
+    if (!file || !root) return null;
+    const path = imagePath(src, file.path);
+    if (path === null) return null;
+    const fragment = /#.*$/s.exec(src)?.[0] ?? "";
+    const leave = () => { void openInDefaultApp.open({ path, rootId }); };
+    const route = routeMediaPlayback(root, path);
+    if (route.kind === "address") return { ...route, openInDefaultApp: leave };
+    return { ...route, fragment, openInDefaultApp: leave };
   }
 
   /**
@@ -2867,6 +3013,63 @@ export function App() {
     getActivePane: state.paneManager.activePane,
     navigate: navigation.handleNavigate,
   });
+
+  /** "Reload document": re-reads the open file from the disk, and the
+   *  references, the symbols and the titles of that file with it — also
+   *  when the system said nothing about the change. A text that was not
+   *  saved is not lost without a question: the person is asked, and the
+   *  loader only adopts the disk when the buffer is clean. */
+  async function reloadActiveDocument() {
+    const pane = state.paneManager.activePane();
+    const entry = pane.selectedFile();
+    const tab = pane.tabs.getActiveTab();
+    const rootId = documentRootId(pane);
+    const rootPath = rootId ? rootPaths().get(rootId) : undefined;
+    if (!entry || entry.kind !== "file" || !tab || !rootPath) return;
+    const absolute = `${rootPath}/${entry.path}`;
+    // The person can change the tab or the document while a question is
+    // open or the file is read: the text of one file must never land in
+    // another, so the pane and the tab are read again after each await.
+    const sameDocument = () => {
+      const nowPane = state.paneManager.activePane();
+      const nowTab = nowPane.tabs.getActiveTab();
+      return nowPane === pane && nowTab?.id === tab.id && nowTab.rootId === rootId
+        && nowTab.filePath === entry.path && nowPane.selectedFile()?.path === entry.path;
+    };
+    const dirty = pane.editorContent() !== pane.savedContent();
+    const dirtyText = pane.editorContent();
+    if (dirty) {
+      const confirmed = await confirm({
+        title: m.toolbar_reload_unsaved_title(),
+        description: m.toolbar_reload_unsaved_description(),
+        confirmLabel: m.toolbar_reload_document(),
+        variant: "destructive",
+      });
+      if (!confirmed || !sameDocument()) return;
+    }
+    // The loader keeps the buffer while it is dirty, and says nothing
+    // when the file cannot be read. Read it here first: a failure is
+    // told, and a dirty buffer takes the disk text so the reload
+    // below adopts it. Text typed during the reading stays.
+    let diskText: string;
+    try {
+      diskText = await readFileContent(absolute);
+    } catch {
+      if (sameDocument()) showToast({ title: m.toolbar_reload_document(), description: m.toolbar_reload_failed(), variant: "error", duration: 4000 });
+      return;
+    }
+    if (!sameDocument()) return;
+    if (dirty && pane.editorContent() === dirtyText) {
+      pane.setEditorContent(diskText);
+      pane.setSavedContent(diskText);
+    }
+    const currentPane = state.paneManager.activePane();
+    const currentTab = currentPane.tabs.getActiveTab();
+    const currentEntry = currentPane.selectedFile();
+    if (currentPane !== pane || currentTab?.id !== tab.id || currentEntry?.path !== entry.path || !currentTab || !currentEntry) return;
+    indices.changedOnDisk([absolute]);
+    await loader.loadTabContent(currentPane, currentEntry, currentTab, false, true);
+  }
 
   // ── Workspace index (Fast/Complete tiers, DJA-15) ─────────────────────────
   // Enumerate → sha-diff → chunk → embed (Complete) → push to the per-root Rust
@@ -4252,6 +4455,7 @@ export function App() {
         <WindowControls minimize={windowCaps().minimize} maximize={windowCaps().maximize} />
       )}
       <AppShell
+      expansion={fileTreeExpansion}
       state={state}
       hasRoot={rootPaths().size > 0}
       aiProviderLabel={aiProviderLabel()}
@@ -4361,6 +4565,8 @@ export function App() {
       onNewTab={handleNewTab}
       onMoveTab={tabActions.moveTab}
       onToggleSplit={toggleSplit}
+      // An image, a PDF and a drawing have no text that this could bring back.
+      onReload={hasTextBuffer(state.paneManager.activePane().selectedFile()?.name ?? "") ? () => { void reloadActiveDocument(); } : undefined}
       quickOpenOpen={quickOpenVisible()}
       quickOpenRecents={quickOpenRecents()}
       onQuickOpenSelect={handleQuickOpenSelect}
@@ -4399,6 +4605,7 @@ export function App() {
       onAddFileMention={addFileMention}
       onDoubleClickFile={handleOpenInNewTab}
       onNavigate={navigation.handleNavigate}
+      onOpenInDefaultApp={(request) => { void openInDefaultApp.open(request); }}
       onOpenReplyLink={navigation.handleReplyLink}
       onUnresolvedFragment={(_id, source?: FragmentSource) => {
         if (source) void handleUnresolvedFragment(source);
@@ -4427,6 +4634,7 @@ export function App() {
         }
       }}
       resolveImageSrc={resolveImageSrc}
+      resolveMediaSrc={resolveMediaSrc}
       resolveFileSrc={resolveFileSrc}
       resolveFileBlob={resolveFileBlob}
       htmlPreviewHost={htmlPreviewHost}
@@ -4468,6 +4676,8 @@ export function App() {
       }}
       onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries })}
       onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}
+      onOpenUnreadFolder={(rootId, path) => folder.openUnreadFolder(rootId, path)}
+      onCollapseOnDemand={(rootId, path) => folder.collapseOnDemand(rootId, path)}
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}
     />
     <UpdateAvailableDialog

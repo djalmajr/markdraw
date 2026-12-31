@@ -2,7 +2,7 @@
 // label says, with the mouse and with the keyboard. The tree runs mounted, over
 // the real app state; the host is the double, and answers as the desktop does:
 // it changes the disk and gives the workspace new entries.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { toast } from "@ui-sdk/solid/toast";
@@ -307,10 +307,20 @@ describe("Expand All and Collapse All (MRK-48)", () => {
   });
 
   it("opens a tree of 1000 files", async () => {
+    // The whole tree is near the screen: far rows have no element (tree-rows.vtest.tsx).
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private readonly answer: (entries: { isIntersecting: boolean; target: Element }[]) => void) {}
+      observe(target: Element) { queueMicrotask(() => { this.answer([{ isIntersecting: true, target }]); }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const many = Array.from({ length: 1000 }, (_, i) => `d${i % 10}/s${i % 50}/f${i}.md`);
     const tree = mount({}, { one: many });
     await openMenu(tree, "one");
     fireEvent.click(screen.getByRole("menuitem", { name: "Expand All" }), { detail: 1 });
+    // The folders, and then what is in them.
+    for (let i = 0; i < 4; i += 1) { flush(); await Promise.resolve(); }
     flush();
     const open = Object.values(tree.folders("one"));
     expect(open).toEqual(Array(60).fill("true"));

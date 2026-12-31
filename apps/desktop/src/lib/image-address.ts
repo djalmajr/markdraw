@@ -18,6 +18,16 @@ function decodeName(part: string): string {
   return name !== part && /(?:^|\\)\.\.?[ .]*(?:\\|$)/.test(name) ? part : name;
 }
 
+/** Whether the whole address is a URL or a drive, not a name in the folder. On
+ *  Linux and Mac a `:` inside a name (`a:b.png`) is an ordinary letter; a scheme
+ *  with `//`, a known URL scheme or a drive letter is not. */
+function isUrl(address: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(address)
+    || /^(?:https?|ftp|file|data|asset|mailto|tel):/i.test(address)
+    || /^[A-Z]:/.test(address)
+    || /^[a-z]:(?:[/\\]|$)/.test(address);
+}
+
 /**
  * The path, from the open folder, of the file that the address of an image names
  * in the document at `documentPath`. A path that starts with `/` starts at the
@@ -25,7 +35,9 @@ function decodeName(part: string): string {
  * (`https:`, `data:`), or it is empty.
  */
 export function imagePath(address: string, documentPath: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(address)) return null;
+  if (typeof navigator !== "undefined" && navigator.platform.startsWith("Win")
+    ? /^[a-z][a-z0-9+.-]*:/i.test(address)
+    : isUrl(address)) return null;
   const written = address.replace(/[?#].*$/s, "");
   if (!written) return null;
   if (written.startsWith("/")) return written.slice(1).split("/").map(decodeName).join("/");

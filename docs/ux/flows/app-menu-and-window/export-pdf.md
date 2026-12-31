@@ -15,6 +15,7 @@ coverage:
   - `tests/e2e/tauri/export-open-pdf.e2e.ts`
   - `tests/e2e/tauri/export-whole-document.e2e.ts`
   - `packages/ui/src/styles/print.vtest.ts`
+  - `packages/ui/src/lib/paper-width.vtest.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/core/src/command-palette.ts
@@ -23,6 +24,8 @@ files:
   - packages/ui/src/components/html-preview.tsx
   - packages/ui/src/components/preview.tsx
   - packages/ui/src/styles/index.css
+  - packages/ui/src/styles/asciidoc.css
+  - packages/ui/src/lib/paper-width.ts
   - apps/desktop/src/app.tsx
   - apps/desktop/src-tauri/src/lib.rs
   - apps/desktop/src-tauri/src/html_preview.rs
@@ -55,16 +58,22 @@ Compartilhar um documento pronto como PDF.
    - **Com a página já carregada, um pedido dela ainda aberto** (um `fetch`, um `EventSource`, uma imagem nova) é interrompido na hora de imprimir, sem aviso: no Linux ele seguraria a impressão para sempre. Uma página que se atualiza sozinha fica parada depois disso, até ser aberta de novo.
    - **Uma imagem que a página só carrega quando aparece na tela** (`loading="lazy"`) é pedida antes de imprimir, e a impressão espera por ela dentro dos mesmos 5 segundos. Se uma imagem não chegar nesse tempo, ou não puder ser carregada, a página é impressa assim mesmo, com o aviso de que faltam imagens. Depois da impressão, também se a pessoa a cancelar, a imagem que não chegou carrega quando a pessoa rola até ela, também se a página trocou o endereço dela durante a espera. Uma página que se recarrega sem parar também sai depois dos 5 segundos, com o aviso. Um vídeo, um quadro (`iframe`) ou uma fonte que ainda não carregou não é pedido nem esperado, e o aviso não fala dele.
    - **Editar a página durante a espera** → sai a página nova, também quando as imagens chegam logo depois da última tecla. Se a pessoa digitar sem parar até o fim dos 5 segundos, sai a página de antes, com o aviso de que ela não está completa. Se o texto novo tiver uma senha ou chave num endereço, sai só o aviso da tela, e nada desse endereço é carregado.
-   - **Com a página retida por ter uma senha ou chave num endereço** → sai o aviso que está na tela, sem o botão, e nunca o código da página. Isso vale também depois de "Load anyway" quando a página não pode imprimir a si mesma, como no macOS: o clique vale para a tela, não para o papel.
+   - **Com a página retida por ter uma senha ou chave num endereço** → sai o aviso que está na tela, sem o botão, e nunca o código da página. Isso vale também depois de "Load anyway" quando a página não pode imprimir a si mesma: o clique vale para a tela, não para o papel.
    - **Uma página que se reescreveu depois de carregada** (`document.open()`, com ou sem `document.close()`) não responde mais ao app: sai o código-fonte, com o aviso.
-   - **No macOS** a página não pode imprimir a si mesma: sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
+   - **No macOS** a página é aberta de novo para o papel, numa janela escondida, e é ela que se imprime lá, inteira, com os estilos, as imagens e as fontes dela. Como ela abre de novo, o que a pessoa fez dentro dela — texto digitado num campo, rolagem, botão que abriu — não aparece no papel; ela sai limpa, no mesmo endereço em que estava na tela. Se a folha não abrir, ou se o sistema não puder imprimir, sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
 
 A ação não tem um atalho de teclado.
 
-O que é mais largo que a folha se ajusta a ela, sem barra de rolagem: uma tabela sai como com "Wrap tables" ligado, com colunas iguais; uma fórmula quebra depois dos seus operadores; uma imagem em tamanho original e um diagrama encolhem; links e valores longos das propriedades quebram.
+O que é mais largo que a folha se ajusta a ela, sem barra de rolagem:
+
+- **Fórmula:** quebra depois dos seus operadores. Uma parte que não tem onde quebrar, como uma fração ou uma matriz, fica menor só ela; o texto do documento mantém o tamanho.
+- **Tabela:** cada coluna recebe o que precisa, e uma palavra curta não quebra. Quando nem as palavras mais longas cabem juntas, as colunas pequenas ficam inteiras e as grandes dividem o resto da folha. Uma fórmula numa célula cabe na coluna dela. Uma tabela com mais de 100 colunas ou 20.000 células sai com colunas iguais.
+- **Imagem em tamanho original e diagrama:** encolhem, também um desenho do Kroki cujo SVG não tem `viewBox`.
+- **Links e valores longos das propriedades:** quebram.
+
+Com a tela dividida, cada documento se ajusta ao seu painel.
 
 ## O que ainda não sai inteiro
-- **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe para ela caber, até cerca de dois terços do tamanho do texto. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. Com a tela dividida, o que passar do próprio painel fica escondido pelo outro. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
 - **Uma caixa com rolagem própria**, escrita em HTML no documento ou dentro de um arquivo `.html`: sai só a parte visível.
 - **O que não ficou pronto em 5 segundos**: uma imagem sai em branco, e um diagrama da rede (PlantUML e outros do Kroki) sai como "Rendering diagram...". O aviso diz o que faltou.
 

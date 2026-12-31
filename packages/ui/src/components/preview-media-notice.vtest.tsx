@@ -182,9 +182,9 @@ describe("Preview: audio and video when the app turned media off", () => {
 
 describe("AppImage, which cannot use the plugins of the system", () => {
   const APPIMAGE = {
-    en: "This audio or video cannot play: the AppImage version of Markdraw does not play media on this Linux.",
-    "pt-BR": "Este áudio ou vídeo não pode ser reproduzido: a versão AppImage do Markdraw não reproduz mídia neste Linux.",
-    es: "Este audio o vídeo no se puede reproducir: la versión AppImage de Markdraw no reproduce contenido multimedia en este Linux.",
+    en: "This audio or video cannot play: the media plugins of the AppImage did not start on this Linux.",
+    "pt-BR": "Este áudio ou vídeo não pode ser reproduzido: os plugins de mídia do AppImage não iniciaram neste Linux.",
+    es: "Este audio o vídeo no se puede reproducir: los plugins multimedia de la AppImage no se iniciaron en este Linux.",
   } as const;
 
   it("asks for no package, in the three languages and after a switch", async () => {

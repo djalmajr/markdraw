@@ -25,8 +25,15 @@ const generateId = library.generateId;
 
 library.generateId = (title, document) => {
   const refs: object | undefined = document.catalog?.refs;
+  // The title can have the private mark of `docdir` in it: the id is the one
+  // of the folder, not of the mark, and it must not change at each conversion.
+  const mark = document.attributes?.docdir;
+  const plain = document.attributes?.["docdir-plain"];
+  const clean = typeof mark === "string" && typeof plain === "string" && title.includes(mark)
+    ? title.replaceAll(mark, plain)
+    : title;
   // The library takes the first id when the document has none.
-  const id = generateId(title, { attributes: document.attributes });
+  const id = generateId(clean, { attributes: document.attributes });
   const separator: string = document.attributes.idseparator ?? "_";
   // `uniqueIdStartIndex` of the library.
   return refs ? freeId(id, refs, (one) => one in refs, separator.slice(0, 1), 2) : id;

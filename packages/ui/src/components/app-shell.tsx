@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { findInApp } from "../lib/app-elements.ts";
 import { DragDropProvider, DragOverlay } from "../lib/dnd/index.ts";
+import type { MediaRoute } from "../lib/document-media.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -10,7 +11,7 @@ import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
-import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
+import { createFileTreeExpansion, type FileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
@@ -30,7 +31,7 @@ import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
 import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
 import { ChatHistoryMenu } from "./chat-history-menu.tsx";
-import { SelectionPopover } from "./selection-popover.tsx";
+import { SelectionPopover, type SelectionAnchor } from "./selection-popover.tsx";
 import {
   SettingsDialog,
   type IndexingTier,
@@ -235,6 +236,10 @@ interface AppShellProps {
   /** Desktop-only: reveal a file/folder in the OS file manager (Finder /
    *  Explorer / file manager). Omitted on web/extension. */
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
+  /** Desktop-only: open a file in the program of the system. The tree
+   *  menu and the unsupported notice offer it; a preview link to such a
+   *  file asks with the path resolved from the document. */
+  onOpenInDefaultApp?: (request: { path: string; rootId?: string }) => void | Promise<void>;
   /**
    * Rename a file or directory. Only platforms with write access (desktop)
    * pass this; if absent, the file tree hides the Rename menu item.
@@ -251,7 +256,9 @@ interface AppShellProps {
    * Resolve an `<img>` src in the rendered document. Desktop maps relative
    * paths to Tauri asset URLs so the webview can load files from disk.
    */
-  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
+  /** What can play the audio and video of the document; see `lib/document-media.ts`. */
+  resolveMediaSrc?: (src: string, pane: PaneStore) => MediaRoute | null;
   /** Resolve a workspace-relative file path into an asset URL for the
    *  builtin image/PDF viewer. Desktop maps it through Tauri's asset
    *  protocol. */
@@ -273,6 +280,10 @@ interface AppShellProps {
     setOverlay: (token: string, relPath: string, content: string) => void | Promise<void>;
     clearOverlay: (token: string, relPath: string) => void | Promise<void>;
   };
+  /** The tree's expansion store, shared with the host so the host sends
+   *  the same list to `read_dir` as the opened folders. When omitted the
+   *  shell creates its own. */
+  expansion?: FileTreeExpansion;
   onToggleShowHiddenEntries?: (enabled: boolean) => void | Promise<void>;
   /** Desktop-only: paired with the new file-tree dropdown toggle that
    *  filters entries through `.gitignore`. The shell flips
@@ -280,6 +291,10 @@ interface AppShellProps {
    *  can refresh the workspace roots. Extension passes nothing → the
    *  toggle is hidden. */
   onToggleRespectGitignore?: (enabled: boolean) => void | Promise<void>;
+  /** Desktop-only: an unread folder is opened. */
+  onOpenUnreadFolder?: (rootId: string, path: string) => void | Promise<void>;
+  /** Desktop-only: an opened folder is closed, page only. */
+  onCollapseOnDemand?: (rootId: string, path: string) => void;
   /**
    * Force-reload a single workspace root from disk. Optional — currently
    * wired by the extension to recover from stale handles after a permission
@@ -439,6 +454,20 @@ export function AppShell(props: AppShellProps) {
 
   const s = props.state;
 
+  /** Live position of the selection end, from the pane that showed it. */
+  function selectionAnchor(): SelectionAnchor {
+    const info = s.selectionPopover();
+    if (!info) return { left: 0, bottom: 0, visible: false };
+    for (const pane of [s.paneManager.activePane(), ...s.paneManager.panes()]) {
+      const provider = (pane as PaneStore & {
+        selectionAnchor?: (at: NonNullable<ReturnType<typeof s.selectionPopover>>) => SelectionAnchor | null;
+      }).selectionAnchor;
+      const at = provider?.(info);
+      if (at) return at;
+    }
+    return { left: info.left, bottom: info.bottom, visible: true };
+  }
+
   /** Escape with "Add to chat" on the screen: the button goes, and the selection
    *  it is about, in the preview or in the editor of the pane that has it. */
   function dismissSelection() {
@@ -457,10 +486,12 @@ export function AppShell(props: AppShellProps) {
     s.setSelectionPopover(null);
   }
 
-  // MRK-116: FileTree's expansion state, owned here (the host) so it
-  // survives the sidebar `<Show>` unmounting the tree on hide/show. The
-  // tree reads and writes it through the `expansion` prop below.
-  const fileTreeExpansion = createFileTreeExpansion();
+  // MRK-116: FileTree's expansion state, owned by the host app so it
+  // survives the sidebar `<Show>` unmounting the tree on hide/show, and
+  // so the host can send the same list to `read_dir` as the opened
+  // folders (one truth: what is expanded is what is read). The tree
+  // reads and writes it through the `expansion` prop below.
+  const fileTreeExpansion = props.expansion ?? createFileTreeExpansion();
 
   // MRK-116 (review F1): pruning closed roots belongs to the store's owner,
   // not the tree. Closing the LAST workspace empties the roots, which makes
@@ -603,17 +634,17 @@ export function AppShell(props: AppShellProps) {
   // never mounts a <Preview>, so `onTocChange` is never called to clear
   // `hasToc` — without this effect the panel keeps showing the PREVIOUS
   // markdown doc's toc tree (e.g. a stale heading lingering while an
-  // Excalidraw file is open) instead of the empty-state message. Only
-  // `document` kinds (Markdown/AsciiDoc) run the preview pipeline that owns
-  // `hasToc`; for everything else we clear it and drop the orphan DOM nodes
-  // from the shared container so the `<Show when={!s.hasToc()}>` placeholder
-  // gets a clean canvas.
+  // Excalidraw file is open) instead of the empty-state message. `document`
+  // kinds own `hasToc` through Preview, and `html` pages own it through
+  // PaneView's HTML outline. Clear the DOM first, then the flag: the reverse
+  // order would show the empty-state phrase over the previous list of titles.
   createEffect(
     () => s.selectedFile(),
     (file) => {
-      if (file && fileKind(file.name) === "document") return;
-      s.setHasToc(false);
+      const kind = file ? fileKind(file.name) : null;
+      if (kind === "document" || kind === "html") return;
       if (tocContainerRef) tocContainerRef.textContent = "";
+      s.setHasToc(false);
     },
   );
 
@@ -874,6 +905,7 @@ export function AppShell(props: AppShellProps) {
       />
       <SelectionPopover
         info={s.selectionPopover()}
+        anchor={selectionAnchor}
         onAddToChat={s.addSelectionContextFromPopover}
         onDismiss={dismissSelection}
       />
@@ -1107,6 +1139,9 @@ export function AppShell(props: AppShellProps) {
                 onCloseAllWorkspaces={props.onCloseAllWorkspaces}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
+                onOpenInDefaultApp={props.onOpenInDefaultApp
+                  ? (entry, rootId) => props.onOpenInDefaultApp!({ path: entry.path, rootId })
+                  : undefined}
                 onRename={props.onRename}
                 onDelete={props.onDelete}
                 onCreate={props.onCreate}
@@ -1155,6 +1190,8 @@ export function AppShell(props: AppShellProps) {
                   : undefined}
                 onToggleShowAllDirs={() => s.setShowAllDirs((v) => !v)}
                 onToggleShowAllFiles={() => s.setShowAllFiles((v) => !v)}
+                onOpenUnreadFolder={props.onOpenUnreadFolder}
+                onCollapseOnDemand={props.onCollapseOnDemand}
               />
             </aside>
             <div class="resize-handle" onDblClick={s.onResizeReset} onMouseDown={(e) => s.onResizeStart(e, appRef)} />
@@ -1207,6 +1244,7 @@ export function AppShell(props: AppShellProps) {
                         hasRoot={props.hasRoot}
                         contentWrapper={props.contentWrapper}
                         resolveImageSrc={props.resolveImageSrc}
+                        resolveMediaSrc={props.resolveMediaSrc}
                         resolveFileSrc={props.resolveFileSrc}
                         resolveFileBlob={props.resolveFileBlob}
                         renderExcalidraw={props.renderExcalidraw}
@@ -1234,6 +1272,10 @@ export function AppShell(props: AppShellProps) {
                         onNavigate={props.onNavigate}
                         onUnresolvedFragment={props.onUnresolvedFragment}
                         onOpenExternal={props.onOpenExternal}
+                        onOpenInDefaultApp={props.onOpenInDefaultApp
+                          ? (path, rootId) => props.onOpenInDefaultApp!({ path, rootId })
+                          : undefined}
+                        onRevealInFileManager={props.onRevealInFileManager}
                         onShowShortcutsHelp={props.onShortcutsHelpOpen}
                         onActivate={() => s.paneManager.setActivePane(i())}
                       />

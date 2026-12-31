@@ -32,3 +32,7 @@ export interface ItemDndData {
 export const [siblingDropParent, setSiblingDropParent] = createSignal<
   { path: string; rootId: string } | null
 >(null);
+
+/** The entry being dragged, so its block keeps its rows even when the tree
+ *  scrolls past the place where the drag began. */
+export const [activeDragItem, setActiveDragItem] = createSignal<ItemDndData | null>(null);

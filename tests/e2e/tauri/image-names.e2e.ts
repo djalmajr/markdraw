@@ -2,17 +2,16 @@
 // `&` is found in Markdown, in HTML inside it and in AsciiDoc, and it starts at
 // the document that shows it, also in the pane without focus.
 //
-// On Windows the picture itself is proved. On Linux and macOS it is not: the
-// workspace is in `.tmp`, and there the app refuses a file in a folder that starts
-// with a dot. Besides, the page of a development build is `http:`, where WebKitGTK
-// shows no picture from `asset:` (window-policy.e2e.ts). So there this asserts the
-// address that was asked for, and that it names a file that is there.
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+// Each picture has its own width, so the one on the screen tells which file it is.
+// The workspace is in `.tmp`, a folder that starts with a dot: on Linux and macOS
+// the app reads those pictures by a command, and on Windows by their address.
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { picture } from "./support/picture.ts";
 import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -50,6 +49,8 @@ const ASCIIDOC = [
   ["Veja image:a&b.png[] aqui.", "a&b.png"],
   ["image::fotos da viagem/praia.png[]", "fotos da viagem/praia.png"],
 ] as const;
+const NAMES = [...new Set([...MARKDOWN, ...ASCIIDOC].map(([, name]) => name)), "lado um/foto um.png", "lado dois/foto dois.png"];
+const widthOf = (name: string) => 20 + NAMES.indexOf(name);
 const lines = (cases: readonly (readonly [string, string])[]) => cases.map(([written]) => written).join("\n\n");
 
 const test = base.extend<{ wsRoot: string }>({
@@ -59,10 +60,7 @@ const test = base.extend<{ wsRoot: string }>({
     try {
       cpSync(SAMPLE, root, { recursive: true });
       for (const folder of ["fotos da viagem", "lado um", "lado dois"]) mkdirSync(join(root, folder));
-      const pictures = [...MARKDOWN, ...ASCIIDOC].map(([, name]) => name);
-      for (const name of new Set([...pictures, "lado um/foto um.png", "lado dois/foto dois.png"])) {
-        copyFileSync(join(SAMPLE, "media/sample.png"), join(root, name));
-      }
+      for (const name of NAMES) writeFileSync(join(root, name), picture(widthOf(name)));
       writeFileSync(join(root, "nomes.md"), `# Nomes em Markdown\n\n${lines(MARKDOWN)}\n`);
       writeFileSync(join(root, "nomes.adoc"), `= Nomes em AsciiDoc\n\n${lines(ASCIIDOC)}\n`);
       writeFileSync(join(root, "lado um/esquerda.md"), "# Esquerda\n\n![a](<foto um.png>)\n");
@@ -82,9 +80,11 @@ const test = base.extend<{ wsRoot: string }>({
 interface Shown {
   title: string | null;
   addresses: string[];
+  /** Zero for one that is not drawn. */
+  widths: number[];
 }
 
-/** The document on the screen in a pane, and the addresses of its images. */
+/** The document on the screen in a pane, and its images. */
 const shown = async (tauri: Tauri, pane = 0): Promise<Shown> =>
   JSON.parse(String(await tauri.evalJs(
     `(() => {
@@ -92,28 +92,14 @@ const shown = async (tauri: Tauri, pane = 0): Promise<Shown> =>
       return JSON.stringify({
         title: article?.querySelector('h1')?.textContent ?? null,
         addresses: Array.from(article?.querySelectorAll('img') ?? [], (image) => image.src),
+        widths: Array.from(article?.querySelectorAll('img') ?? [], (image) => image.complete ? image.naturalWidth : 0),
       });
     })()`,
   ))) as Shown;
-/** The addresses of the pictures that are not on the screen, where the app can show them. */
-const notDrawn = async (tauri: Tauri, pane = 0): Promise<string[]> =>
-  JSON.parse(String(await tauri.evalJs(
-    `(() => JSON.stringify(Array.from(document.querySelectorAll('[data-pane-index="${pane}"] article.doc-body img'))
-      .filter((image) => image.src.startsWith('http:') && !(image.complete && image.naturalWidth > 0)).map((image) => image.src)))()`,
-  ))) as string[];
 const titleIn = async (tauri: Tauri, pane = 0) => (await shown(tauri, pane)).title;
 
-/** The file that an address of the app names. An address of another kind fails. */
-const fileOf = (address: string): string => {
-  const { host, pathname, protocol } = new URL(address);
-  expect([protocol, host]).toEqual(protocol === "asset:" ? ["asset:", "localhost"] : ["http:", "asset.page.localhost"]);
-  return resolve(decodeURIComponent(pathname.slice(1)));
-};
-
-const expectFiles = (addresses: string[], root: string, names: readonly string[]) => {
-  const files = addresses.map(fileOf);
-  expect(files).toEqual(names.map((name) => resolve(root, name)));
-  expect(files.filter((file) => !existsSync(file))).toEqual([]);
+const expectFiles = async (tauri: Tauri, names: readonly string[], pane = 0) => {
+  await expect.poll(async () => (await shown(tauri, pane)).widths, { timeout: 10_000 }).toEqual(names.map(widthOf));
 };
 
 describe("images whose name has a space or an accent (MRK-320)", () => {
@@ -122,14 +108,14 @@ describe("images whose name has a space or an accent (MRK-320)", () => {
     { file: "nomes.adoc", title: "Nomes em AsciiDoc", cases: ASCIIDOC },
   ]) {
     test(
-      `open-media-and-diagram-files: every image of ${file} is asked for by the name of its file, also after typing and on the viewer`,
+      `open-media-and-diagram-files: every image of ${file} is the one of its name, also after typing and on the viewer`,
       { platforms: ["tauri"] },
       async ({ screen, tauri, wsRoot }) => {
+        void wsRoot;
         await screen.getByRole("navigation").getByText(file).doubleTap();
         await expect.poll(() => titleIn(tauri), { timeout: 20_000 }).toBe(title);
+        await expectFiles(tauri, cases.map(([, name]) => name));
         const before = await settled(() => shown(tauri));
-        expectFiles(before.addresses, wsRoot, cases.map(([, name]) => name));
-        await expect.poll(() => notDrawn(tauri), { timeout: 10_000 }).toEqual([]);
 
         // The document is drawn again while the person types.
         await screen.getByRole("banner").getByRole("tab", "Edit & Preview", { exact: true }).tap();
@@ -144,7 +130,7 @@ describe("images whose name has a space or an accent (MRK-320)", () => {
           return document.execCommand('insertText', false, ' de novo');
         })()`)).toBe(true);
         await expect.poll(() => titleIn(tauri), { timeout: 10_000 }).toBe(`${title} de novo`);
-        expect((await settled(() => shown(tauri))).addresses).toEqual(before.addresses);
+        expect(await settled(() => shown(tauri))).toEqual({ ...before, title: `${title} de novo` });
 
         // The menu of the first image, and the image alone on the whole window.
         await tauri.evalJs(`(() => { document.querySelector('[data-pane-index="0"] article.doc-body img').click(); return 'clicked'; })()`);
@@ -174,9 +160,9 @@ describe("images whose name has a space or an accent (MRK-320)", () => {
       await expect.poll(() => titleIn(tauri, 0), { timeout: 20_000 }).toBe("Esquerda mudou");
       // The other pane still has the focus: that is the case.
       expect(await tauri.evalJs(`(() => document.querySelector('.pane-view-active')?.getAttribute('data-pane-index') ?? null)()`)).toBe("1");
-      expectFiles((await settled(() => shown(tauri, 0))).addresses, wsRoot, ["lado um/foto um.png"]);
-      expectFiles((await shown(tauri, 1)).addresses, wsRoot, ["lado dois/foto dois.png"]);
-      await expect.poll(() => notDrawn(tauri, 0), { timeout: 10_000 }).toEqual([]);
+      await settled(() => shown(tauri, 0));
+      await expectFiles(tauri, ["lado um/foto um.png"], 0);
+      await expectFiles(tauri, ["lado dois/foto dois.png"], 1);
     },
   );
 });

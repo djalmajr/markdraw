@@ -1,7 +1,9 @@
 // What the `e2e-tauri` engine has to know about Markdraw. Both configs
 // (`e2e.config.ts` and `e2e.explore.config.ts`) take it from here.
 import { connect } from "node:net";
+import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { ConfigurationError } from "e2e/engine";
 import type { TauriAfterReadyContext, TauriEngineOptions } from "e2e-tauri";
 
@@ -17,6 +19,11 @@ export const starterFor = (platform: NodeJS.Platform) =>
     ? { command: "bun", args: ["scripts/run-e2e-windows.ts"] }
     : { command: "bash", args: ["scripts/run-e2e.sh"] };
 
+/** On Linux, what the app asked the system to open, one path in each line: the opener
+ *  of `support/programs` is found before the real one, and opens nothing. */
+export const OPENED_FILES = fileURLToPath(new URL("../../../../.e2e/opened-files.txt", import.meta.url));
+const PROGRAMS = join(fileURLToPath(new URL(".", import.meta.url)), "programs");
+
 export const markdrawApp = {
   // `tauri.e2e.conf.json` gives this title to the isolated instance only.
   expectedTitle: "Markdraw (e2e)",
@@ -25,7 +32,12 @@ export const markdrawApp = {
   launch: {
     ...starterFor(process.platform),
     // `memory`: the app keeps keys to itself, never in the user's keyring.
-    env: { E2E_HOLD: "1", MARKDRAW_KEYRING_STORE: "memory" },
+    env: {
+      E2E_HOLD: "1",
+      MARKDRAW_KEYRING_STORE: "memory",
+      MARKDRAW_E2E_OPENED: OPENED_FILES,
+      PATH: [PROGRAMS, process.env.PATH].join(delimiter),
+    },
     readyMarker: "E2E_HOLD=1:",
     ports: [vitePort()],
   },

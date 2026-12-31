@@ -633,3 +633,36 @@ describe("split and collapse", () => {
     expect([app.searches(0), app.bars()]).toEqual([["", ""], [false, false]]);
   });
 });
+
+describe("the size chosen for an image", () => {
+  it("is of its pane, and follows the document to a new name", async () => {
+    disk.files["/a"]!["pictures.md"] = 'one <img src="a.png">';
+    const app = await open(["/a"], { panes: 2 });
+    const sizes = () => app.panes.map((_, index) => {
+      const view = document.querySelectorAll(".pane-view")[index]!;
+      return view.querySelector<HTMLImageElement>("article img")?.dataset.size ?? "fit";
+    });
+    await app.show("/a", "pictures.md", 0);
+    await app.show("/a", "pictures.md", 1);
+    const [id] = app.panes.map((pane) => pane.tabs.activeTabId());
+    expect(app.panes[1]!.tabs.activeTabId()).toBe(id);
+    await until(() => expect(document.querySelectorAll("article img")).toHaveLength(2));
+    document.querySelector<HTMLElement>("article img")!.click();
+    await until(() => expect(document.querySelector(".img-size-btn")).not.toBeNull());
+    [...document.querySelectorAll<HTMLElement>(".img-size-btn")].find((one) => one.title === "Small")!.click();
+    // The person types in both.
+    for (const pane of app.panes) pane.setHtml('<p>two <img src="a.png"></p>');
+    await until(() => expect([...document.querySelectorAll("article")].map((one) => one.textContent)).toEqual(["two ", "two "]));
+    expect(sizes()).toEqual(["small", "fit"]);
+    app.actions.renameOpenTab(app.panes[0]!, "/a", "pictures.md", entry("photos.md"));
+    flush();
+    app.panes[0]!.setHtml('<p>three <img src="a.png"></p>');
+    await until(() => expect(document.querySelector("article")!.textContent).toBe("three "));
+    expect(sizes()[0]).toBe("small");
+    // Another file with the old name, and an image with the same address.
+    await app.show("/a", "pictures.md", 0);
+    expect(app.panes[0]!.tabs.activeTabId()).toBe(id);
+    await until(() => expect(document.querySelector("article")!.textContent).toBe("one "));
+    expect(sizes()[0]).toBe("fit");
+  });
+});

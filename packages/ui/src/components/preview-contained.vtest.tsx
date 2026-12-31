@@ -5,9 +5,9 @@
 // no layout here: the boxes and the clicks are measured in the real app, by
 // tests/e2e/tauri/document-stays-in-its-area.e2e.ts.
 import { readFileSync } from "node:fs";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { Preview } from "./preview.tsx";
 import { TocPanel } from "./toc-panel.tsx";
 import { sanitizeDrawing } from "../lib/html-fragment.ts";
@@ -229,6 +229,120 @@ describe("what is wider than the text", () => {
     expect(large!.scrollLeft).toBe(70);
     resize(2000);
     expect(wide(article)).toEqual([]);
+  });
+
+  // The six conditions of MRK-380 that had no test.
+
+  /** The person types: the same document with a new text, and no new size. */
+  async function typeIn(first: string) {
+    const [html, setHtml] = createSignal(first);
+    const article = await show(first, { get html() { return html(); } });
+    const type = async (...texts: string[]) => {
+      // All before the observer answers.
+      for (const text of texts) { setHtml(text); flush(); }
+      await settle();
+    };
+    return { article, type };
+  }
+
+  it("marks new content whose height does not change", async () => {
+    const { article, type } = await typeIn('<p>text</p><div id="w1500">old</div>');
+    expect(wide(article)).toEqual(["div"]);
+    await type('<p>text</p><div id="w1500">new</div>');
+    expect(article.textContent).toBe("textnew");
+    expect(wide(article)).toEqual(["div"]);
+  });
+
+  it.each([
+    ["in the middle", 300, 300],
+    // Without the marks the text is 25 px shorter, and the pane cannot stay at its end.
+    ["at the end", 425, 425],
+  ])("typing leaves the pane where it was, %s", async (_name, at, after) => {
+    const { article, type } = await typeIn('<div id="w1500">text</div><p>read</p>');
+    const pane = article.closest<HTMLElement>(".content")!;
+    const more = () => (article.querySelector("[data-wide]") ? 25 : 0);
+    let top = 0;
+    const end = () => 400 + more();
+    Object.defineProperty(pane, "scrollTop", { get: () => (top = Math.min(top, end())), set: (to: number) => { top = Math.min(to, end()); } });
+    Object.defineProperty(pane, "scrollHeight", { get: () => 600 + end() });
+    Object.defineProperty(pane, "clientHeight", { get: () => 600 });
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({ height: 600, left: 0, right: width, top: 80 } as DOMRect);
+    const boxes = vi.mocked(Element.prototype.getBoundingClientRect).getMockImplementation()!;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.localName === "p" ? { ...boxOf(this), top: 500 + more() - pane.scrollTop, height: 20 } as DOMRect : boxes.call(this);
+    });
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [article.querySelector("p")] });
+    onTestFinished(() => { Reflect.deleteProperty(document, "elementsFromPoint"); });
+    pane.scrollTop = at;
+    for (const text of ["a", "ab"]) {
+      await type(`<div id="w1500">text</div><p>read ${text}</p>`);
+      expect(wide(article)).toEqual(["div"]);
+      expect(pane.scrollTop).toBe(after);
+    }
+    // Fast typing: a second text before the layout of the first.
+    await type('<div id="w1500">text</div><p>read abc</p>', '<div id="w1500">text</div><p>read abcd</p>');
+    expect(article.textContent).toBe("textread abcd");
+    expect(pane.scrollTop).toBe(after);
+  });
+
+  it("leaves the marks alone when the pane is hidden", async () => {
+    const article = await show('<div id="w1500">text</div>');
+    const before = wide(article);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this === article ? 0 : boxOf(this).right - boxOf(this).left;
+    });
+    resize(width);
+    expect(wide(article)).toEqual(before);
+    expect(article.querySelector("#w1500")!.hasAttribute("data-wide")).toBe(true);
+  });
+
+  it("gives a box that starts far from the edge its new room when the pane grows", async () => {
+    const article = await show('<div id="at700-w800">text</div>');
+    const box = article.firstElementChild!;
+    expect(box.style.getPropertyValue("--wide-room")).toBe("213px");
+    resize(1400);
+    expect(box.style.getPropertyValue("--wide-room")).toBe("653px");
+    expect(boxOf(box)).toEqual({ left: 748, right: 1401 });
+  });
+
+  it("does not mark a positioned box", async () => {
+    const article = await show('<div id="w1500" style="position: absolute">a</div><section id="w1600" style="position: fixed">b</section><p id="w1700">text</p>');
+    expect(wide(article)).toEqual(["p"]);
+  });
+
+  it("leaves a drawing in a table to the scroll of the table", async () => {
+    const article = await show('<table class="tableblock"><tr><td><svg id="w1500"><rect></rect></svg></td></tr></table><p id="w1600">text</p>');
+    expect(article.querySelector(".table-wrapper svg")).not.toBeNull();
+    expect(wide(article)).toEqual(["p"]);
+  });
+
+  it.each([["the same width", 960], ["a new width", 800]])("leaves the text where it was, with %s", async (_name, next) => {
+    const article = await show('<div id="w1500">text</div><p>read</p>');
+    const [box, read] = Array.from(article.children) as HTMLElement[];
+    const pane = article.closest<HTMLElement>(".content")!;
+    pane.scrollTop = 400;
+    // The box with a mark is 25 px taller: its text is in two lines.
+    const place = (el: Element, top: () => number) => {
+      el.getBoundingClientRect = () => ({ ...boxOf(el), top: top(), height: 20 }) as DOMRect;
+    };
+    place(read!, () => 500 + (box!.hasAttribute("data-wide") ? 25 : 0) - pane.scrollTop);
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({ height: 600, left: 0, right: width, top: 80 } as DOMRect);
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [read] });
+    onTestFinished(() => { Reflect.deleteProperty(document, "elementsFromPoint"); });
+    box!.removeAttribute("data-wide");
+    pane.dispatchEvent(new Event("scroll"));
+    await new Promise((done) => requestAnimationFrame(done));
+    const before = read!.getBoundingClientRect().top;
+    resize(next);
+    expect(box!.hasAttribute("data-wide")).toBe(true);
+    expect(read!.getBoundingClientRect().top).toBe(before);
+    expect(pane.scrollTop).toBe(425);
+  });
+
+  it("lets a box that has a minimum width get narrower", async () => {
+    const article = await show('<div id="w1500">text</div>');
+    const scroller = article.querySelector("[data-wide]")!;
+    expect(styleOf(scroller, "min-width")).toBe("0");
   });
 });
 

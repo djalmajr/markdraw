@@ -59,8 +59,9 @@ describe("bugbash F12 word counter vs TOC", () => {
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       // notes.md body: "Sample notes" + intro sentence + two section
-      // headings + Section A sentence = 24 words (code block excluded).
-      await expect(screen.getByText(/^\d+ words$/)).toHaveText("24 words");
+      // headings + Section A sentence = 23 words (code block excluded). The
+      // full stop after the link stands alone and is no word.
+      await expect(screen.getByText(/^\d+ words$/)).toHaveText("23 words");
     },
   );
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MermaidStyleRegistry, prepareMermaidSvg, svgWithMermaidStyles } from "./mermaid-svg-css.ts";
+import { MermaidStyleRegistry, prefixCssText, prepareMermaidSvg, svgWithMermaidStyles } from "./mermaid-svg-css.ts";
 
 // happy-dom exposes a constructible CSSStyleSheet, but its
 // CSSStyleRule.selectorText has no setter, so the real CSSOM path throws.
@@ -109,9 +109,9 @@ describe("prepareMermaidSvg", () => {
     expect(scoped.length).toBeGreaterThan(4);
     for (const rule of scoped) {
       const selector = rule.slice(0, -1).trim();
-      expect(css).toContain(`.${className}${selector.slice("#mermaid-1".length)} {`);
+      expect(css).toContain(`.${className}${selector.slice("#mermaid-1".length).replace(/^(\s*)\.(\w[\w-]*)/, "$1.mdraw-$2")} {`);
     }
-    expect(css).toContain(".edge-pattern-dotted");
+    expect(css).toContain(".mdraw-edge-pattern-dotted");
     expect(css).toContain("stroke-dasharray: 2;");
     expect(css).toContain("@keyframes edge-animation-frame");
     expect(css).toContain(":root { --mermaid-font-family: inherit }");
@@ -229,5 +229,98 @@ describe("prepareMermaidSvg", () => {
       constructor() { throw new Error("no CSSOM"); }
     });
     expect(prepareMermaidSvg(original)).toBeNull();
+  });
+});
+
+describe("as classes do desenho", () => {
+  it("põe o mesmo prefixo nas classes do SVG e nos seletores da CSS", () => {
+    const css = "#mermaid-1 .hidden>*{fill:rgb(255, 0, 0)!important;}"
+      + "#mermaid-1 .hidden span{fill:rgb(255, 0, 0)!important;}";
+    const original = `<svg id="mermaid-1" class="flowchart"><style>${css}</style><g class="node hidden"><rect/><span>text</span></g></svg>`;
+    const prepared = prepareMermaidSvg(original)!;
+    expect(prepared).not.toBeNull();
+    expect(prepared.html).toContain(`class="mdraw-flowchart ${prepared.className}"`);
+    expect(prepared.html).toContain('class="mdraw-node mdraw-hidden"');
+    expect(prepared.html).not.toContain('class="hidden"');
+    expect(prepared.css).toContain(`.${prepared.className} .mdraw-hidden>* { fill:rgb(255, 0, 0)!important; }`);
+    expect(prepared.css).toContain(`.${prepared.className} .mdraw-hidden span { fill:rgb(255, 0, 0)!important; }`);
+    expect(prepared.css).not.toContain(".hidden");
+  });
+
+  it("reescreve os seletores por atributo, negação, lista, escape e regras aninhadas", () => {
+    const css = `#mermaid-1 [class="hidden"] { fill: red }
+#mermaid-1 [class*="hid"] { stroke: blue }
+#mermaid-1 [class$="den"] { stroke: blue }
+#mermaid-1 [class^="hid"] { stroke: blue }
+#mermaid-1 .-dash { fill: red }
+#mermaid-1 [class~="fixed"] { opacity: 1 }
+#mermaid-1 :not(.hidden) { display: block }
+#mermaid-1 :is(.hidden, .fixed) { color: green }
+#mermaid-1 .\\:colon, #mermaid-1 .\\31 number, #mermaid-1 .café { font-size: 9px }
+#mermaid-1 [title=".hidden"] { stroke-width: 2 }
+@media print { #mermaid-1 .btn { color: black } }
+@keyframes edge-animation-frame { from { stroke-dashoffset: 0 } }
+#mermaid-1 rect { filter: url(#shadow) }`;
+    const original = `<svg id="mermaid-1"><style>${css}</style><defs><filter id="shadow"/></defs><g class=":colon 1number café hidden"><rect/></g></svg>`;
+    const prepared = prepareMermaidSvg(original)!;
+    const { css: out } = prepared;
+    expect(out).toContain('[class="mdraw-hidden"]');
+    // A part of a name is the same with the prefix before it.
+    expect(out).toContain('[class*="hid"]');
+    expect(out).toContain('[class$="den"]');
+    expect(out).toContain('[class^="mdraw-hid"]');
+    expect(out).toContain(".mdraw--dash");
+    expect(out).toContain('[class~="mdraw-fixed"]');
+    expect(out).toContain(":not(.mdraw-hidden)");
+    expect(out).toContain(":is(.mdraw-hidden, .mdraw-fixed)");
+    expect(out).toContain(".mdraw-\\:colon");
+    expect(out).toContain(".mdraw-\\31 number");
+    expect(out).toContain(".mdraw-café");
+    expect(out).toContain('[title=".hidden"]');
+    expect(out).toContain("@media print");
+    expect(out).toContain(".mdraw-btn");
+    expect(out).toContain("@keyframes edge-animation-frame");
+    expect(prepared.html).toContain("url(#shadow)");
+    expect(prepared.html).toContain('class="mdraw-:colon mdraw-1number mdraw-café mdraw-hidden"');
+    expect(prepared.html).not.toContain('class=":colon');
+  });
+
+  it("deixa só as classes do KaTeX com o nome da folha da página", () => {
+    const css = "#mermaid-1 .node .katex path { fill: #000 }"
+      + "#mermaid-1 .node .hidden { fill: red }";
+    const original = `<svg id="mermaid-1"><style>${css}</style><g class="node hidden"><foreignObject><span class="katex-display"><span class="katex"><span class="katex-html mord">x</span></span></span></foreignObject></g></svg>`;
+    const prepared = prepareMermaidSvg(original)!;
+    expect(prepared.html).toContain('class="mdraw-node mdraw-hidden"');
+    expect(prepared.html).toContain('class="katex"');
+    expect(prepared.html).toContain('class="katex-display"');
+    expect(prepared.html).toContain('class="katex-html mord"');
+    expect(prepared.css).toContain(".mdraw-node .katex path { fill: #000 }");
+    expect(prepared.css).toContain(".mdraw-node .mdraw-hidden { fill: red }");
+  });
+
+  it("não põe o prefixo duas vezes e mantém o CSS local do SVG coerente", () => {
+    const css = "#mermaid-1 .hidden { fill: red }"
+      + "#mermaid-1 .hidden rect { filter: url(#shadow) }";
+    const svg = `<svg id="mermaid-1"><style>${css}</style><defs><filter id="shadow"/></defs><g class="mdraw-hidden hidden"><rect/></g></svg>`;
+    const prepared = prepareMermaidSvg(svg)!;
+    expect(prepared.html).toContain('class="mdraw-hidden mdraw-hidden"');
+    const local = new DOMParser().parseFromString(prepared.html, "image/svg+xml")
+      .querySelector("style")!.textContent!;
+    expect(local).toContain(`.${prepared.className}:where(#mermaid-1) .mdraw-hidden rect`);
+    expect(local).not.toContain(".mdraw-mdraw-");
+  });
+});
+
+describe("prefixCssText", () => {
+  it("muda os nomes das classes e deixa os números e as regras com @ como estão", () => {
+    expect(prefixCssText([
+      "@keyframes pulse{0%{opacity:0}50.5%{opacity:.5}to{opacity:1}}",
+      "@layer theme.base{.hidden text{fill:blue}}",
+      "@media (min-width:.5px){.node.hidden>rect,.edge{stroke-width:1.5px}}",
+    ].join(""))).toBe([
+      "@keyframes pulse{0%{opacity:0}50.5%{opacity:.5}to{opacity:1}}",
+      "@layer theme.base{.mdraw-hidden text{fill:blue}}",
+      "@media (min-width:.5px){.mdraw-node.mdraw-hidden>rect,.mdraw-edge{stroke-width:1.5px}}",
+    ].join(""));
   });
 });

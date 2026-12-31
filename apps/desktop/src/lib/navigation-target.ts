@@ -17,7 +17,7 @@ export function decodeMaybe(path: string): string {
 
 function stripFileScheme(path: string): string {
   if (!path.toLowerCase().startsWith("file://")) return path;
-  return path.replace(/^file:\/\//i, "");
+  return path.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
 }
 
 function normalizeTargetPath(path: string): string {

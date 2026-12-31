@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 afterEach(cleanup);
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
-import { createAppState, type AppState } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, createAppState, type AppState } from "../composables/create-app-state.ts";
 import {
   createFileTreeExpansion,
   type FileTreeExpansion,
@@ -28,11 +28,14 @@ function makeAppStub(): AppState {
   const [creatingAt, setCreatingAt] = createSignal<null>(null);
   const [moveClipboard, setMoveClipboard] = createSignal<null>(null);
   const [selectedFile, setSelectedFile] = createSignal<FSEntry | null>(null);
+  const [folderToShow, setFolderToShow] = createSignal<QualifiedPath | null>(null);
   return {
     editingPath,
     setEditingPath,
     creatingAt,
     setCreatingAt,
+    folderToShow,
+    setFolderToShow,
     moveClipboard,
     setMoveClipboard,
     selectedFile,
@@ -312,6 +315,138 @@ describe("FileTree", () => {
     fireEvent.click(item.querySelector<HTMLElement>(".tree-chevron")!);
     flush();
     expect(item.dataset.expanded).toBe("true");
+  });
+
+  it("the row of an unread folder says that it is closed, and the expansion is set before the host reads it", async () => {
+    const expansion = createFileTreeExpansion();
+    let expandedWhenHostRead: boolean | undefined;
+    const onOpenUnreadFolder = vi.fn(() => { expandedWhenHostRead = expansion.isPathExpanded("r1", "huge"); });
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const root = makeRoot("r1", "vault", [unread, file("README.md")]);
+    const { container } = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={[root]} selectedPath={null} selectedRootId={null} onSelect={() => {}}
+          expansion={expansion} onOpenUnreadFolder={onOpenUnreadFolder} />
+      </AppProvider>
+    ));
+    const item = container.querySelector<HTMLElement>('.tree-item[data-path="huge"]')!;
+    // In the app the drag gives the row the role of a button, and a screen reader stops there.
+    expect(item.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(item.querySelector(".tree-chevron")!);
+    await waitFor(() => expect(onOpenUnreadFolder).toHaveBeenCalledTimes(1));
+    expect(expandedWhenHostRead).toBe(true);
+    expect(item.getAttribute("aria-expanded")).toBe("true");
+    expect(item.dataset.expanded).toBe("true");
+  });
+
+  it("closing a folder keeps what was open inside, and says to the host only which one closed", async () => {
+    const expansion = createFileTreeExpansion();
+    const onCollapseOnDemand = vi.fn();
+    const root = makeRoot("r1", "vault", [dir("notes", [dir("notes/deep", [file("a.md", "notes/deep/a.md")])])]);
+    const { container } = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={[root]} selectedPath={null} selectedRootId={null} onSelect={() => {}}
+          expansion={expansion} onCollapseOnDemand={onCollapseOnDemand} />
+      </AppProvider>
+    ));
+    const press = (path: string) => { fireEvent.click(container.querySelector(`.tree-item[data-path="${path}"] .tree-chevron`)!); flush(); };
+    press("notes");
+    press("notes/deep");
+    press("notes");
+    expect(onCollapseOnDemand.mock.calls).toEqual([["r1", "notes"]]);
+    press("notes");
+    expect(container.querySelector('.tree-item[data-path="notes/deep/a.md"]')).not.toBeNull();
+  });
+
+  it("expand-then-read: revealing a document, a folder link and a new entry all send the ready list", async () => {
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const root = makeRoot("r1", "vault", [unread, file("README.md")]);
+    const expansion = createFileTreeExpansion();
+    const seen: string[][] = [];
+    const onOpenUnreadFolder = vi.fn(() => { seen.push(expansion.openPaths("r1")); });
+    const [selected, setSelected] = createSignal<string | null>(null);
+    let appStub: ReturnType<typeof makeAppStub> | undefined;
+    render(() => (
+      <AppProvider state={(appStub = makeAppStub())}>
+        <FileTree roots={[root]} selectedPath={selected()} selectedRootId="r1" onSelect={() => {}}
+          expansion={expansion} onOpenUnreadFolder={onOpenUnreadFolder} />
+      </AppProvider>
+    ));
+    // 1. The document reveals: the unread folder on the way is read.
+    setSelected("huge/inner.md");
+    await waitFor(() => expect(seen.some((paths) => paths.includes("huge"))).toBe(true));
+    // 2. A folder link (showFolder) reads the same way.
+    expansion.setPathExpanded("r1", "huge", false);
+    (appStub as unknown as { setFolderToShow: (v: QualifiedPath | null) => void }).setFolderToShow({ rootId: "r1", path: "huge" });
+    await waitFor(() => expect(seen.filter((paths) => paths.includes("huge")).length).toBeGreaterThanOrEqual(2));
+    // 3. A new entry under an unread folder expands it and reads it,
+    //    and keeps the request until the read comes back.
+    expansion.setPathExpanded("r1", "huge", false);
+    appStub!.setCreatingAt({ parentPath: "huge", rootId: "r1", kind: "file" });
+    await waitFor(() => expect(seen.filter((paths) => paths.includes("huge")).length).toBeGreaterThanOrEqual(3));
+    expect(appStub!.creatingAt()).not.toBeNull();
+  });
+
+  it("an unread folder shows with Show All Folders off, .git does not", () => {
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const git: FSEntry = { kind: "directory", name: ".git", path: ".git", unread: true };
+    const entries = [unread, git, dir("notes", [file("a.md", "notes/a.md")])];
+    const visible = computeVisiblePaths(entries, false, true, "");
+    expect(visible.has("huge")).toBe(true);
+    expect(visible.has(".git")).toBe(false);
+    expect(visible.has("notes")).toBe(true);
+    expect(computeVisiblePaths(entries, false, true, "huge").has("huge")).toBe(true);
+    expect(computeVisiblePaths(entries, false, true, "inside-only").has("huge")).toBe(false);
+  });
+
+  it("an unread folder is a closed folder: aria-expanded false, chevron reads it, filter matches only its own name", async () => {
+    const onOpenUnreadFolder = vi.fn();
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const root = makeRoot("r1", "vault", [unread, dir("notes", [file("a.md", "notes/a.md")]), file("README.md")]);
+    const { container, getByPlaceholderText } = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={[root]} selectedPath={null} selectedRootId={null} onSelect={() => {}}
+          onOpenUnreadFolder={onOpenUnreadFolder} />
+      </AppProvider>
+    ));
+    const item = container.querySelector<HTMLElement>('.tree-item[data-path="huge"]')!;
+    const chevron = item.querySelector<HTMLElement>(".tree-chevron")!;
+    expect(item.getAttribute("aria-expanded")).toBe("false");
+    expect(item.dataset.expanded).toBe("false");
+    fireEvent.click(chevron);
+    await waitFor(() => expect(onOpenUnreadFolder).toHaveBeenCalledWith("r1", "huge"));
+    expect(item.dataset.expanded).toBe("true");
+    // Filter by a name only inside the unread folder: no false match.
+    const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+    // A filter matching nothing takes the list off the page (empty state):
+    // the unread folder is not there, so it said nothing false about it.
+    fireEvent.input(input, { target: { value: "inside-only" } });
+    await waitFor(() => expect(container.querySelector('.tree-item[data-path="huge"]')).toBeNull());
+    // Filter by its own name: it shows.
+    fireEvent.input(input, { target: { value: "huge" } });
+    await waitFor(() => expect(container.querySelector('.tree-item[data-path="huge"]')).not.toBeNull());
+  });
+
+  it("under a filter an unread folder stays closed: arrow closed, no children", async () => {
+    // A folder flipped back to unread can still carry stale children
+    // until the next read; the filter's force-expand must not open it.
+    const stale: FSEntry = {
+      kind: "directory", name: "huge", path: "huge", unread: true,
+      children: [file("inner.md", "huge/inner.md")],
+    };
+    const root = makeRoot("r1", "vault", [stale, file("README.md")]);
+    const { container, getByPlaceholderText } = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={[root]} selectedPath={null} selectedRootId={null} onSelect={() => {}} />
+      </AppProvider>
+    ));
+    const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "huge" } });
+    await waitFor(() => expect(container.querySelector('.tree-item[data-path="huge"]')).not.toBeNull());
+    const row = container.querySelector<HTMLElement>('.tree-item[data-path="huge"]')!;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(row.querySelector(".tree-chevron svg")?.classList.contains("chevron-collapsed")).toBe(true);
+    expect(container.querySelector('.tree-item[data-path="huge/inner.md"]')).toBeNull();
   });
 
   describe("showItemMenu prop", () => {
@@ -2018,7 +2153,7 @@ describe("FileTree inline rename while a document is open", () => {
       await app.folder.refreshAllRoots();
       await settle();
       expect(app.names()).toContain("notes");
-      expect(field()).not.toBe(before);
+      expect(field()).toBe(before);
       expect(field()!.value).toBe("notes/today.md");
       expect(document.activeElement).toBe(field());
       release();

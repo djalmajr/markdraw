@@ -601,13 +601,18 @@
   line-height: 1.4;
 }
 
-.toc-panel #toc a {
+.toc-panel #toc :is(a, [aria-disabled]) {
   color: hsl(var(--muted-foreground));
   font-size: 12.5px;
   display: block;
   padding: 2px 6px 2px 20px;
   border-radius: 4px;
   transition: all 0.1s ease;
+}
+
+.toc-panel #toc [aria-disabled] {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .toc-panel #toc a:hover {
@@ -990,6 +995,7 @@
 /* === Print === */
 @media print {
   .doc-body {
+    /* `PAPER_FONT` in `paper-width.ts` is this size. */
     font-size: 12pt;
     line-height: 1.6;
     overflow: visible !important;
@@ -1020,6 +1026,9 @@
   .doc-body .admonitionblock { page-break-inside: avoid; }
   .doc-body .imageblock { page-break-inside: avoid; }
   .doc-body .mermaid { page-break-inside: avoid; }
+
+  /* The rounded corners of an admonition must not cut a wide formula on paper. */
+  .doc-body .admonitionblock { overflow: visible; }
 
   .doc-body a.anchor { display: none; }
 

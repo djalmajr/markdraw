@@ -16,12 +16,15 @@
  * be indexed.
  */
 
+import { extractFrontmatter } from "./frontmatter.ts";
 import { dirOf, resolveIncludePath } from "./include-path.ts";
+import { findMarkdownIncludes } from "./includes.ts";
+import { scanAdocIncludes } from "./include-scan.ts";
 import type { QualifiedPath } from "./types.ts";
+import { isMdFile } from "./utils.ts";
 
 const MARKDOWN_LINK = /\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const ASCIIDOC_XREF = /xref:([^[\s]+)\[/g;
-const ASCIIDOC_INCLUDE = /^include::([^[\s]+)\[/gm;
 
 /** Strip a `#fragment` suffix and reject obvious non-document targets. */
 function normalizeTarget(raw: string, sourceFilePath: string): string | null {
@@ -73,12 +76,19 @@ export function extractLinks(content: string, sourceFilePath: string): string[] 
 }
 
 /** The files whose text `content` includes, as the preview reads them: only from
- *  its own folder. An include that leaves the folder shows no file. */
+ *  its own folder. An include that leaves the folder shows no file.
+ *  Markdown has only `<!-- include: path -->`; an `include::` in a `.md`
+ *  is no reference. AsciiDoc uses the preview's own scanner. */
 export function extractIncludes(content: string, sourceFilePath: string): string[] {
+  // The front matter is taken out first, as the converter does.
+  const { body } = extractFrontmatter(content);
+  const raw = isMdFile(sourceFilePath)
+    ? findMarkdownIncludes(body).map(({ address }) => address)
+    : scanAdocIncludes(body, sourceFilePath);
   const targets = new Set<string>();
-  for (const [, target] of content.matchAll(ASCIIDOC_INCLUDE)) {
-    const path = resolveIncludePath(dirOf(sourceFilePath), target!);
-    if (path && path !== sourceFilePath && normalizeTarget(target!, sourceFilePath)) targets.add(path);
+  for (const target of raw) {
+    const path = resolveIncludePath(dirOf(sourceFilePath), target);
+    if (path && path !== sourceFilePath && normalizeTarget(target, sourceFilePath)) targets.add(path);
   }
   return Array.from(targets);
 }

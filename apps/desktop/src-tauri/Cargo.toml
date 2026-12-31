@@ -1,6 +1,6 @@
 [package]
 name = "markdraw"
-version = "0.31.0"
+version = "0.32.0"
 description = "Markdraw Desktop - AsciiDoc & Markdown viewer"
 edition = "2021"
 
@@ -131,9 +131,15 @@ objc2 = "0.6"
 # The time limit and the answer when the system ends the app (mac_quit.rs).
 # Already in the tree via tao.
 dispatch2 = "0.3"
-# Dev-only "DEV" dock badge (set in lib.rs under debug_assertions).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSDockTile"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+# Dev-only "DEV" dock badge (set in lib.rs under debug_assertions). The print
+# parts are the paper window of a Mac (print_page.rs), at the versions wry
+# itself uses.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSDockTile", "NSPrintInfo", "NSPrintOperation", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSObject", "NSURL", "NSDictionary"] }
+objc2-core-foundation = "0.3"
+# The print operation of the WKWebView (print_page.rs). Same version and
+# features wry enables (wry-0.58.2/Cargo.toml:379-387), already in the tree.
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "objc2-app-kit", "block2"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

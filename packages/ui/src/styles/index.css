@@ -1005,7 +1005,26 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
   white-space: nowrap;
 }
 
+/* The space between two rows is only above each one, inside its wrapper. So a row is as
+   far from the one before it everywhere, also after the last one of a folder, and the
+   height of a block is its number of rows times that distance. */
 .tree-item-wrapper {
+  width: 100%;
+  display: flow-root;
+}
+
+.tree-item-wrapper > .tree-item {
+  margin-bottom: 0;
+}
+
+/* A block of at most 50 entries of one folder. A far block is one empty
+   element holding the height that its rows would have. */
+.tree-rows-block {
+  width: 100%;
+  display: flow-root;
+}
+
+.tree-rows-gap {
   width: 100%;
 }
 
@@ -4292,6 +4311,82 @@ kbd.shortcuts-help-key {
   overflow-x: auto;
 }
 
+/* The audio and video of a document (document-media.ts): the wrapper stands
+   in the place the player had, without one of its own. A player follows the
+   column like an image; `width`/`height` of the document still rule, up to
+   the column. */
+.doc-media {
+  display: contents;
+}
+
+/* The place of a player that waits for a press: the poster, which is the image
+   of the paper (below), with the button on it. */
+.doc-media.doc-media-poster {
+  display: inline-grid;
+  place-items: center;
+  max-width: 100%;
+}
+
+.doc-media-poster > * {
+  grid-area: 1 / 1;
+}
+
+.doc-media-poster > .doc-media-control {
+  z-index: 1;
+}
+
+.doc-media.doc-media-poster > .doc-media-print {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.doc-media-control:empty {
+  display: none;
+}
+
+.doc-body video,
+.doc-body audio {
+  max-width: 100%;
+}
+
+.doc-img-scroll > video {
+  display: block;
+  margin-inline: auto;
+}
+
+/* The button and the refusal live in the place of a player that waits for a
+   press (`play` route). */
+.doc-media-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.doc-media-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+  border-radius: var(--radius-md, 0.375rem);
+  border: 1px solid var(--color-border, currentColor);
+  padding: 0.5rem 0.75rem;
+}
+
+/* On paper, a player is not an empty box: the poster it has, or the name of
+   the file, stands in its place (`@media print` below). The name is content
+   generated from an attribute: no find bar finds it, no selection copies it,
+   no reader reads it. */
+.doc-media > .doc-media-print {
+  display: none;
+}
+
+.doc-media-print::after {
+  content: attr(data-doc-media-name);
+}
+
 /* Standalone images are block + auto-margined: centered in the column when they
    fit, and left-aligned (so the scroll starts at the left) when wider. */
 .doc-img-scroll > img {
@@ -4401,13 +4496,14 @@ kbd.shortcuts-help-key {
   }
 
   /* What is wider than the text scrolls in its own box, with its own size. The
-     attribute comes from `letWideContentScroll`, only for what does not fit. */
+     attribute comes from `measureWideContent`, only for what does not fit. */
   .doc-body .kroki {
     overflow-x: auto;
   }
 
   .doc-body [data-wide] {
     overflow-x: auto !important;
+    overflow-anchor: none;
     min-width: 0 !important;
     max-width: var(--wide-room, 100%) !important;
   }
@@ -4898,6 +4994,20 @@ kbd.shortcuts-help-key {
 
 @media print {
 
+  /* A player of the screen is an empty box on paper: the poster it has, or
+     the name of its file, takes its place (document-media.ts). Only players
+     the app wired have that replacement: on the web, where nothing wired
+     them, the players print as they were written. */
+  .doc-media audio,
+  .doc-media video,
+  .doc-media-control {
+    display: none !important;
+  }
+
+  .doc-media > .doc-media-print {
+    display: inline-block;
+  }
+
   .no-print,
   .sidebar,
   .resize-handle,
@@ -5001,7 +5111,10 @@ kbd.shortcuts-help-key {
     scrollbar-gutter: auto;
   }
 
+  /* As wide as its pane, also with only short lines: beside no wide text it
+     would be in the middle of the sheet. */
   .preview {
+    width: 100%;
     max-width: 100%;
     padding: 0;
     overflow: visible !important;
@@ -5015,11 +5128,12 @@ kbd.shortcuts-help-key {
     padding: 0;
   }
 
-  /* Nothing scrolls on paper: what is wider than the page wraps or shrinks. What
-     can do neither passes the edge of its box, and the engine makes the whole
-     document a little smaller for it. Cut by its box, it would be lost. */
+  /* Nothing scrolls on paper: what is wider than the page wraps or shrinks.
+     `measurePaperWidths` gives each formula and table its own natural number
+     just before the print; CSS fits them to whatever sheet is chosen. */
   .doc-body .table-wrapper,
-  .doc-body .katex-display {
+  .doc-body .katex-display,
+  .doc-body .doc-img-scroll {
     overflow: visible;
   }
 
@@ -5029,20 +5143,67 @@ kbd.shortcuts-help-key {
     overflow-wrap: anywhere;
   }
 
-  /* A table that scrolls on the screen is printed as with "Wrap tables" on. */
+  /* One container for the document, on a box with a definite width. Containing
+     a box of the text itself would take away its width and narrow the page. */
+  .pane-view {
+    container-type: inline-size;
+  }
+
+  /* A block formula breaks after its operators, as one inside a line of text does. */
+  .doc-body .katex-display > .katex {
+    white-space: normal;
+  }
+
+  /* Only a part that cannot break (`--paper-em`) and does not fit the room left
+     after what surrounds it gets smaller. `.katex-mathml` is hidden. */
+  .doc-body .katex > .katex-html {
+    font-size: min(1em, calc(((100cqi - var(--paper-around, 0px)) * var(--paper-share, 1) - var(--paper-cell, 0px)) / var(--paper-em)));
+  }
+
+  /* The number of a formula is over its room, at the end. */
+  .doc-body .katex > .katex-html:has(> .katex-tag) {
+    padding-inline: var(--paper-tag, 0px);
+  }
+
+  /* The engine gives each column what it needs. `--paper-word` is what the column
+     asks for, so a short word never breaks while there is room, and
+     `--paper-share` its part of the sheet when there is not (`sharesOf`). */
   .doc-body .table-wrapper > table {
     width: 100%;
     min-width: 0;
     table-layout: fixed;
   }
 
-  .doc-body .table-wrapper :is(th, td) {
-    overflow-wrap: anywhere;
+  .doc-body .table-wrapper > table[data-paper-measured] {
+    table-layout: auto;
   }
 
-  /* A formula breaks after its operators, as one inside a line of text does. */
-  .doc-body .katex-display > .katex {
-    white-space: normal;
+  /* The widths are the ones of `SHEETS` in `paper-width.ts`. */
+  .doc-body table[data-paper-measured] :is(th, td) {
+    --paper-share: var(--paper-share-third);
+  }
+
+  @container (min-width: 300px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-narrow);
+    }
+  }
+
+  @container (min-width: 440px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-middle);
+    }
+  }
+
+  @container (min-width: 640px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-wide);
+    }
+  }
+
+  .doc-body .table-wrapper :is(th, td) {
+    min-width: min(var(--paper-word, 0px), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)));
+    overflow-wrap: anywhere;
   }
 
   .doc-body img[data-size="original"] {
