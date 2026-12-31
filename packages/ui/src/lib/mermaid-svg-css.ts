@@ -7,9 +7,11 @@ export const MERMAID_CSS_CLASS_PREFIX = "mermaid-css-";
 /** Every class of a drawing gets this in its SVG and in its CSS, so none has the name
  *  of one of the app (`hidden`, `fixed`). */
 const DRAWING_CLASS_PREFIX = "mdraw-";
+/** The formulas in the labels have the style of the page, and not of the drawing. */
+const FORMULA_CLASS = /^katex(?:-[a-z]+)*$/;
 /** What names a class in a selector: a class, or an attribute that compares whole names or
  *  their start. The others are here to be skipped: a text, and an escaped character. */
-const CLASS_IN_SELECTOR = /(\[\s*class\s*[~^|]?=\s*)(["'])((?:\\[^]|(?!\2)[^\\])*)\2|(["'])(?:\\[^]|(?!\4)[^\\])*\4|\.((?:\\[\da-f]{1,6}\s?|\\[^]|[\w\u0080-\uffff-])+)|\\[^]/gi;
+const CLASS_IN_SELECTOR = /(\[\s*class\s*[~^|]?=\s*)(["'])((?:\\[^]|(?!\2)[^\\])*)\2|(["'])(?:\\[^]|(?!\4)[^\\])*\4|\.(?!\d)((?:\\[\da-f]{1,6}\s?|\\[^]|[\w\u0080-\uffff-])+)|\\[^]/gi;
 
 function hashCss(text: string): string {
   let hash = 0x811c9dc5;
@@ -24,33 +26,33 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function prefixClass(name: string, kept: ReadonlySet<string>): string {
-  return kept.has(name) || name.startsWith(DRAWING_CLASS_PREFIX) || name.startsWith(MERMAID_CSS_CLASS_PREFIX)
+function prefixClass(name: string): string {
+  return FORMULA_CLASS.test(name) || name.startsWith(DRAWING_CLASS_PREFIX) || name.startsWith(MERMAID_CSS_CLASS_PREFIX)
     ? name
     : `${DRAWING_CLASS_PREFIX}${name}`;
 }
 
-function prefixClasses(names: string, kept: ReadonlySet<string>): string {
-  return names.replace(/\S+/g, (name) => prefixClass(name, kept));
-}
+const prefixClasses = (names: string) => names.replace(/\S+/g, prefixClass);
 
-function prefixSelector(selector: string, kept: ReadonlySet<string>): string {
+function prefixSelector(selector: string): string {
   return selector.replace(CLASS_IN_SELECTOR, (all, attribute?: string, quote?: string, names?: string, _text?: string, name?: string) => {
-    if (attribute) return `${attribute}${quote}${prefixClasses(names!, kept)}${quote}`;
-    return name ? `.${prefixClass(name, kept)}` : all;
+    if (attribute) return `${attribute}${quote}${prefixClasses(names!)}${quote}`;
+    return name ? `.${prefixClass(name)}` : all;
   });
 }
 
-/** The classes of the formulas in the labels: their style is the one of the page. */
-export function formulaClasses(root: Element): Set<string> {
-  return new Set(Array.from(root.querySelectorAll(".katex, .katex *"), (el) => Array.from(el.classList)).flat());
+/** For a browser that cannot read a style sheet by itself (`withCssRules`). */
+export function prefixCssText(css: string): string {
+  return css.replace(/[^{}]+(?=\{)/g, (before) => /^\s*@/.test(before) ? before : prefixSelector(before));
 }
 
-/** A name that has the prefix already stays as it is. */
-export function prefixSvgClasses(root: Element, kept: ReadonlySet<string>): void {
+/** A name that has the prefix already stays as it is. What is in a formula keeps its
+ *  classes, and the cleaner leaves only those of a document (`sanitizeDrawing`). */
+export function prefixSvgClasses(root: Element): void {
+  const inFormulas = new Set(root.querySelectorAll(".katex [class]"));
   for (const el of [root, ...Array.from(root.querySelectorAll("[class]"))]) {
     const names = el.getAttribute("class");
-    if (names) el.setAttribute("class", prefixClasses(names, kept));
+    if (names && !inFormulas.has(el)) el.setAttribute("class", prefixClasses(names));
   }
 }
 
@@ -144,14 +146,13 @@ function splitCssRules(
 export function renameMermaidInlineCss(
   css: string,
   ids: ReadonlyMap<string, string>,
-  kept: ReadonlySet<string>,
 ): string | null {
   const scoped = rewriteCssSelectors(css, (selector) =>
     prefixSelector(replaceOutsideQuotes(selector, (part) =>
       part.replace(/#([\w-]+)/g, (token, id: string) => {
         const renamed = ids.get(id);
         return renamed ? `#${renamed}` : token;
-      })), kept),
+      }))),
   );
   return scoped?.replace(CSS_FRAGMENT_URL, (token, _quote, quotedId, bareId) => {
     const id: string | undefined = quotedId ?? bareId;
@@ -195,9 +196,8 @@ export function prepareMermaidSvg(svg: string): {
   const ids = new Set([id, ...Array.from(root.querySelectorAll("[id]"), (element) => element.id)]);
   const idPattern = new RegExp(`#${escapeRegExp(id)}(?![\\w-])`, "g");
   const scopeClass = `.${SCOPE_CLASS_PLACEHOLDER}`;
-  const kept = formulaClasses(root);
   const withScope = (scope: (selector: string) => string) =>
-    (selector: string) => replaceOutsideQuotes(prefixSelector(selector, kept), scope);
+    (selector: string) => replaceOutsideQuotes(prefixSelector(selector), scope);
   const parts = withCssRules(rawCss, (rules) =>
     splitCssRules(
       rules,
@@ -208,7 +208,7 @@ export function prepareMermaidSvg(svg: string): {
   );
   if (!parts?.shared) return null;
 
-  prefixSvgClasses(root, kept);
+  prefixSvgClasses(root);
 
   const className = `${MERMAID_CSS_CLASS_PREFIX}${hashCss(parts.shared)}`;
   // This part goes to the page without the sanitizer, which takes out of the

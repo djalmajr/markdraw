@@ -64,4 +64,18 @@ describe("the classes of a diagram (MRK-377)", () => {
     await expect(screen.getByRole("dialog", /diagram viewer/i)).toBeVisible({ timeout: 10_000 });
     await expect.poll(() => nodeIn(tauri, ".diagram-viewer-transform"), { timeout: 10_000 }).toEqual(red);
   });
+
+  test("preview-modes-and-find: in a system that cannot read a style sheet by itself, the drawing keeps its colors", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
+    // As Safari before 16.4, in a Mac with an old system. Another diagram: the first is in the cache.
+    await tauri.evalJs("(() => { const Sheet = window.CSSStyleSheet; window.CSSStyleSheet = class { constructor() { throw new TypeError('Illegal constructor'); } }; window.__sheet = Sheet; })()");
+    try {
+      writeFileSync(join(wsRoot, FILE), SOURCE.replace("Coloured box", "Another box"));
+      await expect.poll(() => tauri.evalJs("document.querySelector('article.doc-body .mermaid > svg')?.textContent.includes('Another box') ?? false"), { timeout: 20_000 }).toBe(true);
+      expect(await tauri.evalJs("document.querySelector('article.doc-body .mermaid > svg > style') !== null")).toBe(true);
+      expect(await nodeIn(tauri, "article.doc-body .mermaid")).toEqual({ fill: "rgb(255, 0, 0)", stroke: "rgb(0, 255, 0)", isShown: true });
+      await expect(screen.getByRole("heading", "Classes of a drawing")).toBeVisible();
+    } finally {
+      await tauri.evalJs("(() => { window.CSSStyleSheet = window.__sheet; })()");
+    }
+  });
 });

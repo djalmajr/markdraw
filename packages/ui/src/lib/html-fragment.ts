@@ -236,8 +236,9 @@ function clean(text: string, config: typeof CONFIG, isDrawing = false): Document
   // In a browser that it does not support, the library gives the text as it came.
   const nodes = purifier.isSupported ? purifier.sanitize(text, config) : null;
   if (nodes) {
+    // In a drawing, only a formula of a label has the style of the page.
+    keepOwnClasses(Array.from(nodes.querySelectorAll(isDrawing ? ".katex [class]" : "[class]")));
     if (!isDrawing) {
-      keepOwnClasses(Array.from(nodes.querySelectorAll("[class]")));
       cleanToc(nodes);
     }
     keepInside(nodes, isDrawing);

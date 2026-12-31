@@ -288,10 +288,11 @@ describe("as classes do desenho", () => {
   it("deixa só as classes do KaTeX com o nome da folha da página", () => {
     const css = "#mermaid-1 .node .katex path { fill: #000 }"
       + "#mermaid-1 .node .hidden { fill: red }";
-    const original = `<svg id="mermaid-1"><style>${css}</style><g class="node hidden"><foreignObject><span class="katex"><span class="katex-html mord">x</span></span></foreignObject></g></svg>`;
+    const original = `<svg id="mermaid-1"><style>${css}</style><g class="node hidden"><foreignObject><span class="katex-display"><span class="katex"><span class="katex-html mord">x</span></span></span></foreignObject></g></svg>`;
     const prepared = prepareMermaidSvg(original)!;
     expect(prepared.html).toContain('class="mdraw-node mdraw-hidden"');
     expect(prepared.html).toContain('class="katex"');
+    expect(prepared.html).toContain('class="katex-display"');
     expect(prepared.html).toContain('class="katex-html mord"');
     expect(prepared.css).toContain(".mdraw-node .katex path { fill: #000 }");
     expect(prepared.css).toContain(".mdraw-node .mdraw-hidden { fill: red }");

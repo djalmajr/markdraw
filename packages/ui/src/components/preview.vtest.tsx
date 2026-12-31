@@ -1778,11 +1778,21 @@ describe("Preview — a document stays inside the preview", () => {
 
 describe("MRK-377 — as classes de um desenho são suas", () => {
   const drawing = (id: string, dark = false) =>
-    `<svg id="${id}" class="flowchart" viewBox="0 0 10 20">`
+    `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" class="flowchart" viewBox="0 0 10 20">`
     + `<style>#${id} .hidden>*{fill:rgb(255,0,0)!important;}#${id} .node{fill:${dark ? "#222" : "#eee"}}</style>`
     + `<g class="node hidden"><rect/><text>Box</text></g></svg>`;
   const doc = '<div class="mermaid">flowchart LR\n  A[Box]:::hidden --> B[Other]</div>';
   const sheets = () => Array.from(document.querySelectorAll<HTMLStyleElement>("style[data-mermaid-css]"));
+  /** The HTML parser of happy-dom drops the style of a drawing and what is in a label. */
+  const readDrawingsAsSvg = () => {
+    const parse = DOMParser.prototype.parseFromString;
+    vi.spyOn(DOMParser.prototype, "parseFromString").mockImplementation(function (this: DOMParser, markup, type) {
+      if (type !== "text/html" || !String(markup).startsWith("<svg")) return parse.call(this, markup, type);
+      const page = parse.call(this, "", type);
+      page.body.append(page.importNode(parse.call(this, markup, "image/svg+xml").documentElement, true));
+      return page;
+    });
+  };
   const tick = () => new Promise((done) => setTimeout(done, 0));
   const mount = async (html: string) => {
     const { container } = render(() => <Preview {...withDefaults({ html })} />);
@@ -1841,6 +1851,31 @@ describe("MRK-377 — as classes de um desenho são suas", () => {
     expect(css).toContain(`.${className} .mdraw-hidden>*`);
     expect(css).toContain(`.${className} .mdraw-node`);
     expect(css).not.toContain(".hidden>");
+  });
+
+  // Safari before 16.4, in a Mac with an old system.
+  it("num sistema que não lê uma folha à parte, a CSS que fica no desenho tem os mesmos nomes", async () => {
+    vi.stubGlobal("CSSStyleSheet", undefined);
+    readDrawingsAsSvg();
+    diagramCtl.svg = (id) => drawing(id).replace("<style>", "<style>@media (min-width:.5px){.hidden text{fill:blue}}");
+    await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    const selectors = [...svg.querySelector("style")!.textContent!.matchAll(/([^{}]+)\{(?=[^{}]*\})/g)].map(([, one]) => one!.trim());
+    expect(selectors).toHaveLength(3);
+    expect(selectors.map((one) => svg.parentElement!.querySelectorAll(one).length)).toEqual([1, 2, 1]);
+    expect(svg.querySelector("style")!.textContent).toContain("(min-width:.5px)");
+    expect(svg.querySelector("g")!.classList.contains("hidden")).toBe(false);
+  });
+
+  it("um rótulo que se diz fórmula não dá ao desenho nem a si mesmo uma classe do app", async () => {
+    readDrawingsAsSvg();
+    diagramCtl.svg = (id) => drawing(id).replace("<text>Box</text>", '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><span class="katex hidden"><span class="hidden mfrac">x</span></span></div></foreignObject>');
+    await mount(doc);
+    const svg = await drawn(".mermaid svg");
+    expect(svg.querySelectorAll(".hidden")).toHaveLength(0);
+    expect(svg.querySelector("g")!.getAttribute("class")).toBe("mdraw-node mdraw-hidden");
+    expect(svg.querySelector(".katex > .mfrac")?.textContent).toBe("x");
+    expect(sheets()[0]!.textContent).toContain(".mdraw-hidden>*");
   });
 
   it("não põe o prefixo duas vezes no caminho do cache e mantém uma folha por CSS", async () => {
