@@ -594,7 +594,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** The command chosen in the menu opens a name field, which takes the focus.
    *  The menu can close before the request of the field is there to read. */
   let opensField = false;
-  const menuKey = () => `${props.rootId}:${props.entry.path}`;
+  /** As in `pinnedPaths` of the tree: a path of Windows has a ":". */
+  const menuKey = () => `${props.rootId}\0${props.entry.path}`;
 
   /** After a menu of the row the tree has the focus, on that row, so its keys
    *  go on from there. A command that opened a name field keeps it there. The
@@ -981,7 +982,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
           renderItem={(child) => (
             <FileTreeItem
               depth={props.depth + 1}
-              entry={child}
+              entry={child()}
               visiblePaths={props.visiblePaths}
               isExpanded={props.isExpanded}
               onSetExpanded={props.onSetExpanded}

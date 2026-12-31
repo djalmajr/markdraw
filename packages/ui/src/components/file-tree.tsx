@@ -501,10 +501,7 @@ export function FileTree(props: FileTreeProps) {
     const creating = app.creatingAt();
     add(creating?.parentPath, creating?.rootId);
     const menu = menuOpenFor();
-    if (menu) {
-      const colon = menu.indexOf(":");
-      if (colon > 0) pinned.add(`${menu.slice(0, colon)}\0${menu.slice(colon + 1)}`);
-    }
+    if (menu) pinned.add(menu);
     const drag = activeDragItem();
     add(drag?.path, drag?.rootId);
     const drop = siblingDropParent();
@@ -592,8 +589,15 @@ export function FileTree(props: FileTreeProps) {
     const container = navRef;
     if (!container || typeof MutationObserver === "undefined") return;
     let done = false;
+    // The person goes to another place before the row is there.
+    const leaves = ["wheel", "touchmove", "pointerdown"] as const;
+    const leave = () => {
+      stop();
+      setRevealPin(null);
+    };
     const stop = () => {
       done = true;
+      for (const event of leaves) container.removeEventListener(event, leave);
       observer.disconnect();
       clearTimeout(timer);
       if (stopReveal === stop) stopReveal = null;
@@ -607,6 +611,7 @@ export function FileTree(props: FileTreeProps) {
       }
     });
     observer.observe(container, { childList: true, subtree: true });
+    for (const event of leaves) container.addEventListener(event, leave, { passive: true });
     const timer = setTimeout(stop, 2000);
     stopReveal = stop;
   }
@@ -1065,7 +1070,7 @@ export function FileTree(props: FileTreeProps) {
             renderItem={(entry) => (
               <FileTreeItem
                 depth={1}
-                entry={entry}
+                entry={entry()}
                 visiblePaths={propsRoot.visiblePaths}
                 isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
                 onSetExpanded={(path, exp) => {

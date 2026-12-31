@@ -143,6 +143,28 @@ function mountTree(host: {
   return { ...view, app, expansion, nav, row, press };
 }
 
+describe("a big tree that comes to the screen", () => {
+  it("draws no far row, also before anybody can measure the list", () => {
+    // As in the browser: an element that is not on the page yet has no height.
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) { return this.isConnected && this.classList.contains("file-tree-list") ? 600 : 0; },
+    });
+    const drawn = new Set<string>();
+    const write = Element.prototype.setAttribute;
+    vi.spyOn(Element.prototype, "setAttribute").mockImplementation(function (this: Element, name, value) {
+      if (name === "data-path") drawn.add(value);
+      write.call(this, name, value);
+    });
+    const expansion = createFileTreeExpansion();
+    const roots = [makeRoot("r1", "vault", manyFiles(10, 200))];
+    expansion.expandPaths("r1", roots[0]!.entries.map((entry) => entry.path));
+    mountTree({ roots: () => roots, expansion });
+    flush();
+    expect(drawn.size).toBeLessThan(100);
+  });
+});
+
 describe("TreeRows — blocks of one folder", () => {
   function mountBlocks(entries: FSEntry[], pinned: () => Set<string> = () => new Set(), expanded: (p: string) => boolean = () => false) {
     let scroll: HTMLElement | undefined;
@@ -170,7 +192,7 @@ describe("TreeRows — blocks of one folder", () => {
             visiblePaths={() => paths}
             isExpanded={expanded}
             renderItem={(entry) => (
-              <div class="tree-item" data-path={entry.path} data-root-id="r1">{entry.name}</div>
+              <div class="tree-item" data-path={entry().path} data-root-id="r1">{entry().name}</div>
             )}
           />
         </TreeRowsContext>
@@ -241,7 +263,8 @@ describe("FileTree with more than 300 rows", () => {
     const tree = mountTree();
     tree.expansion.expandPaths("r1", Array.from({ length: 10 }, (_, i) => `d${i}`));
     flush();
-    const observers = FakeObserver.instances.filter((o) => o.elements.size > 0);
+    // The ten rows from before the tree was big have their own ones still.
+    const observers = FakeObserver.instances.filter((o) => [...o.elements].some((el) => el.matches(".tree-rows-block")));
     expect(observers).toHaveLength(1);
     expect(observers[0]!.root).toBe(tree.nav().querySelector(".file-tree-list"));
     expect(observers[0]!.rootMargin).toMatch(/^\d+px 0px \d+px 0px$/);
@@ -423,5 +446,114 @@ describe("FileTree with more than 300 rows", () => {
     const active = document.activeElement;
     expect(active === document.body || view.container.contains(active)).toBe(true);
     expect(view.container.querySelectorAll(".workspace-root-header")).toHaveLength(2);
+  });
+
+  const D = Array.from({ length: 10 }, (_, i) => `d${i}`);
+  /** The rows of the block that has this one, or all blocks, are near or far. */
+  const report = (isNear: boolean, path?: string) => {
+    for (const observer of FakeObserver.instances) {
+      observer.report((el) => el.matches(".tree-rows-block") && (!path || !!el.querySelector(`[data-path="${path}"]`)), isNear);
+    }
+  };
+
+  it("many files that come one by one at the start leave no small blocks, and the rows on the screen stay", () => {
+    const old = Array.from({ length: 400 }, (_, i) => file(`m${String(i).padStart(4, "0")}.md`));
+    const [entries, setEntries] = createSignal(old);
+    const tree = mountTree({ roots: () => [makeRoot("r1", "vault", entries())] });
+    setActiveDragItem({ path: "m0120.md", rootId: "r1", name: "m0120.md", kind: "file" });
+    flush();
+    const row = tree.row("m0120.md")!;
+    expect(row).not.toBeNull();
+    let first: HTMLElement | null = null;
+    for (let i = 199; i >= 0; i -= 1) {
+      setEntries([file(`a${String(i).padStart(4, "0")}.md`), ...entries()]);
+      flush();
+      if (i === 199) setSiblingDropParent({ path: "a0199.md", rootId: "r1" });
+      flush();
+      first ??= tree.row("a0199.md");
+    }
+    expect(first).not.toBeNull();
+    // Its block is joined with each new one.
+    expect(tree.row("a0199.md")).toBe(first);
+    expect(tree.row("m0120.md")).toBe(row);
+    report(true);
+    const sizes = [...tree.nav().querySelectorAll(".tree-rows-block")].map((block) => block.querySelectorAll(".tree-item").length);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(600);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(BLOCK_SIZE);
+    // Two neighbours that fit in one block are one block.
+    expect(sizes.slice(1).filter((size, i) => size + sizes[i]! <= BLOCK_SIZE)).toEqual([]);
+    expect([...tree.nav().querySelectorAll<HTMLElement>(".tree-item")].map((el) => el.dataset.path)).toEqual(entries().map((entry) => entry.path));
+  });
+
+  it("the menu of a row stays open when the row goes far, also in a folder of Windows", () => {
+    const tree = mountTree({ roots: () => [makeRoot("C:\\vault", "vault", manyFiles(1, 400)[0]!.children!.map((one) => file(one.name)))] });
+    report(true, "f0-10.md");
+    const first = [...tree.nav().querySelectorAll(".tree-rows-block")][0]!;
+    for (const observer of FakeObserver.instances) observer.report((el) => el === first, true);
+    fireEvent.contextMenu(tree.row("f0-10.md")!, { clientX: 5, clientY: 5 });
+    flush();
+    const more = () => tree.row("f0-10.md")?.querySelector('[aria-expanded="true"]') ?? null;
+    expect(more()).not.toBeNull();
+    for (const observer of FakeObserver.instances) observer.report((el) => el === first, false);
+    expect(more()).not.toBeNull();
+  });
+
+  it.each(["wheel", "nothing"])("a row that comes late does not take the person from where they went: %s", async (event) => {
+    const scrolled: string[] = [];
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) { scrolled.push(this.dataset.path ?? ""); });
+    const [roots, setRoots] = createSignal([makeRoot("r1", "vault", [dir("late", []), ...manyFiles(8, 40)])]);
+    const app = makeAppStub();
+    const tree = mountTree({ roots, app });
+    app.setFolderToShow?.({ path: "late/x.md", rootId: "r1" });
+    flush();
+    await Promise.resolve();
+    flush();
+    if (event === "wheel") fireEvent.wheel(tree.nav().querySelector(".file-tree-list")!);
+    setRoots([makeRoot("r1", "vault", [dir("late", [file("x.md", "late/x.md")]), ...manyFiles(8, 40)])]);
+    flush();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(scrolled).toEqual(event === "wheel" ? [] : ["late/x.md"]);
+  });
+
+  it("a tree that gets big, small and big again keeps the rows that it has", () => {
+    const tree = mountTree();
+    const rows = () => D.map((path) => tree.row(path));
+    const before = rows();
+    expect(before.every(Boolean)).toBe(true);
+    for (const isOpen of [true, false, true]) {
+      if (isOpen) tree.expansion.expandPaths("r1", D);
+      else for (const path of D) tree.expansion.setPathExpanded("r1", path, false);
+      flush();
+      expect(rows()).toEqual(before);
+      expect(rows().every((row, i) => row === before[i])).toBe(true);
+      // The observer tells it when the block goes, and not the change of size.
+      if (isOpen) {
+        report(false, "d0");
+        expect(tree.row("d5")).toBeNull();
+        report(true);
+        before.splice(0, before.length, ...rows());
+      }
+    }
+  });
+
+  it("a filter that hides thousands of rows does not bring them to the page, and keeps the name that the person writes", async () => {
+    const tree = mountTree();
+    tree.expansion.expandPaths("r1", D);
+    flush();
+    report(true);
+    tree.app.setEditingPath({ path: "d3/f3-7.md", rootId: "r1" });
+    flush();
+    const field = () => tree.row("d3/f3-7.md")?.querySelector<HTMLElement>("[contenteditable]");
+    field()!.textContent = "other.md";
+    fireEvent.input(field()!);
+    fireEvent.input(tree.container.querySelector(".file-tree-search")!, { target: { value: "f9-1.md" } });
+    await new Promise((done) => setTimeout(done, 300));
+    flush();
+    // The empty blocks have no height: the observer says that all of them are near.
+    report(true);
+    const files = [...tree.nav().querySelectorAll<HTMLElement>(".tree-item.file")].map((el) => el.dataset.path!);
+    expect(files).toContain("d9/f9-1.md");
+    expect(files.filter((path) => !/^d[39]\//.test(path))).toEqual([]);
+    expect(field()?.textContent).toBe("other.md");
   });
 });

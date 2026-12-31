@@ -101,6 +101,17 @@ describe("tree rows near the screen", () => {
       await screen.getByRole("link", "middle file").tap();
       await expect(screen.getByRole("heading", "File 20-15")).toBeVisible();
       await expect.poll(() => focused(tauri), { timeout: 10_000 }).toEqual({ path: "d20/f15.md", onScreen: true });
+      // The side bar that comes back makes the tree again: also then only the rows near the screen.
+      await tauri.evalJs(`(() => {
+        window.__most = 0;
+        new MutationObserver(() => { window.__most = Math.max(window.__most, document.querySelectorAll('nav.file-tree .tree-item').length); }).observe(document.body, { childList: true, subtree: true });
+      })()`);
+      await screen.getByRole("button", "Toggle sidebar").tap();
+      await expect.poll(() => tauri.evalJs("document.querySelector('nav.file-tree') === null"), { timeout: 10_000 }).toBe(true);
+      await screen.getByRole("button", "Toggle sidebar").tap();
+      await expect.poll(async () => (await drawn(tauri)).rows, { timeout: 10_000 }).toBeGreaterThan(5);
+      await expect.poll(() => drawn(tauri), { timeout: 10_000 }).toMatchObject({ gaps: 0 });
+      expect(Number(await tauri.evalJs("window.__most"))).toBeLessThan(400);
       void root;
     },
   );

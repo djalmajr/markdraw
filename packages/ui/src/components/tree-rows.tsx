@@ -17,9 +17,9 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 export const BLOCK_SIZE = 50;
 export const SMALL_TREE_ROWS = 300;
 
-/** The height of one row, in px. Measured from a real row when the tree has
- *  layout; tests without layout set it by hand. */
-export const [treeRowHeight, setTreeRowHeight] = createSignal(28);
+/** The height of one row, in px, with the space above it (`.tree-item` in index.css).
+ *  Measured from the real rows when the tree has a layout. */
+export const [treeRowHeight, setTreeRowHeight] = createSignal(29);
 
 /** The state a folder's row counts depend on. */
 export interface TreeRowCountContext {
@@ -36,11 +36,14 @@ export interface TreeRowsBlockData {
   rowCount: number;
 }
 
+/** Told whether a block is near the screen, or undefined when nobody watches it. */
+type Near = (visible: boolean | undefined) => void;
+
 export interface TreeRowsController {
   virtualize: () => boolean;
   rowHeight: () => number;
   /** Register a block element with the tree's one IntersectionObserver. */
-  observe: (el: HTMLElement, near: (visible: boolean) => void) => () => void;
+  observe: (el: HTMLElement, near: Near) => () => void;
   /** True when the block holds a row that must be on the page. */
   isPinned: (rootId: string, parentPath: string, entries: FSEntry[]) => boolean;
   /** Stable blocks of at most BLOCK_SIZE entries for one folder. */
@@ -164,16 +167,16 @@ export interface TreeRowsControllerOptions {
 /** One IntersectionObserver for the whole tree, plus the anchor-stable blocks
  *  of each folder and the measurement of one row's height. */
 export function createTreeRowsController(options: TreeRowsControllerOptions): TreeRowsController {
-  const registrations = new Map<Element, (visible: boolean) => void>();
+  const registrations = new Map<Element, Near>();
   let observer: IntersectionObserver | null = null;
   let observerRoot: HTMLElement | null = null;
   let observerMargin = -1;
-  /** Anchors (first entry path of each block) of the last read, per folder. */
-  const anchors = new Map<string, string[]>();
-  /** Height of the scrolling element, tracked so a hidden tree draws as today. */
+  /** The blocks of the last read of each folder: the path of the first entry, and the key. */
+  const anchors = new Map<string, Map<string, string>>();
+  let made = 0;
+  /** Height of the list, for the margin of the observer. */
   const [screenHeight, setScreenHeight] = createSignal(0);
-  const virtualize = () =>
-    options.virtualize() && Math.max(options.root()?.clientHeight ?? 0, screenHeight()) > 0;
+  const { virtualize } = options;
 
   // Watching a real row catches font and density changes even when the scroll
   // container keeps its own size.
@@ -204,6 +207,7 @@ export function createTreeRowsController(options: TreeRowsControllerOptions): Tr
       observer = null;
       observerRoot = null;
       observerMargin = -1;
+      for (const near of registrations.values()) near(undefined);
       return;
     }
     if (observer && observerRoot === list && observerMargin === margin) return;
@@ -219,7 +223,7 @@ export function createTreeRowsController(options: TreeRowsControllerOptions): Tr
   }
 
   createEffect(
-    () => ({ virtual: virtualize(), root: options.root() }),
+    () => ({ virtual: virtualize(), root: options.root(), height: screenHeight() }),
     () => syncObserver(),
   );
 
@@ -272,42 +276,41 @@ export function createTreeRowsController(options: TreeRowsControllerOptions): Tr
       return false;
     },
     blocks(rootId, parentPath, entries, ctx) {
-      const key = `${rootId}\0${parentPath}`;
-      if (entries.length === 0) {
-        anchors.delete(key);
-        return [];
-      }
-      const previous = anchors.get(key);
-      const starts: number[] = [0];
-      if (previous) {
-        let from = 1;
-        for (const anchor of previous) {
-          if (anchor === entries[0]!.path) continue;
-          // Anchors are in ascending order: start the search where the last
-          // one landed, so a list of thousands is scanned once per read.
-          const at = entries.findIndex((entry, i) => i >= from && entry.path === anchor);
-          if (at >= 0) {
-            starts.push(at);
-            from = at + 1;
-          }
-        }
-      }
+      const folder = `${rootId}\0${parentPath}`;
+      const previous = anchors.get(folder);
+      const starts: { at: number; key?: string }[] = [];
+      /** The next block starts at `at`. The two before it become one when they fit in one:
+       *  entries that come and go would leave more and more small blocks. The key of the
+       *  bigger one stays, and its rows with it. */
+      const joinBefore = (at: number) => {
+        const [first, second] = starts.slice(-2);
+        if (!first || !second || at - first.at > BLOCK_SIZE) return;
+        starts.pop();
+        if (!first.key || (second.key && at - second.at > second.at - first.at)) first.key = second.key;
+      };
+      entries.forEach(({ path }, at) => {
+        const key = previous?.get(path);
+        if (at > 0 && !key) return;
+        joinBefore(at);
+        starts.push({ at, key });
+      });
+      joinBefore(entries.length);
+
       const result: TreeRowsBlockData[] = [];
-      const nextAnchors: string[] = [];
-      for (let b = 0; b < starts.length; b++) {
-        const start = starts[b]!;
-        const end = b + 1 < starts.length ? starts[b + 1]! : entries.length;
-        for (let at = start; at < end; at += BLOCK_SIZE) {
+      const next = new Map<string, string>();
+      starts.forEach((start, i) => {
+        const end = starts[i + 1]?.at ?? entries.length;
+        for (let at = start.at; at < end; at += BLOCK_SIZE) {
           const slice = entries.slice(at, Math.min(at + BLOCK_SIZE, end));
+          const key = (at === start.at && start.key) || `${folder}\0${++made}`;
           let rowCount = 0;
           for (const entry of slice) rowCount += countEntryRows(entry, ctx);
-          nextAnchors.push(slice[0]!.path);
-          // A block whose entries are all hidden by the filter shows no rows
-          // and takes no height: render no element for it.
-          if (rowCount > 0) result.push({ key: `${key}\0${slice[0]!.path}`, entries: slice, rowCount });
+          next.set(slice[0]!.path, key);
+          result.push({ key, entries: slice, rowCount });
         }
-      }
-      anchors.set(key, nextAnchors);
+      });
+      if (next.size > 0) anchors.set(folder, next);
+      else anchors.delete(folder);
       return result;
     },
   };
@@ -321,12 +324,12 @@ export interface TreeRowsProps {
   visiblePaths: () => Set<string>;
   isExpanded: (path: string) => boolean;
   forceExpand?: boolean;
-  renderItem: (entry: FSEntry) => JSX.Element;
+  renderItem: (entry: Accessor<FSEntry>) => JSX.Element;
 }
 
-/** The rows of one folder: all of them in a small tree, otherwise blocks of
- *  at most BLOCK_SIZE entries, with a height-holding placeholder for the far
- *  ones. */
+/** The rows of one folder, in blocks of at most BLOCK_SIZE entries. In a small tree all of
+ *  them have their rows; in a big one, a far block is an empty space of the same height.
+ *  A tree that grows from one to the other keeps the elements that it has. */
 export function TreeRows(props: TreeRowsProps): JSX.Element {
   const controller = () => useContext(TreeRowsContext) ?? standaloneController;
   const blocks = createMemo(() => controller().blocks(
@@ -341,43 +344,18 @@ export function TreeRows(props: TreeRowsProps): JSX.Element {
   ));
 
   return (
-    <Show
-      when={controller().virtualize()}
-      fallback={
-        <For each={props.entries}>
-          {(entry) => props.renderItem(entry)}
-        </For>
-      }
-    >
-      <For each={blocks()} keyed={(block) => block.key}>
-        {(block) => (
-          <TreeRowsBlock
-            block={block}
-            rootId={props.rootId}
-            parentPath={props.parentPath}
-            controller={controller}
-            renderItem={props.renderItem}
-          />
-        )}
-      </For>
-    </Show>
+    <For each={blocks()} keyed={(block) => block.key}>
+      {(block) => (
+        <TreeRowsBlock
+          block={block}
+          rootId={props.rootId}
+          parentPath={props.parentPath}
+          controller={controller}
+          renderItem={props.renderItem}
+        />
+      )}
+    </For>
   );
-}
-
-/** Calls of `props.renderItem` happen once per key, so the entry is handed as
- *  a proxy over the keyed accessor: any field read stays reactive to a new
- *  object for the same path, without remounting the row. */
-function reactiveEntry(item: Accessor<FSEntry>): FSEntry {
-  return {
-    get name() { return item().name; },
-    get path() { return item().path; },
-    get kind() { return item().kind; },
-    get unread() { return item().unread; },
-    get onDemand() { return item().onDemand; },
-    get children() { return item().children; },
-    get handle() { return item().handle; },
-    get file() { return item().file; },
-  };
 }
 
 function TreeRowsBlock(props: {
@@ -385,17 +363,18 @@ function TreeRowsBlock(props: {
   rootId: string;
   parentPath: string;
   controller: () => TreeRowsController;
-  renderItem: (entry: FSEntry) => JSX.Element;
+  renderItem: (entry: Accessor<FSEntry>) => JSX.Element;
 }): JSX.Element {
-  const [near, setNear] = createSignal(false);
+  const [near, setNear] = createSignal<boolean | undefined>(undefined);
   let unobserve: (() => void) | undefined;
   onCleanup(() => unobserve?.());
-  const drawn = createMemo(() => {
-    const controller = props.controller();
-    if (!controller.virtualize()) return true;
-    return near()
-      || controller.isPinned(props.rootId, props.parentPath, props.block().entries);
-  });
+  // Until the observer answers, a block stays as it is.
+  const isNear = createMemo<boolean>((was) => !props.controller().virtualize() || (near() ?? was ?? false));
+  // The blocks that the filter empties have no height and all are in one place, near or not.
+  const drawn = createMemo(() =>
+    !props.controller().virtualize()
+    || (isNear() && props.block().rowCount > 0)
+    || props.controller().isPinned(props.rootId, props.parentPath, props.block().entries));
   const height = () => props.block().rowCount * props.controller().rowHeight();
 
   return (
@@ -411,11 +390,10 @@ function TreeRowsBlock(props: {
         fallback={<div class="tree-rows-gap" style={{ height: `${height()}px` }} aria-hidden="true" />}
       >
         <NearRowsContext value={drawn}>
-          {/* Keyed by path: a new read of the tree keeps the row elements of
-              blocks whose entries did not change. The proxy reads the current
-              entry through Solid's accessor, so a changed entry still updates. */}
+          {/* A new read of the disk gives new entries: the row of the same path stays,
+              and reads the new one. */}
           <For each={props.block().entries} keyed={(entry) => entry.path}>
-            {(entry) => props.renderItem(reactiveEntry(entry))}
+            {(entry) => props.renderItem(entry)}
           </For>
         </NearRowsContext>
       </Show>
