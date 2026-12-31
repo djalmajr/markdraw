@@ -1005,7 +1005,23 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
   white-space: nowrap;
 }
 
+/* flow-root keeps each row's 1px margins inside its wrapper; -1px cancels the
+   extra pixel between wrappers so one row occupies exactly 29px everywhere
+   and a block's height is `rows × one row` with no jump. */
 .tree-item-wrapper {
+  width: 100%;
+  display: flow-root;
+  margin-bottom: -1px;
+}
+
+/* A block of at most 50 entries of one folder. A far block is one empty
+   element holding the height that its rows would have. */
+.tree-rows-block {
+  width: 100%;
+  display: flow-root;
+}
+
+.tree-rows-gap {
   width: 100%;
 }
 
