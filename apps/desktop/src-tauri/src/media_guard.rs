@@ -48,8 +48,8 @@ window.Audio = class Audio {
 "#;
 
 /// Tells the app's own page that the AppImage is running. It ships its own
-/// GStreamer without plugins and cannot load the ones of the system, so the
-/// preview must not ask for a package to be installed.
+/// GStreamer, with the basic plugins, and cannot load the ones of the system: when
+/// its own do not start, the preview must not ask for a package to be installed.
 const APPIMAGE_SCRIPT: &str =
     "if (window.top === window) window.__MARKDRAW_MEDIA_APPIMAGE__ = true;";
 
