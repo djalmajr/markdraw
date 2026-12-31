@@ -72,7 +72,7 @@ describe("tree rows near the screen", () => {
     { platforms: ["tauri"] },
     async ({ root, screen, tauri }) => {
       const nav = screen.getByRole("navigation");
-      await nav.getByRole("button", "Workspace actions").tap();
+      await nav.getByRole("button", /Workspace actions/).tap();
       await screen.getByRole("menu").getByRole("menuitem", "Expand All").tap();
       // 1,241 rows in all.
       const list = "document.querySelector('nav.file-tree .file-tree-list')";

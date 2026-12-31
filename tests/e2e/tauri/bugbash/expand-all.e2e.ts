@@ -127,10 +127,17 @@ describe("bugbash F4 Expand All", () => {
         await expect.poll(measured, { timeout: 25_000 }).toBeGreaterThan(0);
         const took = await measured();
         console.log(`Expand All, ${files} files: ${Math.round(took)} ms`);
+        // The page has only the rows near the screen (MRK-408): the others are the height that they take.
         const shown = async () => JSON.parse(String(await tauri.evalJs(
-          `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
+          `(() => {
+            const root = ${block};
+            const tops = Array.from(root.querySelectorAll('.tree-item'), (row) => row.getBoundingClientRect().top).sort((a, b) => a - b);
+            const row = Math.min(...tops.slice(1).map((top, i) => top - tops[i]).filter((space) => space > 1));
+            const far = Array.from(root.querySelectorAll('.tree-rows-gap')).reduce((sum, gap) => sum + gap.getBoundingClientRect().height, 0);
+            return JSON.stringify({ closed: root.querySelectorAll('.tree-item.directory[data-expanded="false"]').length, isShort: tops.length < 500, rows: Math.round(tops.length + far / row) });
+          })()`,
         )));
-        expect(await settled(shown)).toEqual([60, 60, files]);
+        expect(await settled(shown)).toEqual({ closed: 0, isShort: true, rows: 60 + files });
         // Measured in the page as it is published, on Linux: 0.3 s with 1,000 files and
         // 1.2 s with 5,000. In a development build, 1.5 s and 7 s (MRK-272).
         // The limit only catches a page that hangs.
