@@ -3155,6 +3155,59 @@ describe("the mounted app, its drawings and its exit", () => {
         expect(log.at(-1)).toBe("restart");
       }, APP_TIMEOUT);
 
+      describe("and the close button of the window meanwhile (MRK-196)", () => {
+        const ends = () => log.filter((step) => /install|restart|exit|destroy/.test(step));
+
+        // The choice that hides the window: nothing below is because of "Quit app".
+        beforeEach(() => localStorage.setItem("markdraw-window-close-behavior", "tray"));
+
+        it("during the download asks about a draft: Cancel keeps the app and the download, Quit ends it", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          await openDraft(0, "made meanwhile");
+          await leave("close button");
+          expect(dialogs(QUESTION)).toHaveLength(1);
+          expect(windowVisible).toBe(true);
+          await press(QUESTION, "Cancel");
+          expect([ends(), progressShown()]).toEqual([[], true]);
+
+          await leave("close button");
+          await press(QUESTION, "Quit");
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(ends()).toEqual(["exit 0"]);
+        }, APP_TIMEOUT);
+
+        it("during the install does nothing, and the app restarts by itself", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          download.resolve(91);
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(300);
+          await leave("close button");
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect([ends(), windowVisible, dialogs(QUESTION).length]).toEqual([["install"], true, 0]);
+          install.resolve();
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(ends()).toEqual(["install", "restart"]);
+        }, APP_TIMEOUT);
+
+        it("after a download that failed hides the window again, as the person chose", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          download.reject(new Error("no network"));
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(300);
+          await leave("close button");
+          await vi.advanceTimersByTimeAsync(300);
+          expect(ends()).toEqual([]);
+          expect(calls("plugin:window|hide").length + calls("hide_main_window").length).toBeGreaterThan(0);
+        }, APP_TIMEOUT);
+      });
+
       it("a Quit while the question of the update is open does not open a second one", async () => {
         await mount();
         await openDraft(0, "only in memory");

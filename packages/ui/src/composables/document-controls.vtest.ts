@@ -154,21 +154,24 @@ describe("the window", () => {
     onTestFinished(() => { Reflect.deleteProperty(window, name); });
   }
 
+  /** What the close button did. */
+  const ends = () => asked.map(({ command }) => command).filter((command) => /exit|destroy|hide_main_window|window\|(?:hide|minimize)$/.test(command));
+
   it("a heading with the name of the update does not change what the close button does", async () => {
     vi.stubEnv("DEV", false);
-    localStorage.setItem("markdraw-window-close-behavior", "quit");
+    localStorage.setItem("markdraw-window-close-behavior", "tray");
     await mount(['<h1 id="__markdraw_updating">updating</h1>']);
     expect(document.getElementById("__markdraw_updating")!.localName).toBe("h1");
     nameElementsOnWindow("__markdraw_updating");
     send("tauri://close-requested", null);
     await settle(100);
-    // The app quits by itself; for an update, the window would only close.
-    expect(asked.map(({ command }) => command).filter((command) => /exit|destroy/.test(command))).toEqual(["plugin:process|exit"]);
+    // For an update, the app would quit.
+    expect(ends()).toEqual([expect.stringMatching(/hide|minimize/)]);
   }, TIMEOUT);
 
-  it("closes by itself while an update is on its way", async () => {
+  it("quits while an update is on its way, also for who chose to keep the app running", async () => {
     vi.stubEnv("DEV", false);
-    localStorage.setItem("markdraw-window-close-behavior", "quit");
+    localStorage.setItem("markdraw-window-close-behavior", "tray");
     await mount(["<p>text</p>"]);
     const { installUpdate } = await import("../../../../apps/desktop/src/lib/updater.ts");
     const download = Promise.withResolvers<void>();
@@ -177,7 +180,7 @@ describe("the window", () => {
     await settle(100);
     download.reject(new Error("the test is over"));
     await update;
-    expect(asked.map(({ command }) => command).filter((command) => /exit|destroy/.test(command))).toEqual(["plugin:window|destroy"]);
+    expect(ends()).toEqual(["plugin:process|exit"]);
   }, TIMEOUT);
 
   it("is not moved nor maximized by a press on a document", async () => {

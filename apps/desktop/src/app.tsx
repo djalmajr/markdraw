@@ -2379,11 +2379,6 @@ export function App() {
             platform: navigator.platform,
             isUpdating: isUpdating(),
           });
-      if (action === "let-close") {
-        // Updater bypass: relaunch() handles the actual exit of
-        // the old process; we just let the close proceed.
-        return;
-      }
       event.preventDefault();
       if (action === "exit") {
         // User picked "Quit app". Tauri's default close-window

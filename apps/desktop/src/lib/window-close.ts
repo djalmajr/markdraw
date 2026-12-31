@@ -6,7 +6,7 @@
 import type { CloseBehavior } from "@markdraw/core/window-prefs.ts";
 
 /**
- * Five outcomes — chosen because letting the Tauri default close
+ * Four outcomes — chosen because letting the Tauri default close
  * the window is NOT the same as quitting the app on macOS. The OS
  * keeps the process alive with zero windows, which is the wrong
  * behaviour when the user explicitly asked for "Quit app" via the
@@ -25,20 +25,20 @@ import type { CloseBehavior } from "@markdraw/core/window-prefs.ts";
  * - `"minimize"`    → `event.preventDefault()` + `window.minimize()`:
  *                     the "tray" setting with no tray icon to come back
  *                     from on Windows/Linux.
- * - `"let-close"`   → the updater bypass. The relaunch flow needs
- *                     the window to close so it can spawn the new
- *                     binary; `relaunch()` handles the actual exit
- *                     of the old process internally.
+ *
+ * None lets the close go on: Tauri would then ask to destroy the window, which
+ * the capabilities do not allow, and the button would do nothing (MRK-196).
  */
-type CloseAction = "hide" | "hide-keep-dock" | "minimize" | "exit" | "let-close";
+type CloseAction = "hide" | "hide-keep-dock" | "minimize" | "exit";
 
 /**
  * Decide what to do when the OS asks the window to close. Order of
  * precedence:
  *
- *   1. `isUpdating === true` always wins → `"let-close"`. The
- *      updater flow needs the window down so `relaunch()` can take
- *      over without competing windows.
+ *   1. `isUpdating === true` always wins → `"exit"`, the same as "Quit" in
+ *      the tray: a window hidden now would come back with the restart. During
+ *      the install `quit` does nothing, and `relaunch()` ends the process by
+ *      itself, with no close of the window.
  *   2. `closeBehavior === "quit"` → `"exit"`. User asked us to
  *      terminate; we'll do it explicitly so macOS doesn't leave
  *      the process running window-less.
@@ -58,7 +58,7 @@ function decideCloseAction(args: {
   trayAvailable: boolean;
   platform: string;
 }): CloseAction {
-  if (args.isUpdating) return "let-close";
+  if (args.isUpdating) return "exit";
   if (args.closeBehavior === "quit") return "exit";
   if (!args.trayAvailable) {
     return args.platform.startsWith("Mac") ? "hide-keep-dock" : "minimize";
