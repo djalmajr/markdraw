@@ -32,7 +32,7 @@ Chegar rápido a uma seção num documento ou workspace longo.
 2. **Digitar parte de um título e pressionar Enter** → editor e prévia rolam até esse título.
 3. **Pressionar `Ctrl+Alt+O`** ("Type a heading or file…") → a lista passa a cobrir todo o workspace.
 4. **Escolher um símbolo de outro arquivo** → o arquivo abre já rolado até o título.
-5. Variação: arquivo sem títulos mostra "No headings found in this document.".
+5. Variação: arquivo sem títulos mostra "No headings in this document".
 
 ## Resultado esperado
 A vista salta para o título escolhido, no arquivo atual ou em outro arquivo do workspace.

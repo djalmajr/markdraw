@@ -170,7 +170,7 @@ describe("O1d/O5: an .html page's outline comes from the text of the file", () =
     await open(state.paneManager.activePane(), "page.html", "<p>Only text</p>");
     expect(view.container.querySelector(".toc-panel-tree #toc")).toBeNull();
     expect(view.container.querySelector(".toc-panel-empty")?.textContent)
-      .toBe("No headings found in this document.");
+      .toBe("No headings in this document");
   });
 
   it("has the words that the page shows, also of a title with marks in it", async () => {
