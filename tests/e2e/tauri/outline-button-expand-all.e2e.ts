@@ -106,6 +106,9 @@ describe("outline-button: the toggle reads the screen; Expand All opens every ti
       await expect.poll(() => outlineOnScreen(tauri), { timeout: 10_000 }).toBe("Alpha Beta Gamma Delta");
       await openOverflow(tauri);
       await expect.poll(() => markOnFour(tauri), { timeout: 10_000 }).toBe("true");
+      // The first click outside an open menu only closes it.
+      await screen.getByRole("menu").press("Escape");
+      await expect(screen.getByRole("menu")).toBeHidden();
 
       // S1/S2 in the real window: fronting the chat tab unpresses the button
       // while the panel stays open.
