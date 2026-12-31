@@ -440,7 +440,7 @@ mod tests {
         let above = disk.go(&["vault"], "..");
         assert_eq!(
             (above.exists, above.inside, above.folder, above.path),
-            (true, false, true, disk.at("").trim_end_matches('/').to_owned())
+            (true, false, true, disk.top.to_str().unwrap().to_owned())
         );
     }
 
