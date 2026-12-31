@@ -5065,7 +5065,7 @@ kbd.shortcuts-help-key {
   }
 
   .doc-body .table-wrapper :is(th, td) {
-    min-width: min(var(--paper-word, 0em), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)));
+    min-width: min(var(--paper-word, 0px), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)));
     overflow-wrap: anywhere;
   }
 

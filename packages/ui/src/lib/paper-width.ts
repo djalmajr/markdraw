@@ -13,6 +13,8 @@
  *  does not break the short words beside it. A formula in a cell has the room of
  *  that share, so it never passes its column.
  *
+ *  The sizes are the ones of the paper, whatever the size of the text on the screen.
+ *
  *  Only finite numbers go to properties; a table with more than 100 columns or
  *  20,000 cells is left to the engine. Everything written here is a custom
  *  property or a `viewBox` matching the drawing's own size, so the screen does
@@ -24,10 +26,13 @@ export const MAX_COLUMNS = 100;
 export const MAX_CELLS = 20_000;
 /** How many places of the grid the cells may take in all, with their spans. */
 const MAX_PLACES = 200_000;
-/** The width of the text of an A4 sheet, in em of that text, a little under the
- *  real one. The sheet is chosen later: on a wider one, what is left over goes
- *  to the columns that have more to show. */
-const SHEET_EM = 40;
+/** The width of an A4 sheet for its text, in px, a little under the real one. The
+ *  sheet is chosen later: on a wider one, what is left over goes to the columns
+ *  that have more to show. */
+const SHEET = 640;
+/** The size of the text on paper: 12pt, in `@media print` of `asciidoc.css`. The
+ *  one on the screen is chosen by the person. */
+export const PAPER_FONT = 16;
 const MEASURING = "paper-measuring";
 
 /** Only a finite, positive number goes to a property. */
@@ -52,12 +57,14 @@ interface Cell { el: HTMLTableCellElement; column: number; span: number }
 
 interface MeasuredTable {
   table: HTMLTableElement;
-  /** What each column asks for, in em of the cell text, with the padding. */
+  /** What each column asks for on paper, in px, with the padding. */
   asks: number[];
   /** Column of each cell in the real grid (with `rowspan`). */
   cells: Cell[];
   formulas: { el: HTMLElement; em: number; width: number; cell: HTMLTableCellElement }[];
   around: number;
+  /** From the size of the text on the screen to the one on paper. */
+  scale: number;
 }
 
 /** The cells in the grid of the table, or undefined when it is too big to measure. */
@@ -98,16 +105,21 @@ export function sharesOf(asks: readonly number[], room: number): number[] {
   return given.map((width) => (sum > 0 ? width / sum : 0));
 }
 
-/** Horizontal insets between the document's container and the content box of
- *  `el` (list bullets, quotes, admonition icons and padding). Measured on the
- *  screen as a length of its own to subtract from `100cqi` on paper. */
-function aroundOf(el: Element, container: Element): number {
-  const outer = container.getBoundingClientRect();
-  const rect = el.getBoundingClientRect();
-  const style = getComputedStyle(el);
-  const left = rect.left + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.borderLeftWidth) || 0);
-  const right = rect.right - (parseFloat(style.paddingRight) || 0) - (parseFloat(style.borderRightWidth) || 0);
-  return round(Math.max(0, left - outer.left) + Math.max(0, outer.right - right));
+/** The left and the right end of what `el` holds, inside its padding. */
+function contentEnds(el: Element): readonly [left: number, right: number] {
+  const { left, right } = el.getBoundingClientRect();
+  const { paddingLeft, paddingRight, borderLeftWidth, borderRightWidth } = getComputedStyle(el);
+  const px = (value: string) => parseFloat(value) || 0;
+  return [left + px(paddingLeft) + px(borderLeftWidth), right - px(paddingRight) - px(borderRightWidth)];
+}
+
+/** What the text around `el` takes from the width of the document: a list, a
+ *  quote, the icon of an admonition. The margins of the document itself do not
+ *  count: they are of the screen, and in a wide window they are big. */
+function aroundOf(el: Element, article: Element): number {
+  const [outerLeft, outerRight] = contentEnds(article);
+  const [left, right] = contentEnds(el);
+  return round(Math.max(0, left - outerLeft) + Math.max(0, outerRight - right));
 }
 
 export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
@@ -121,17 +133,19 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
     else articles.push(...root.querySelectorAll<HTMLElement>(".doc-body"));
   }
   // Documents side by side share the sheet.
-  const sheet = SHEET_EM / Math.max(1, articles.length);
+  const sheet = SHEET / Math.max(1, articles.length);
 
   // ── All the reads of formulas, drawings and table grids.
   for (const article of articles) {
-    const container = article.closest<HTMLElement>(".pane-view") ?? article;
     const measured = new Map<HTMLTableElement, MeasuredTable>();
+    const scale = PAPER_FONT / (finite(parseFloat(getComputedStyle(article).fontSize)) || PAPER_FONT);
+    // A list has its indent in the size of the text, and a box its padding in px.
+    const around = (el: Element) => round(aroundOf(el, article) * Math.max(1, scale));
     for (const table of article.querySelectorAll<HTMLTableElement>(".table-wrapper > table")) {
       const grid = gridOf(table);
       if (!grid?.count) continue;
       const item: MeasuredTable = {
-        table, asks: new Array<number>(grid.count).fill(0), cells: grid.cells, formulas: [], around: aroundOf(table.parentElement!, container),
+        table, asks: new Array<number>(grid.count).fill(0), cells: grid.cells, formulas: [], around: around(table.parentElement!), scale,
       };
       measured.set(table, item);
       tables.push(item);
@@ -157,7 +171,7 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
       if (cell && table) table.formulas.push({ el, em, width: widest, cell });
       else {
         const box = el.closest<HTMLElement>(".katex-display") ?? el.parentElement?.closest<HTMLElement>(BLOCK) ?? article;
-        formulas.push({ el, em, around: aroundOf(box, container) });
+        formulas.push({ el, em, around: around(box) });
       }
     }
 
@@ -186,19 +200,20 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
 
   // ── All the reads of the cells.
   const paddings = new Map<HTMLTableCellElement, number>();
-  for (const { asks, cells, formulas: inside } of tables) {
+  for (const { asks, cells, formulas: inside, scale } of tables) {
     const widths = new Map<HTMLTableCellElement, number>();
-    for (const { el } of cells) widths.set(el, finite(el.getBoundingClientRect().width));
-    for (const { cell, width } of inside) {
-      const { paddingLeft, paddingRight, borderLeftWidth, borderRightWidth } = getComputedStyle(cell);
-      const padding = [paddingLeft, paddingRight, borderLeftWidth, borderRightWidth].reduce((sum, side) => sum + (parseFloat(side) || 0), 0);
-      paddings.set(cell, padding);
-      widths.set(cell, Math.max(widths.get(cell) ?? 0, width + padding));
+    for (const { el } of cells) {
+      const width = finite(el.getBoundingClientRect().width);
+      const [left, right] = contentEnds(el);
+      const text = Math.max(0, right - left);
+      // One more: a letter goes to the next line for a part of a px.
+      paddings.set(el, width - text + 1);
+      widths.set(el, text);
     }
+    for (const { cell, width } of inside) widths.set(cell, Math.max(widths.get(cell) ?? 0, width));
     // The cells of one column first: one over many columns asks only for what they lack.
     for (const { el, column, span } of [...cells].sort((one, other) => one.span - other.span)) {
-      const font = finite(parseFloat(getComputedStyle(el).fontSize));
-      const lacks = (font ? widths.get(el)! / font : 0) - asks.slice(column, column + span).reduce((sum, width) => sum + width, 0);
+      const lacks = widths.get(el)! * scale + paddings.get(el)! - asks.slice(column, column + span).reduce((sum, width) => sum + width, 0);
       if (lacks > 0) for (let c = column; c < column + span; c++) asks[c]! += lacks / span;
     }
   }
@@ -227,13 +242,13 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
       const of = (widths: number[]) => round(widths.slice(column, column + span).reduce((sum, width) => sum + width, 0));
       const share = of(shares);
       given.set(el, share);
-      el.style.setProperty("--paper-word", `${of(asks)}em`);
+      el.style.setProperty("--paper-word", `${of(asks)}px`);
       el.style.setProperty("--paper-share", String(share));
       el.style.setProperty("--paper-table-around", `${around}px`);
     }
     for (const { el, em, cell } of inside) {
       const share = given.get(cell)!;
-      mark(el, em, share * around + paddings.get(cell)! + 1, share);
+      mark(el, em, share * around + paddings.get(cell)!, share);
     }
   }
 

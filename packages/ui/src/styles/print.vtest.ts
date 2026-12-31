@@ -337,12 +337,12 @@ describe("the paper of an exported document (MRK-291)", () => {
     expect(getComputedStyle(article.querySelector("p")!).containerType).not.toBe("inline-size");
     expect([style("table").width, style("table").minWidth, style("table").tableLayout]).toEqual(["100%", "0", "auto"]);
     expect(style("td").minWidth).toContain("calc((100cqi");
-    expect(article.querySelector<HTMLElement>("#c2")!.style.getPropertyValue("--paper-word")).toMatch(/em$/);
+    expect(article.querySelector<HTMLElement>("#c2")!.style.getPropertyValue("--paper-word")).toMatch(/px$/);
     expect(style("td").overflowWrap).toBe("anywhere");
     expect(style("img").maxWidth).toBe("100%");
     expect(style(".katex-display > .katex").whiteSpace).toBe("normal");
     expect(sheet.textContent).toContain("font-size: min(1em, calc((100cqi * var(--paper-share, 1) - var(--paper-around, 0px)) / var(--paper-em)))");
-    expect(sheet.textContent).toContain("min(var(--paper-word, 0em), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)))");
+    expect(sheet.textContent).toContain("min(var(--paper-word, 0px), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)))");
     const [scales, fixed] = all("svg", article).map((el) => getComputedStyle(el));
     expect([scales!.maxWidth, scales!.height]).toEqual(["100%", "auto"]);
     expect([fixed!.maxWidth, fixed!.height]).toEqual(["100%", "auto"]);

@@ -3,7 +3,9 @@
 // Here the synthetic layout checks the reads, the writes, the limits and the
 // hostile values.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { measurePaperWidths, sharesOf } from "./paper-width.ts";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { measurePaperWidths, PAPER_FONT, sharesOf } from "./paper-width.ts";
 
 const restore = () => {
   vi.restoreAllMocks();
@@ -62,7 +64,7 @@ describe("measurePaperWidths", () => {
 
     // 600px / 20px = 30em; 2000px and the tag are not unbreakable parts.
     expect(katex.style.getPropertyValue("--paper-em")).toBe("30");
-    expect(katex.style.getPropertyValue("--paper-around")).toBe("80px");
+    expect(katex.style.getPropertyValue("--paper-around")).toBe("0px");
     expect(katex.style.getPropertyValue("--paper-share")).toBe("1");
     expect(doc.querySelector("p")!.classList.contains("paper-container")).toBe(false);
     expect(doc.querySelector("style[data-paper-measuring]")).toBeNull();
@@ -81,9 +83,25 @@ describe("measurePaperWidths", () => {
 
     measurePaperWidths([doc]);
 
-    // blockquote p: 100px on each side. li: 120px on the left + 120px on the right.
-    expect(doc.querySelector<HTMLElement>("#q")!.style.getPropertyValue("--paper-around")).toBe("200px");
-    expect(doc.querySelector<HTMLElement>("#l")!.style.getPropertyValue("--paper-around")).toBe("240px");
+    // From the 720px of the article, and not from the 800px of the pane.
+    expect(doc.querySelector<HTMLElement>("#q")!.style.getPropertyValue("--paper-around")).toBe("120px");
+    expect(doc.querySelector<HTMLElement>("#l")!.style.getPropertyValue("--paper-around")).toBe("160px");
+  });
+
+  it("the margins and the padding of the document on the screen are not taken from the sheet", () => {
+    const { pane, doc } = article(
+      `<span class="katex" id="f"><span class="katex-html"><span class="katex-base" id="fb">wide</span></span></span>
+       <div class="table-wrapper"><table><tbody><tr><td>a</td></tr></tbody></table></div>`,
+    );
+    box(pane, 0, 1600);
+    box(doc, 320, 1280);
+    box(doc.querySelector(".table-wrapper")!, 368, 1232);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => (
+      { fontSize: "10px", ...(el === doc ? { paddingLeft: "48px", paddingRight: "48px" } : {}) } as CSSStyleDeclaration
+    ));
+    measurePaperWidths([pane]);
+    expect(doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-around")).toBe("0px");
+    expect(doc.querySelector<HTMLElement>("td")!.style.getPropertyValue("--paper-table-around")).toBe("0px");
   });
 
   it("gives a formula inside an admonition's table its surrounding room, not a column share", () => {
@@ -100,7 +118,7 @@ describe("measurePaperWidths", () => {
     measurePaperWidths([doc]);
 
     expect(doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-em")).toBe("20");
-    expect(doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-around")).toBe("320px");
+    expect(doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-around")).toBe("240px");
     expect(doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-share")).toBe("1");
   });
 
@@ -119,11 +137,11 @@ describe("measurePaperWidths", () => {
     measurePaperWidths([doc]);
 
     expect(table.getAttribute("data-paper-measured")).toBe("");
-    // Column 0: Group 10em. Column 1: max(one 4em, two 5em) = 5em. Column 2: three 6em.
-    expect(doc.querySelector<HTMLElement>("#g")!.style.getPropertyValue("--paper-word")).toBe("10em");
-    expect(doc.querySelector<HTMLElement>("#two")!.style.getPropertyValue("--paper-word")).toBe("5em");
-    expect(doc.querySelector<HTMLElement>("#three")!.style.getPropertyValue("--paper-word")).toBe("6em");
-    expect(doc.querySelector<HTMLElement>("#three")!.style.getPropertyValue("--paper-share")).toBe("0.2857");
+    // The text is 10px on the screen and 16px on paper, and 1px more is for the round of the engine.
+    expect(doc.querySelector<HTMLElement>("#g")!.style.getPropertyValue("--paper-word")).toBe("161px");
+    expect(doc.querySelector<HTMLElement>("#two")!.style.getPropertyValue("--paper-word")).toBe("81px");
+    expect(doc.querySelector<HTMLElement>("#three")!.style.getPropertyValue("--paper-word")).toBe("97px");
+    expect(doc.querySelector<HTMLElement>("#three")!.style.getPropertyValue("--paper-share")).toBe("0.2861");
     expect(table.style.getPropertyValue("--paper-width")).toBe("");
     expect(table.querySelector("colgroup")).toBeNull();
     expect(table.style.tableLayout).toBe("");
@@ -136,7 +154,7 @@ describe("measurePaperWidths", () => {
         <tr><td id="both" colspan="2">x</td><td>y</td></tr>
       </tbody></table></div>`,
     );
-    box(doc.querySelector(".table-wrapper")!, 40, 760);
+    box(doc.querySelector(".table-wrapper")!, 100, 740);
     for (const td of doc.querySelectorAll("td")) box(td, 0, 10);
     box(doc.querySelector("#short")!, 0, 50);
     box(doc.querySelector("#path")!, 0, 900);
@@ -146,11 +164,11 @@ describe("measurePaperWidths", () => {
     measurePaperWidths([doc]);
 
     const read = (id: string) => ["--paper-word", "--paper-share", "--paper-table-around"].map((name) => doc.querySelector<HTMLElement>(`#${id}`)!.style.getPropertyValue(name));
-    // Of 40em, 5 for each short one: the 30 that are left are for the path.
-    expect(read("short")).toEqual(["5em", "0.125", "80px"]);
-    expect(read("path")).toEqual(["90em", "0.75", "80px"]);
-    expect(read("other")).toEqual(["5em", "0.125", "80px"]);
-    expect(read("both")).toEqual(["95em", "0.875", "80px"]);
+    // Of 640px, 81 for each short one: the 478 that are left are for the path.
+    expect(read("short")).toEqual(["81px", "0.1266", "128px"]);
+    expect(read("path")).toEqual(["1441px", "0.7469", "128px"]);
+    expect(read("other")).toEqual(["81px", "0.1266", "128px"]);
+    expect(read("both")).toEqual(["1522px", "0.8734", "128px"]);
   });
 
   it("two documents side by side have half of the sheet each", () => {
@@ -163,7 +181,7 @@ describe("measurePaperWidths", () => {
     fontSize(10);
     const shares = () => [...panes[0]!.doc.querySelectorAll("td")].map((td) => td.style.getPropertyValue("--paper-share"));
     measurePaperWidths([panes[0]!.doc]);
-    expect(shares()).toEqual(["0.375", "0.625"]);
+    expect(shares()).toEqual(["0.3766", "0.6234"]);
     measurePaperWidths(panes.map(({ doc }) => doc));
     expect(shares()).toEqual(["0.5", "0.5"]);
   });
@@ -175,7 +193,7 @@ describe("measurePaperWidths", () => {
         <td id="c2"><span class="katex" id="f"><span class="katex-html"><span class="katex-base" id="fb">wide</span></span></span></td>
       </tr></tbody></table></div>`,
     );
-    box(doc.querySelector(".table-wrapper")!, 40, 760);
+    box(doc.querySelector(".table-wrapper")!, 100, 740);
     box(doc.querySelector("#fb")!, 0, 980);
     box(doc.querySelector("#c1")!, 0, 100);
     box(doc.querySelector("#c2")!, 0, 20);
@@ -186,11 +204,12 @@ describe("measurePaperWidths", () => {
     measurePaperWidths([doc]);
 
     const read = (id: string, name: string) => doc.querySelector<HTMLElement>(`#${id}`)!.style.getPropertyValue(name);
-    expect([read("c1", "--paper-word"), read("c1", "--paper-share")]).toEqual(["5em", "0.125"]);
-    expect([read("c2", "--paper-word"), read("c2", "--paper-share")]).toEqual(["50em", "0.875"]);
-    expect([read("f", "--paper-em"), read("f", "--paper-share")]).toEqual(["49", "0.875"]);
-    // Its part of what is around the table (80px), the 20px of the cell, and 1px.
-    expect(read("f", "--paper-around")).toBe("91px");
+    // The text is 20px on the screen and 16px on paper; the padding is the same.
+    expect([read("c1", "--paper-word"), read("c1", "--paper-share")]).toEqual(["81px", "0.1266"]);
+    expect([read("c2", "--paper-word"), read("c2", "--paper-share")]).toEqual(["805px", "0.8734"]);
+    expect([read("f", "--paper-em"), read("f", "--paper-share")]).toEqual(["49", "0.8734"]);
+    // Its part of the 80px around the table, and the 20px of the cell with the 1px.
+    expect(read("f", "--paper-around")).toBe("90.872px");
   });
 
   it("puts back the place where a table and the document were scrolled", () => {
@@ -209,6 +228,19 @@ describe("measurePaperWidths", () => {
     measurePaperWidths([doc]);
     expect([wrapper.scrollLeft, pane.scrollTop]).toEqual([90, 40]);
     expect(doc.querySelector("#t")!.className).toBe("");
+  });
+
+  it("the indent of a list is counted in the size of the text of the paper, and never less than on the screen", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/styles/asciidoc.css"), "utf8");
+    expect(css.slice(css.indexOf("@media print"))).toMatch(new RegExp(`^@media print \\{\\s*\\.doc-body \\{[^}]*font-size: ${PAPER_FONT * 0.75}pt;`));
+    for (const [font, around] of [[12, "106.6667px"], [16, "80px"], [24, "80px"]] as const) {
+      const { doc } = article('<ul><li><span class="katex" id="f"><span class="katex-html"><span class="katex-base" id="fb">wide</span></span></span></li></ul>');
+      box(doc.querySelector("li")!, 120, 760);
+      fontSize(font);
+      measurePaperWidths([doc]);
+      expect([font, doc.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-around")]).toEqual([font, around]);
+      restore();
+    }
   });
 
   it("sharesOf gives all that is asked while there is room, and never more than the sheet", () => {
