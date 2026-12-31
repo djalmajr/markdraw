@@ -182,7 +182,7 @@ import { chatReadFailureToast, fileKind, fileManagerLabel, hasTextBuffer, isChat
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
-import type { ExternalOpenReason } from "./lib/external-open.ts";
+import type { ExternalOpenResult } from "./lib/external-open.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
@@ -238,7 +238,7 @@ import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/fi
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
-import { createSaveFailures, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, folderOpenFailureText, isNoPermission, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -1180,6 +1180,10 @@ export function App() {
       updatePlan: (items) => (items === null ? state.clearAiPlan() : state.setAiPlanItems(items)),
       applyExcalidrawMermaid,
       generateExcalidrawDiagram,
+      // MRK-328: an edit of a drawing by the assistant takes its turn on the
+      // file through the queue of the drawing files, as every action on the
+      // file does; a generation that starts meanwhile waits.
+      holdDrawingWrite: drawingFiles.holdQuiet,
       // Workspace-indexing search: Off → grep; Fast → keyword index; Complete →
       // hybrid (embed the query, fuse with vectors). See app__search_workspace.
       getIndexingTier: () => indexingTier(),
@@ -1825,7 +1829,10 @@ export function App() {
     onActivateTab: (tabId) => { void handleActivateTab(tabId); },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
-    onOpenFolder: (path) => folder.openFolderPath(path),
+    // A link that cannot be followed is told by the navigation itself ("File
+    // not found", with the path): the folder of it asks for no notice of its
+    // own (MRK-397).
+    onOpenFolder: (path) => folder.openFolderPath(path, { tell: false }),
     confirm,
   });
 
@@ -2000,6 +2007,20 @@ export function App() {
       console.error("Could not close workspace: MCP authorization update failed", error);
       showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
     },
+    // MRK-397: a folder the person chose that does not open says why, once,
+    // with its name and the reason in plain words (folder.ts openRootPath);
+    // a folder that was open and did not answer a reading says it in the
+    // words of a reading, not of an opening.
+    onRootOpenFailed: (error, rootId, again) => {
+      showToast({
+        title: again
+          ? m.folder_read_again_failed({ name: folder.getPathName(rootId) })
+          : m.folder_open_failed({ name: folder.getPathName(rootId) }),
+        description: folderOpenFailureText(error, navigator.platform),
+        variant: "error",
+        duration: 8000,
+      });
+    },
     // Every way a folder opens publishes through here, so the check
     // for a save a crash left without its name runs on each of them.
     onRootOpened: (root) => {
@@ -2010,7 +2031,7 @@ export function App() {
   function toggleShowHiddenEntries() {
     const includeHiddenEntries = !state.showHiddenEntries();
     state.setShowHiddenEntries(includeHiddenEntries);
-    return folder.refreshAllRoots({ includeHiddenEntries });
+    return folder.refreshAllRoots({ includeHiddenEntries, told: true });
   }
 
   setupTauriDnd({
@@ -2391,11 +2412,22 @@ export function App() {
   // draft, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | ExternalOpenReason> {
+  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<ExternalOpenResult> {
     const normalized = absolutePath.replace(/\\/g, "/").replace(/(?<=[^/:])\/+$/, "");
     // A folder opens as a workspace, as one that is dropped on the window.
-    if (!draft && await readTree(normalized).then(() => true, () => false)) {
-      return (await folder.openFolderPath(normalized)) || "unreadable";
+    // A read the system refuses for permission is a folder the person cannot
+    // read — unless the name is one the tree lists as a file: a file behind
+    // an unenterable folder is refused the same way and must not be called a
+    // folder (MRK-397); it goes on as a file and the batch tells it. The
+    // folder the name cannot speak for gets the notice of the workspace code,
+    // which names it with the reason — the batch reporter adds nothing
+    // ("told").
+    if (!draft) {
+      const probe = await readTree(normalized).then(() => null, (error) => error);
+      if (probe === null || (isNoPermission(probe, navigator.platform)
+        && !isListedInTree(normalized.slice(normalized.lastIndexOf("/") + 1), false))) {
+        return (await folder.openFolderPath(normalized)) || "told";
+      }
     }
     const lastSlash = normalized.lastIndexOf("/");
     if (lastSlash < 0) return draft ? false : "unreadable";
@@ -2470,7 +2502,10 @@ export function App() {
       // Hidden or ignored there: only a workspace of its own can show it.
       if (rootId === dirPath) return await notListed();
     }
-    if (!(await folder.openFolderPath(dirPath))) return "unreadable";
+    // The outside open answers for the file — the batch reporter tells a
+    // refused one once for the batch: the folder of it asks for no notice
+    // (MRK-397). Three files of one unreadable folder are one notice.
+    if (!(await folder.openFolderPath(dirPath, { tell: false }))) return "unreadable";
     const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
     let entry = entryNow();
     if (!entry) {
@@ -2972,7 +3007,9 @@ export function App() {
       rootName: recentFile.rootName,
       rootPath: recentFile.rootPath,
     });
-    const opened = await folder.openFolderPath(recentFile.rootPath);
+    // The recent file answers for itself (`handleRecentFileFailed` tells and
+    // removes it): the folder of it asks for no notice (MRK-397).
+    const opened = await folder.openFolderPath(recentFile.rootPath, { tell: false });
     setOpenedFolder(null); // the person opens the file, not its folder
     if (!opened) {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
@@ -3653,7 +3690,7 @@ export function App() {
         title: m.command_refresh_workspace(),
         when: () => hasRoot,
         run: () => {
-          void folder.refreshAllRoots();
+          void folder.refreshAllRoots({ told: true });
           // The tree says nothing about a text that changed in a file it already has.
           indices.changedOnDisk([...rootPaths().values()]);
         },
@@ -4674,8 +4711,8 @@ export function App() {
           </Show>
         );
       }}
-      onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries })}
-      onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}
+      onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries, told: true })}
+      onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore, told: true })}
       onOpenUnreadFolder={(rootId, path) => folder.openUnreadFolder(rootId, path)}
       onCollapseOnDemand={(rootId, path) => folder.collapseOnDemand(rootId, path)}
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}

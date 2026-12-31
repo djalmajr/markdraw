@@ -66,15 +66,34 @@ function saveFailureReason(error: unknown, platform: string): SaveFailureReason 
 
 /** Why, for the person. */
 export function saveFailureReasonText(error: unknown, platform: string): string {
+  return reasonText(saveFailureReason(error, platform), error, m.save_failed_no_permission);
+}
+
+/** Why a folder the person chose did not open, or did not answer a refresh
+ *  (MRK-397). The words of the save failures that are true for a reading
+ *  too — gone, no answer, the system's own answer, a full disk — and the
+ *  new ones where those speak of writing. */
+export function folderOpenFailureText(error: unknown, platform: string): string {
+  return reasonText(saveFailureReason(error, platform), error, m.folder_open_no_permission);
+}
+
+/** Whether the system refused the path for permission (MRK-397: the way to
+ *  know a dropped or asked path is a folder the person cannot read — the
+ *  error's kind, never a text in English). */
+export function isNoPermission(error: unknown, platform: string): boolean {
+  return saveFailureReason(error, platform) === "no-permission";
+}
+
+function reasonText(reason: SaveFailureReason, error: unknown, noPermission: () => string): string {
   const reasons: Record<SaveFailureReason, () => string> = {
     "no-space": m.save_failed_no_space,
-    "no-permission": m.save_failed_no_permission,
+    "no-permission": noPermission,
     missing: m.save_failed_missing,
     changed: m.save_failed_changed,
     "no-answer": m.save_failed_no_answer,
     other: () => m.save_failed_other({ message: messageOf(error).replace(/[.\s]+$/, "") }),
   };
-  return reasons[saveFailureReason(error, platform)]();
+  return reasons[reason]();
 }
 
 /** The whole message: which file, why, and that the text is not lost. */
