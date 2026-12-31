@@ -26,6 +26,8 @@ Open an <code>.html</code> file to see the page with the images, styles, and scr
 
 Toggle <strong>Respect .gitignore</strong> in the file-tree visibility dropdown (slider icon) to hide every path matched by the workspace's <code>.gitignore</code> — including nested <code>.gitignore</code> files inside subdirectories. The toggle ships <strong>on</strong> by default so build artifacts (<code>node_modules</code>, <code>dist</code>, <code>target</code>, etc.) stay out of the tree without configuration. Flip it off to reveal everything the always-ignored folders block still hides.
 
+With the toggle off, what git ignores shows in the tree as closed folders. The same goes for <code>.git</code> and for hidden folders with very many files, while <strong>Show Hidden</strong> is on. Markdraw reads such a folder only when you open it, so a very large workspace stays fast; until then, search by name does not find what is inside.
+
 <figure className="markdraw-figure">
   <a href="/screenshots/desktop-respect-gitignore.png">
     <img alt="File tree dropdown showing the Respect .gitignore toggle" src="/screenshots/desktop-respect-gitignore.png" />

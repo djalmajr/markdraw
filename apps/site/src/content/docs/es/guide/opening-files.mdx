@@ -26,6 +26,8 @@ Abre un archivo <code>.html</code> para ver la página con las imágenes, los es
 
 Activa <strong>Respetar .gitignore</strong> en el dropdown de visibilidad del file-tree (ícono de sliders) para ocultar toda ruta que coincida con el <code>.gitignore</code> del workspace — incluyendo <code>.gitignore</code>s anidados en subdirectorios. Viene <strong>activado</strong> por defecto, así que los artefactos de build (<code>node_modules</code>, <code>dist</code>, <code>target</code>, etc.) quedan fuera del árbol sin configuración. Desactívalo para revelar lo que el bloque de carpetas siempre ignoradas sigue ocultando.
 
+Con la opción desactivada, lo que git ignora aparece en el árbol como carpetas cerradas. Lo mismo vale para <code>.git</code> y para las carpetas ocultas con muchos archivos, mientras <strong>Mostrar ocultos</strong> está activado. Markdraw solo lee una carpeta así cuando la abres, y por eso un workspace muy grande sigue siendo rápido; hasta entonces, la búsqueda por nombre no encuentra lo que hay dentro.
+
 <figure className="markdraw-figure">
   <a href="/screenshots/desktop-respect-gitignore.png">
     <img alt="Dropdown del file-tree mostrando el toggle Respetar .gitignore" src="/screenshots/desktop-respect-gitignore.png" />
