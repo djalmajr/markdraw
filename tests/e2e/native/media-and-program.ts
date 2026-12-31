@@ -80,13 +80,15 @@ const KIND = "HKCU\\Software\\Classes\\markdraw.probe";
 
 async function inProgram(app: App, root: string): Promise<string> {
   const copy = join(root, "opened.txt");
-  if (!mac) {
-    reg("add", TYPE, "/ve", "/d", "markdraw.probe", "/f");
-    reg("add", `${KIND}\\shell\\open\\command`, "/ve", "/d", `cmd.exe /c copy /y "%1" "${copy}"`, "/f");
-  }
+  // The association of a person is not of this check to change.
+  if (!mac && Bun.spawnSync(["reg", "query", TYPE]).exitCode === 0) throw new Error(".odt has a program of its own already: nothing was changed");
   const editor = () => Bun.spawnSync(["pgrep", "-x", "TextEdit"]).stdout.toString().trim();
   if (mac && editor()) throw new Error("TextEdit is open already: this proves nothing");
   try {
+    if (!mac) {
+      reg("add", TYPE, "/ve", "/d", "markdraw.probe", "/f");
+      reg("add", `${KIND}\\shell\\open\\command`, "/ve", "/d", `cmd.exe /c copy /y "%1" "${copy}"`, "/f");
+    }
     await show(app, "links.md");
     await press(app, "article.doc-body a", "The letter");
     if (mac) await until("TextEdit to open", 30_000, editor);
@@ -95,12 +97,12 @@ async function inProgram(app: App, root: string): Promise<string> {
     return mac ? "TextEdit opened" : "the program of the type got the file, with an accent and a space in its name";
   } finally {
     if (mac) Bun.spawnSync(["pkill", "-x", "TextEdit"]);
-    else { reg("delete", TYPE, "/f"); reg("delete", KIND, "/f"); }
+    else for (const key of [TYPE, KIND]) Bun.spawnSync(["reg", "delete", key, "/f"]);
   }
 }
 
 const program = resolve(process.argv[2] ?? "");
-if (!["darwin", "win32"].includes(process.platform) || process.env.CI !== "true") throw new Error("This check opens a program of the system: only on the GitHub runner, on macOS and Windows.");
+if (!["darwin", "win32"].includes(process.platform) || process.env.RUNNER_ENVIRONMENT !== "github-hosted") throw new Error("This check opens a program of the system: only on the GitHub runner, on macOS and Windows.");
 if (!process.argv[2] || !existsSync(program)) throw new Error(`No program at ${program}`);
 const root = realpathSync(mkdtempSync(join(tmpdir(), "markdraw-native-")));
 const letter = mac ? "a carta é.rtf" : "a carta é.odt";
@@ -136,6 +138,9 @@ try {
   console.log(`FAIL start: ${(error as Error).message}`);
 } finally {
   await app?.stop();
+  // The workflows keep these folders when a check fails.
+  const kept = mac ? ".tmp/mac-quit" : ".tmp/session-end";
+  if (failed && existsSync(join(root, "café.log"))) { mkdirSync(kept, { recursive: true }); copyFileSync(join(root, "café.log"), join(kept, "media-and-program.log")); }
   rmSync(root, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} failed` : "all passed");
