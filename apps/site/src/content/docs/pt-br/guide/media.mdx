@@ -38,3 +38,9 @@ Imagens e PDFs abrem em um visualizador com zoom e deslocamento por arraste — 
 Clique em uma imagem dentro de um preview Markdown ou AsciiDoc para definir seu tamanho — pequeno, ajustado, largura total ou original — ou para abri-la em tela cheia e dar zoom.
 
 O endereço de uma imagem funciona como em um navegador: um espaço se escreve <code>%20</code>, como em <code>meu%20mapa.png</code>, e um <code>#</code> do nome se escreve <code>%23</code>. Os acentos podem ser digitados normalmente.
+
+## Áudio e vídeo nos documentos
+
+Um áudio ou um vídeo ao lado de um documento Markdown ou AsciiDoc toca no preview: <code>video::clipe.webm[]</code>, <code>audio::som.mp3[]</code> ou <code>![](clipe.mp4)</code>. Ele continua tocando enquanto você digita. Um arquivo que não toca avisa e pode ser aberto no programa do sistema. No PDF, sai a capa do vídeo ou o nome do arquivo.
+
+No Linux, aperte o botão com o nome do arquivo para carregá-lo, até 100 MB. O AppImage toca WebM, MP3, FLAC, Ogg e WAV. Os outros pacotes usam os plugins do GStreamer do sistema: “good” para esses formatos e “libav” para MP4 e M4A. A mídia dentro de uma página <code>.html</code> não toca no Linux.
