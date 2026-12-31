@@ -288,26 +288,29 @@ export function createTreeRowsController(options: TreeRowsControllerOptions): Tr
         starts.pop();
         if (!first.key || (second.key && at - second.at > second.at - first.at)) first.key = second.key;
       };
+      const endAt = (at: number) => {
+        const from = starts.at(-1)?.at ?? 0;
+        for (let cut = from + BLOCK_SIZE; cut < at; cut += BLOCK_SIZE) {
+          joinBefore(cut);
+          starts.push({ at: cut });
+        }
+        joinBefore(at);
+      };
       entries.forEach(({ path }, at) => {
         const key = previous?.get(path);
         if (at > 0 && !key) return;
-        joinBefore(at);
+        endAt(at);
         starts.push({ at, key });
       });
-      joinBefore(entries.length);
+      endAt(entries.length);
 
-      const result: TreeRowsBlockData[] = [];
       const next = new Map<string, string>();
-      starts.forEach((start, i) => {
-        const end = starts[i + 1]?.at ?? entries.length;
-        for (let at = start.at; at < end; at += BLOCK_SIZE) {
-          const slice = entries.slice(at, Math.min(at + BLOCK_SIZE, end));
-          const key = (at === start.at && start.key) || `${folder}\0${++made}`;
-          let rowCount = 0;
-          for (const entry of slice) rowCount += countEntryRows(entry, ctx);
-          next.set(slice[0]!.path, key);
-          result.push({ key, entries: slice, rowCount });
-        }
+      const result = starts.map(({ at, key = `${folder}\0${++made}` }, i): TreeRowsBlockData => {
+        const slice = entries.slice(at, starts[i + 1]?.at);
+        let rowCount = 0;
+        for (const entry of slice) rowCount += countEntryRows(entry, ctx);
+        next.set(slice[0]!.path, key);
+        return { key, entries: slice, rowCount };
       });
       if (next.size > 0) anchors.set(folder, next);
       else anchors.delete(folder);

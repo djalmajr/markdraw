@@ -165,6 +165,41 @@ describe("a big tree that comes to the screen", () => {
   });
 });
 
+describe("the blocks of a folder that changes", () => {
+  it("are its entries in order, never too many nor too small, and the same for the same entries", () => {
+    const visible = new Set<string>();
+    const controller = createTreeRowsController({ root: () => null, virtualize: () => true, pinned: () => new Set() });
+    const blocksOf = (entries: FSEntry[]) => controller.blocks("r1", "", entries, {
+      visiblePaths: () => visible, isExpanded: () => false, forceExpand: false,
+    });
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % below;
+    let made = 0;
+    const fresh = () => file(`f${made++}.md`);
+    let entries = Array.from({ length: 200 }, fresh);
+    const wrong: string[] = [];
+    for (let step = 0; step < 3000; step += 1) {
+      const at = random(entries.length + 1);
+      const change = random(6);
+      if (change === 0) entries = entries.toSpliced(at, 0, fresh());
+      else if (change === 1) entries = entries.toSpliced(at, 1 + random(3));
+      else if (change === 2) entries = entries.toSpliced(at, 1, fresh());
+      else if (change === 3) entries = [...entries.slice(at), ...entries.slice(0, at)];
+      else if (change === 4) entries = entries.toSpliced(at, 0, ...Array.from({ length: random(entries.length > 1500 ? 2 : 120) }, fresh));
+      else if (random(60) === 0) entries = Array.from({ length: random(300) }, fresh);
+      const blocks = blocksOf(entries);
+      const sizes = blocks.map((block) => block.entries.length);
+      if (blocks.flatMap((block) => block.entries).some((entry, i) => entry !== entries[i]) || sizes.reduce((a, b) => a + b, 0) !== entries.length) wrong.push(`${step}: entries`);
+      if (sizes.some((size) => size < 1 || size > BLOCK_SIZE)) wrong.push(`${step}: size ${sizes}`);
+      if (sizes.some((size, i) => i > 0 && size + sizes[i - 1]! <= BLOCK_SIZE)) wrong.push(`${step}: neighbours ${sizes}`);
+      const keys = blocks.map((block) => block.key);
+      if (new Set(keys).size !== keys.length) wrong.push(`${step}: key twice`);
+      if (blocksOf([...entries]).some((block, i) => block.key !== keys[i])) wrong.push(`${step}: other keys`);
+    }
+    expect(wrong).toEqual([]);
+  });
+});
+
 describe("TreeRows — blocks of one folder", () => {
   function mountBlocks(entries: FSEntry[], pinned: () => Set<string> = () => new Set(), expanded: (p: string) => boolean = () => false) {
     let scroll: HTMLElement | undefined;
