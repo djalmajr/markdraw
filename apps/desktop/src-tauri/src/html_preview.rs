@@ -546,6 +546,11 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// the time. What did not come by then is stopped with the rest. Videos, frames and
 /// fonts are not waited for.
 ///
+/// A link inside the page can have led the frame to another page, and what prints
+/// is what is on the screen: asked (`where`), the page answers with the address it
+/// is at, part included. The app believes it only as an address of its own scheme
+/// and host, and it is what a paper window of its own opens (macOS, `print_page.rs`).
+///
 /// An image that was stopped stays broken, so after the paper each one that was asked
 /// for waits for the screen again, with the address that it has by then. The one that
 /// counts is what was on its way right before the stop: an image that came can have got
@@ -558,7 +563,8 @@ document.currentScript.remove();\
 window.addEventListener('message',function(e){\
 if(e.source!==app||app===window||e.data!=='markdraw-print'||!e.ports[0])return;\
 e.stopImmediatePropagation();var port=e.ports[0];\
-port.onmessage=function(e){if(e.data==='images')images(port);else{\
+port.onmessage=function(e){var word=e.data;if(word==='images')images(port);else if(word==='where'){\
+port.postMessage(String(location.href))}else{\
 var all=asked.splice(0).map(function(image){return{image:image,cut:busy(image)}});\
 stop();print();all.forEach(back)}};\
 port.postMessage('ready')},true);\
@@ -1229,6 +1235,25 @@ mod tests {
             assert!(ours < out.find("own()").unwrap(), "{out}");
             assert_eq!(out.matches("own()").count(), 1);
         }
+    }
+
+    /// The paper window of a Mac opens the page that is on the screen: asked
+    /// `where`, the listener answers with its own address, and only that and
+    /// `images` keep the page from printing.
+    #[test]
+    fn the_print_listener_answers_where_with_its_own_address() {
+        let out = inject_preview_chrome("<!doctype html><p>x</p>");
+        let handler = &out[out.find("port.onmessage").expect("no handler")..];
+        // Mutation: routing `where` to the print branch leaves the paper without
+        // an address of the screen; answering it after the print is answering a
+        // page that already stopped.
+        assert!(handler.contains("word==='images')images(port)"), "{handler}");
+        assert!(handler.contains("word==='where'"), "{handler}");
+        assert!(handler.contains("port.postMessage(String(location.href))"), "{handler}");
+        assert!(
+            handler.find("port.postMessage(String(location.href))") < handler.find("stop();print()"),
+            "the answer comes after a print: {handler}"
+        );
     }
 
     #[test]

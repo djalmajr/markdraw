@@ -1063,7 +1063,7 @@ describe("a .html file in the preview (MRK-297)", () => {
     }, TIMEOUT);
   });
 
-  it.each([["a page that does not answer", "Linux x86_64", ["markdraw-print"]], ["a system that prints no frame", "MacIntel", []]])("%s: the source is printed, whole, with a notice", async (_name, platform, asked) => {
+  it.each([["a page that does not answer", "Linux x86_64", ["markdraw-print"]], ["the same page on a Mac", "MacIntel", ["markdraw-print"]]])("%s: the source is printed, whole, with a notice", async (_name, platform, asked) => {
     const { frame, sent } = await open(false, ["page.html"], platform);
     fireEvent.load(frame);
     await askToExport();
@@ -1100,15 +1100,19 @@ describe("a .html file in the preview (MRK-297)", () => {
     expect(words.map(shown)).toEqual([false]);
   }, TIMEOUT);
 
-  // On macOS the paper has the source of the page. The person let it load on the screen.
-  it("of a page with a password in an address, also one that was let load, the source is never printed", async () => {
-    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    const key = ["ghp", "madeUp44forTests55only8x"].join("_");
+  // The page does not answer, so the paper has its source. The person let it load on the screen.
+  it.each(["Linux x86_64", "MacIntel"])("of a page with a password in an address, also one that was let load, the source is never printed: %s", async (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    // What was let load stays let load: each case has a key of its own.
+    const key = ["ghp", platform === "MacIntel" ? "madeUp44forTests55only8x" : "madeUp77forTests88only9x"].join("_");
     FILES["page.html"] = `<!doctype html><img src="https://evil.test/${key}.png"><p>words</p>`;
     await mount(["page.html"], "preview");
     fireEvent.click(document.querySelector<HTMLElement>(".held-address button")!);
     await settle(100);
     expect(all("iframe.html-preview-frame")).toHaveLength(1);
+    const frame = all("iframe.html-preview-frame")[0] as HTMLIFrameElement;
+    vi.spyOn(frame, "contentWindow", "get").mockReturnValue({ postMessage: () => {} } as unknown as Window);
+    fireEvent.load(frame);
     await askToExport();
     await settle(600);
     expect(printed).toBe(1);

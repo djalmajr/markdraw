@@ -433,8 +433,18 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
-    // WKWebView gives `window.print()` to a delegate that wry does not have.
-    printsFrames: !navigator.platform.startsWith("Mac"),
+    // Every system prints the page of a frame now: on a Mac, where WKWebView
+    // gives `window.print()` to a delegate that wry does not have, the page is
+    // opened again in a paper window of its own (`print_page.rs`).
+    printsFrames: true,
+    pagePaper: navigator.platform.startsWith("Mac")
+      ? {
+          prepare: (address, waitMs) =>
+            invoke("page_print_prepare", { address, waitMs }) as Promise<"loaded" | "missing">,
+          run: () => invoke<void>("page_print_run"),
+          cancel: () => invoke<void>("page_print_cancel"),
+        }
+      : undefined,
     saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),
