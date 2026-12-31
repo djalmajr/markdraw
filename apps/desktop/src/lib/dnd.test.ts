@@ -28,6 +28,11 @@ mock.module("./fs.ts", () => ({
     readTreeCalls.push(path);
     return readTreeImpl(path, includeHidden);
   },
+  // save-failure.ts (the reason words of a refused drop, MRK-397) reads the
+  // disk through this module; the drop tests never reach a real read.
+  readFileContent: async (path: string) => {
+    throw new Error(`no such file: ${path}`);
+  },
 }));
 mock.module("@markdraw/ui/components/ui/toast.tsx", () => ({
   showToast: (props: { title?: string; variant?: string }) => {
@@ -92,10 +97,13 @@ function fakeState() {
 }
 
 function openerDeps(overrides: {
-  addRoot?: (path: string) => Promise<boolean>;
+  addRoot?: (path: string, opts?: { tell?: boolean }) => Promise<boolean>;
   openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
 }) {
   const addRootCalls: string[] = [];
+  // What each `addRoot` call passed for `tell` (undefined = no options): the
+  // file branch answers for the file and asks for no folder notice.
+  const addRootTell: Array<boolean | undefined> = [];
   const openFileCalls: Array<{ entry: FSEntry; rootId: string; pinned?: boolean; pushHistory?: boolean }> = [];
   // The pre-MRK-113 dependency: loading into the active tab's buffer without
   // opening a tab. Kept as a sentinel — the opener must never call it.
@@ -104,8 +112,9 @@ function openerDeps(overrides: {
   const deps = {
     addRoot:
       overrides.addRoot ??
-      (async (path: string) => {
+      (async (path: string, opts?: { tell?: boolean }) => {
         addRootCalls.push(path);
+        addRootTell.push(opts?.tell);
         return true;
       }),
     openFile:
@@ -118,7 +127,7 @@ function openerDeps(overrides: {
     },
     state: state as unknown as AppState,
   };
-  return { addRootCalls, openFileCalls, loadedFiles, state, deps };
+  return { addRootCalls, addRootTell, openFileCalls, loadedFiles, state, deps };
 }
 
 beforeEach(() => {
@@ -556,7 +565,7 @@ describe("createDroppedPathOpener", () => {
     expect(toastCalls).toEqual([]);
   });
 
-  it("toasts the item's name when addRoot rejects the folder", async () => {
+  it("tells nothing on top of the folder's own notice when addRoot does not open it (MRK-397)", async () => {
     readTreeImpl = async () => [{ name: "a", kind: "file", path: "a" }];
     const attempted: string[] = [];
     const { deps } = openerDeps({
@@ -567,9 +576,84 @@ describe("createDroppedPathOpener", () => {
     });
     await createDroppedPathOpener(deps)("/home/u/notes");
     expect(attempted).toEqual(["/home/u/notes"]);
-    expect(toastCalls).toHaveLength(1);
-    expect(toastCalls[0]?.title).toBe(m.dnd_open_failed({ name: "notes" }));
-    expect(toastCalls[0]?.variant).toBe("error");
+    // The generic "could not open" toast is gone: the folder the person chose
+    // is opened by folder.ts, which tells its name and the reason, once. The
+    // loose toast here would be the second notice of one drop.
+    expect(toastCalls).toEqual([]);
+  });
+
+  it("drops a folder the disk will not let it read as a folder, and adds it — its reason is told by folder.ts (MRK-397)", async () => {
+    readTreeImpl = async () => {
+      throw new Error("Permission denied (os error 13)");
+    };
+    const { addRootCalls, openFileCalls, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/locked");
+    // The probe refused for permission is no "file": the name says nothing
+    // against it, so the path opens as the folder it is, and the workspace
+    // notice names it with the reason.
+    expect(addRootCalls).toEqual(["/home/u/locked"]);
+    expect(openFileCalls).toEqual([]);
+    expect(toastCalls).toEqual([]);
+  });
+
+  // MRK-397: a file behind a folder that cannot be entered is refused for
+  // permission just like the folder itself. The name is what tells the two
+  // apart: one the tree lists as a file goes on as a file, under its own name,
+  // and is never called a folder.
+  it("drops a file of a type that the tree hides as a file, when its folder cannot be entered", async () => {
+    readTreeImpl = async () => {
+      throw new Error("Permission denied (os error 13)");
+    };
+    const { addRootCalls, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/photo.png");
+    expect(addRootCalls).toEqual([]);
+    expect(toastCalls.map((toast) => toast.title)).toEqual([m.dnd_open_failed({ name: "photo.png" })]);
+  });
+
+  it("with Show All Files on, a folder the disk refuses for permission is still a folder", async () => {
+    readTreeImpl = async () => {
+      throw new Error("Permission denied (os error 13)");
+    };
+    const { addRootCalls, openFileCalls, deps } = openerDeps({});
+    showAllFilesOn = true;
+    await createDroppedPathOpener(deps)("/home/u/locked");
+    expect(addRootCalls).toEqual(["/home/u/locked"]);
+    expect(openFileCalls).toEqual([]);
+  });
+
+  it("drops a name the tree lists as a file as a file, even when the disk refuses it for permission", async () => {
+    readTreeImpl = async () => {
+      throw new Error("Permission denied (os error 13)");
+    };
+    const { addRootCalls, openFileCalls, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/notes.md");
+    // Not the folder branch: the parent opens (answering for the file, with
+    // no folder notice of its own) and the file opens by name.
+    expect(addRootCalls).toEqual(["/home/u"]);
+    expect(openFileCalls).toEqual([
+      { entry: { name: "notes.md", kind: "file", path: "notes.md" }, rootId: "/home/u", pinned: false, pushHistory: true },
+    ]);
+    expect(toastCalls).toEqual([]);
+  });
+
+  // MRK-397: the file branch answers for the file — its own toast says
+  // the file could not open. The folder of it must add no notice of its own,
+  // or one drop is told twice.
+  it("asks the parent folder of a dropped file for no notice of its own", async () => {
+    readTreeImpl = async () => {
+      throw new Error("not a directory");
+    };
+    const { addRootTell, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/notes/readme.md");
+    expect(addRootTell).toEqual([false]);
+  });
+
+  it("keeps the notice when the drop itself is the folder", async () => {
+    readTreeImpl = async () => [];
+    const { addRootTell, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/empty-notes");
+    // A folder dropped by itself: its notice is the one notice of the action.
+    expect(addRootTell).toEqual([undefined]);
   });
 
   it("opens a supported file's parent folder and opens the file in its own tab", async () => {

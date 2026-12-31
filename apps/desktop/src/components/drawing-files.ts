@@ -1277,6 +1277,36 @@ export function createDrawingFiles(disk: {
     };
   }
 
+  /** Takes the turn on a file, from now to `end`, for a host that writes it
+   *  through its own path — the assistant editing the file's text (MRK-328).
+   *  As long as an action on a file waits (`ACTION_LIMIT_MS`) it waits for
+   *  the writes running before it — a generation of a diagram — and then
+   *  holds: a generation that starts meanwhile waits for the turn to be given
+   *  back, as does a change of the canvas. Resolves to nothing when a write
+   *  that was running did not end in time and its text can still land over a
+   *  newer one: then nothing may be written, and the turn was never taken.
+   *  Unlike `takeOver` this turn composes nothing: what the canvases hold
+   *  waits for it and is written after, as today. */
+  async function holdQuiet(path: string): Promise<{ end: () => void } | undefined> {
+    for (;;) {
+      const running = [...takeovers].filter((other) => other.path === path);
+      if (running.length === 0) break; // the check and the take below have no await between them
+      if (!(await endsInTime(Promise.all(running.map((other) => other.done))))) return undefined;
+    }
+    let finish = () => {};
+    const hold: Takeover = { path, names: [path], known: [], done: new Promise<void>((resolve) => { finish = resolve; }) };
+    takeovers.add(hold);
+    let ended = false;
+    return {
+      end: () => {
+        if (ended) return;
+        ended = true;
+        takeovers.delete(hold);
+        finish();
+      },
+    };
+  }
+
   /** Every change that is not on the disk: it waits, is being written, was refused
    *  by the disk or is held. `isNew` when no write of it was tried. */
   const unsavedChanges = () => [...changes.values()].map((change) => ({
@@ -1423,7 +1453,7 @@ export function createDrawingFiles(disk: {
 
   return {
     open: openFile, changedOnDisk, giveBack, handBack, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, othersEnd, refuse, relocate,
-    replaced, resume, saveAll, saveFile, silence, takeOver, tellAgain, trySave, unsaved, unsavedChanges, useDisk, waiting,
+    replaced, resume, saveAll, saveFile, silence, takeOver, tellAgain, trySave, holdQuiet, unsaved, unsavedChanges, useDisk, waiting,
   };
 }
 

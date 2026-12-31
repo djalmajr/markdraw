@@ -3,11 +3,12 @@
 // refusal is told once for a whole batch: several refused files at once
 // are one notice with how many, not one for each.
 
-/** Why an outside file did not open. */
+/** What `openFileByAbsolutePath` answers for a file asked from outside.
+ *  "told": the thing did not open, and the person was already told why by
+ *  the flow that refused it — the folder that cannot be read says so itself,
+ *  with its name and reason (MRK-397): the batch reporter adds nothing. */
 export type ExternalOpenReason = "type" | "hidden" | "missing" | "unreadable";
-
-/** What `openFileByAbsolutePath` answers for a file asked from outside. */
-export type ExternalOpenResult = boolean | ExternalOpenReason;
+export type ExternalOpenResult = boolean | ExternalOpenReason | "told";
 
 export interface ExternalOpenRefusal {
   path: string;
@@ -21,9 +22,10 @@ export function externalRefusalName(path: string): string {
 }
 
 /** The refusal of an outside open, or null when the file opened. A plain
- *  `false` (the tab did not come up) is a file that cannot be read. */
+ *  `false` (the tab did not come up) is a file that cannot be read. "told"
+ *  refused itself, with the reason: no refusal is recorded. */
 export function refusalFromResult(path: string, result: ExternalOpenResult): ExternalOpenRefusal | null {
-  if (result === true) return null;
+  if (result === true || result === "told") return null;
   if (result === false) return { path, reason: "unreadable" };
   return { path, reason: result };
 }

@@ -37,6 +37,7 @@ Começar a usar o Markdraw numa pasta de notas existente.
 2. **Escolher a pasta `apps/desktop/e2e/fixtures/sample-workspace`** → a árvore lista `notes.md`, `guide.adoc`, `diagramas/` e `media/`; o painel mostra "Select a file".
 3. **Clicar em `notes.md` na árvore** → a aba abre e a prévia renderiza o frontmatter e os títulos.
 4. Variação: **cancelar o seletor** → permanece na área de soltar; **soltar a pasta sobre a janela** → mesmo resultado; pasta sem arquivos suportados → "No supported files found".
+5. Variação: **escolher ou soltar uma pasta que o disco não deixa ler** → um único aviso diz o nome da pasta e o motivo em palavras simples (sem permissão, não está mais lá, o disco não respondeu, ou o que o sistema respondeu), e a tela fica exatamente como estava (MRK-397).
 
 ## Resultado esperado
 Os arquivos da fixture ficam visíveis na árvore e a nota é renderizada. O seletor nativo é o único trecho fora da webview, por isso o fluxo é parcial.

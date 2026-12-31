@@ -101,6 +101,18 @@ interface FolderDeps {
    *  A folder that was already open publishes nothing, so it does not
    *  hear again. */
   onRootOpened?: (root: string) => void;
+  /** MRK-397: a folder the person chose — the dialog, a drop, "Recent", the
+   *  command line — did not open, or an open one did not answer when the
+   *  person asked for a refresh (`again`): no permission, no longer there,
+   *  the disk did not answer, or what the system said. The host tells the
+   *  person its name with the reason in plain words (app.tsx toasts it);
+   *  without one, folder.ts only logs it. Only the opens asked for tell:
+   *  restores of the last session never call it, a caller that tells about
+   *  the file or the link itself asks for no notice (openFolderPath's
+   *  `tell: false`), and the reads the app does by themselves stay quiet
+   *  until the NEWEST reading of the folder fails and the person had asked
+   *  for one (MRK-397). */
+  onRootOpenFailed?: (error: unknown, rootId: string, again: boolean) => void;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -208,7 +220,7 @@ const joined = (folder: string, path: string) => path ? `${folder}/${path}` : fo
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, openedFolders: openedFoldersOf, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened } = deps;
+  const { rootPaths, setRootPaths, state, watcher, openedFolders: openedFoldersOf, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened, onRootOpenFailed } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -534,8 +546,14 @@ export function createFolder(deps: FolderDeps) {
     if (entries !== root.entries) state.updateRootEntries(rootId, entries);
   }
 
-  async function openFolderPath(path: string): Promise<boolean> {
-    return (await openRootPath(path)) === "opened";
+  /** Opens `path` as a workspace. With `tell: false` the caller answers for
+   *  itself — it tells the person about the file or the link whose folder
+   *  this is (dnd.ts, an outside file, a recent file, a link): a folder that
+   *  then does not open says nothing on top of what the caller says
+   *  (MRK-397). Without the option the notice of the folder is the one
+   *  notice of the action. */
+  async function openFolderPath(path: string, { tell = true }: { tell?: boolean } = {}): Promise<boolean> {
+    return (await openRootPath(path, { tell })) === "opened";
   }
 
   /** Why a root did not open. `missing` is the directory confirmed gone from
@@ -572,7 +590,7 @@ export function createFolder(deps: FolderDeps) {
 
   async function openRootPath(
     path: string,
-    { restore = false }: { restore?: boolean } = {},
+    { restore = false, tell = true }: { restore?: boolean; tell?: boolean } = {},
   ): Promise<OpenRootOutcome> {
     // Normalize to forward slashes so Windows paths match the events emitted
     // by the Rust watcher (which also normalizes slashes).
@@ -653,14 +671,28 @@ export function createFolder(deps: FolderDeps) {
       onRootOpened?.(path);
       return "opened";
     } catch (e) {
-      if (e === rootUpdateRejected) return "rejected";
+      if (e === rootUpdateRejected) {
+        // The registry refused the snapshot of a folder the person chose: it
+        // did not open either, and the person hears it with the same notice.
+        // A restore keeps its entry silently, as the branch below; a caller
+        // that tells about the file itself passes `tell: false`.
+        if (!restore && tell) onRootOpenFailed?.(new Error("Could not update MCP workspaces"), path, false);
+        return "rejected";
+      }
       const missing = restore
         ? (e as { missingRoot?: boolean }).missingRoot === true
         : isNotFound(e);
       // A root that vanished between sessions is expected during a restore:
       // drop it from the list without surfacing an error the user cannot act on.
-      if (!restore) console.error("Failed to open directory:", e);
-      else if (!missing) console.warn("Could not reopen a saved folder:", e);
+      if (!restore) {
+        console.error("Failed to open directory:", e);
+        // MRK-397: the person chose this folder; one notice names it and says
+        // why in plain words. The screen stays as it was: no root was touched.
+        // A caller that tells about a file or a link itself passed `tell:
+        // false`: it says what the person heard before this notice
+        // existed, and the folder adds nothing.
+        if (tell) onRootOpenFailed?.(e, path, false);
+      } else if (!missing) console.warn("Could not reopen a saved folder:", e);
       return missing ? "missing" : "failed";
     } finally {
       state.setLoading(false);
@@ -762,14 +794,31 @@ export function createFolder(deps: FolderDeps) {
    *  it and answer as it does. */
   const inflightReads = new Map<string, Promise<boolean>>();
 
+  /** Folders whose reading the person asked for (Refresh Workspace, an
+   *  option) and whose answer has not come yet. The one notice of a failed
+   *  reading goes with the outcome of the NEWEST read of the folder, whichever
+   *  request that read answers: an overtaken read never tells by itself, and a
+   *  request answered by a newest read that worked is silent (MRK-397). */
+  const readsAsked = new Set<string>();
+
   /** One read of a root. The last request wins: every read supersedes
    *  the ones still in flight, so an older answer (without a folder
    *  opened since, or with an option that has changed) never publishes
    *  over a newer one. An overtaken read waits for the newest read of
-   *  the root and answers as it does. */
-  function refreshRootOnce(rootId: string, includeHiddenEntries: boolean, respectGitignore: boolean): Promise<boolean> {
+   *  the root and answers as it does — and tells nothing by itself. With
+   *  `told`, the person asked for a reading of this root (Refresh
+   *  Workspace, an option): if the newest read of it then fails, that
+   *  one tells, once, whoever asked for it — including a read the app
+   *  did by itself after a change on the disk, when a person's ask is
+   *  still unanswered; a newest read that worked tells nothing. */
+  function refreshRootOnce(rootId: string, includeHiddenEntries: boolean, respectGitignore: boolean, told = false): Promise<boolean> {
     const rootPath = rootPaths().get(rootId);
-    if (!rootPath) return Promise.resolve(false);
+    if (!rootPath) {
+      readsAsked.delete(rootId);
+      return Promise.resolve(false);
+    }
+    // The ask outlives this read: the newest read answers for it.
+    if (told) readsAsked.add(rootId);
     // Pin the per-doc target BEFORE the await so the cleanup below
     // writes to the same pane that observed the stale selectedFile.
     // The AppState proxy resolves `paneManager.activePane()` on each
@@ -796,9 +845,25 @@ export function createFolder(deps: FolderDeps) {
         const shown = targetPane.selectedFile();
         state.updateRootEntries(rootId, entries);
         await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
+        // The newest read answered: whatever the person had asked is told
+        // by this success — by saying nothing.
+        readsAsked.delete(rootId);
         return true;
       } catch (e) {
         console.error("Failed to refresh root:", e);
+        // The notice belongs to the newest reading: one overtaken by a newer
+        // read (or by the folder being closed and reopened) answers as that
+        // one does — false when it failed — and tells nothing by itself: the
+        // newest one answers for the person's ask, whoever asked for it.
+        if (generation !== treeGeneration(rootId)) {
+          const newest = inflightReads.get(rootId);
+          if (newest && newest !== promise) await newest.catch(() => false);
+          return false;
+        }
+        // The newest read failed: it tells once, and only if the person
+        // asked for a reading — in the words of a reading, not an opening
+        //.
+        if (readsAsked.delete(rootId)) onRootOpenFailed?.(e, rootId, true);
         return false;
       }
     })();
@@ -816,14 +881,18 @@ export function createFolder(deps: FolderDeps) {
    * Re-read every workspace root from disk, with the values given
    * (the option toggles pass the new one). The newest read of each
    * root wins, and uses the newest values: an overtaken call waits
-   * for it, as `refreshRootOnce` does.
+   * for it, as `refreshRootOnce` does. With `told` the person asked
+   * for this (Refresh Workspace, an option): each root whose read
+   * fails tells it once, and the tree of the roots that did not
+   * answer stays as it was.
    */
   async function refreshAllRoots({
     includeHiddenEntries = state.showHiddenEntries(),
     respectGitignore = state.respectGitignore(),
+    told = false,
   } = {}) {
     await Promise.allSettled(Array.from(rootPaths().keys()).map((rootId) =>
-      refreshRootOnce(rootId, includeHiddenEntries, respectGitignore),
+      refreshRootOnce(rootId, includeHiddenEntries, respectGitignore, told),
     ));
   }
 
@@ -847,6 +916,9 @@ export function createFolder(deps: FolderDeps) {
         wanted.delete(rootId);
       }, (next) => {
         supersedeTreeReads(rootId);
+        // A pending ask for a reading died with the folder: no notice is
+        // owed for a root that is not open any more.
+        readsAsked.delete(rootId);
         // The expansion store prunes the closed root itself (AppShell).
         state.removeRoot(rootId);
         if (next.size === 0) void watcher.destroy();

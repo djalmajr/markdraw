@@ -1537,6 +1537,9 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
       proposeAiEdit: unused,
       applyExcalidrawMermaid: unused,
       generateExcalidrawDiagram: unused,
+      // `getAITools` wires the queue's hold into the tool deps (MRK-328); no
+      // tool of these tests edits a drawing, so the hold is never asked for.
+      drawingFiles: { holdQuiet: unused },
     };
     // `state.paneManager` is read only by the outline of a drawing.
     (scope.state as Record<string, unknown>).paneManager = {

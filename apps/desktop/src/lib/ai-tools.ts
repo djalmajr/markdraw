@@ -16,6 +16,7 @@ import { mapStrings } from "@markdraw/ai/secret-vault.ts";
 import type { Span } from "@markdraw/ai/secret-forms.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
+import { fileKind } from "@markdraw/core/utils.ts";
 
 /** Filesystem bridge for the creation/read tools. Paths are workspace-relative
  *  and validated by the Rust side (rejects `..`/absolute paths, creates parent
@@ -118,6 +119,14 @@ export interface InProcessToolDeps {
    *  way out, so the model only ever echoes placeholders). Omitted -> strings
    *  pass through unchanged. */
   restoreSecretsIn?: (s: string) => string;
+  /** Takes the turn on the drawing file at this ABSOLUTE path, as long as an
+   *  action on a file waits, and answers with the key that gives it back —
+   *  or nothing when a write that was running did not end (MRK-328): the
+   *  edit is then refused and the file left free. `app__edit_file` takes it
+   *  before it reads a `.excalidraw` and holds it through the write, so a
+   *  diagram generation that starts meanwhile waits, and neither order loses
+   *  a text. Omitted -> hosts without drawing files make no check. */
+  holdDrawingWrite?: (absPath: string) => Promise<{ end: () => void } | undefined>;
   /** Scrub secrets out of outbound text the fs bridge does NOT cover (search
    *  result lines, the Excalidraw scene outline) before it reaches the model.
    *  It remembers the secrets it saw: a piece of one is taken out later too.
@@ -1002,6 +1011,29 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
+        // MRK-328: the edit takes its turn on the drawing file BEFORE it reads
+        // it and gives it back on every way out — an error, a refusal, a
+        // nothing-to-do. A diagram generation that starts meanwhile waits
+        // for the turn, as every action on the file does, and composes from
+        // the text this edit wrote: both orders end with both. When a write
+        // that was running does not end, refuse with a reason the model can
+        // act on: nothing is written or lost. The turn goes on the file that
+        // will be written — `read.rel`, which a fallback may place elsewhere
+        // than the path asked for.
+        const drawing = deps.holdDrawingWrite !== undefined && fileKind(path) === "excalidraw";
+        const held: Array<{ end: () => void }> = [];
+        const busy = {
+          status: "error",
+          message:
+            `A diagram is being generated for ${path} and its write did not end in time. ` +
+            "Nothing was written, and your edit is not lost by waiting: the user can retry the same call.",
+        };
+        try {
+        if (drawing) {
+          const turn = await deps.holdDrawingWrite!(`${resolved.root.path}/${resolved.rel}`);
+          if (!turn) return busy;
+          held.push(turn);
+        }
         // Edits write back through `read.rel` — the path the read actually
         // resolved — so a fallback-located file is edited in place, never a
         // phantom sibling at the literal (missing) path.
@@ -1011,6 +1043,11 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             status: "error",
             message: `File not found: ${path}. Use app__list_files to discover valid paths, or app__create_file for a new file.`,
           };
+        }
+        if (drawing && `${resolved.root.path}/${read.rel}` !== `${resolved.root.path}/${resolved.rel}`) {
+          const turn = await deps.holdDrawingWrite!(`${resolved.root.path}/${read.rel}`);
+          if (!turn) return busy;
+          held.push(turn);
         }
         const raw = read.content;
         // The prefix fallback edited another path than the one asked for.
@@ -1081,6 +1118,12 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (lost) return { status: "error", message: lost };
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
         return { path, replacements: occurrences, status: "edited", ...edited };
+        } finally {
+          // The turn goes back on every way out: a generation of this
+          // file that arrived meanwhile then reads what the edit wrote, and a
+          // refused or failed edit leaves the file free for the next one.
+          for (const turn of held) turn.end();
+        }
       },
     };
 
