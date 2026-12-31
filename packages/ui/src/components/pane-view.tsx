@@ -18,6 +18,7 @@ import type { EditorHistory } from "../composables/create-editor-history-store.t
 import type { FocusablePane } from "./pane-focus.ts";
 import { moveFocus } from "./palette-focus.tsx";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
@@ -675,6 +676,43 @@ export function PaneView(props: PaneViewProps) {
     setEditorScrollToLineVersion((v) => v + 1);
   };
 
+  // A result of "Search in files…" chosen for a document this pane is opening
+  // in Preview (MRK-419). The jump waits for that document's page in `<Preview>`
+  // — the same way a heading jump waits — and this owner signal lives only
+  // until it is applied or the document it belongs to is not the one on the
+  // screen anymore.
+  const [pendingFindJump, setPendingFindJump] = createSignal<FindInFilesJump | null>(null);
+  (pane() as PaneStore & {
+    setFindInFilesJump?: (jump: FindInFilesJump) => void;
+  }).setFindInFilesJump = (jump) => {
+    // A file the preview does not render as text (an image, a PDF, a drawing,
+    // an HTML page) opens without a bar (MRK-419 S8).
+    if (fileKind(jump.path) !== "document") return;
+    setPendingFindJump(jump);
+  };
+  // The jump is of the document it was asked for. While that one is still on
+  // its way, another becoming the document on the screen takes the jump out:
+  // it must never be paid by the file that came in between. And a jump whose
+  // tab closed has nothing left to wait for.
+  createEffect(
+    () => {
+      const jump = pendingFindJump();
+      if (!jump) return null;
+      return {
+        jump,
+        file: pane().selectedFile(),
+        rootId: docRootId(),
+        hasTab: pane().tabs.findTabByFile(jump.path, jump.rootId) !== undefined,
+      };
+    },
+    (place) => {
+      if (!place) return;
+      const { jump, file, rootId, hasTab } = place;
+      if (file && (file.path !== jump.path || rootId !== jump.rootId)) setPendingFindJump(null);
+      else if (!file && !hasTab) setPendingFindJump(null);
+    },
+  );
+
   function defaultContent() {
     return (
       <Show
@@ -726,6 +764,13 @@ export function PaneView(props: PaneViewProps) {
           pendingFragment={pendingFragment()}
           pendingHeadingText={s.pendingHeadingText()}
           onHeadingHandled={() => s.setPendingHeadingText(null)}
+          pendingFindJump={pendingFindJump()}
+          currentRootId={docRootId()}
+          sourceText={pane().editorContent()}
+          onFindJumpHandled={() => setPendingFindJump(null)}
+          onFindJumpDiscarded={(jump) => {
+            if (untrack(pendingFindJump) === jump) setPendingFindJump(null);
+          }}
           onHeadingDiscarded={(heading) => {
             if (untrack(s.pendingHeadingText) === heading) s.setPendingHeadingText(null);
           }}
