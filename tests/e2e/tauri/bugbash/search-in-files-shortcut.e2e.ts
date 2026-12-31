@@ -3,7 +3,7 @@
 // search panel is unreachable" — the explore could not press
 // Ctrl+Shift+F (the tauri engine refused every Ctrl/Cmd combination
 // except select-all) and read the minimal banner Menu (Open Folder,
-// Open Recent, Window, Settings, Check for updates) as proof that
+// Open Recent, Window, Settings, Check for Updates) as proof that
 // no workspace search exists. Verdict: ENGINE ARTIFACT, fixed in
 // this slice; not an app defect. The feature exists and is
 // shortcut-first by design: Ctrl+Shift+F toggles the panel

@@ -124,7 +124,7 @@ async function expectOutline(
     entries.some((entry) => entry.includes("title:") || entry.includes("tags:")),
   ).toBe(false);
   await expect(
-    screen.getByText("No headings found in this document."),
+    screen.getByText("No headings in this document"),
   ).toHaveCount(0, { timeout: 10_000 });
 }
 

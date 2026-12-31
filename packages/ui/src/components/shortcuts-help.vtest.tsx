@@ -83,13 +83,17 @@ describe("ShortcutsHelp", () => {
   });
 
   it.each([
-    ["mac", "⌘+⌫"],
-    ["other", "Del"],
-  ] as const)("tells the key of the tree for Move to Trash among the ones of File: %s", (platform, keys) => {
+    ["mac", "New File", "⌘+N"],
+    ["other", "New File", "Ctrl+N"],
+    ["mac", "New Folder", "⌘+⇧+N"],
+    ["other", "New Folder", "Ctrl+Shift+N"],
+    ["mac", "Move to Trash", "⌘+⌫"],
+    ["other", "Move to Trash", "Del"],
+  ] as const)("tells the key of the tree among the ones of File, on %s: %s, %s", (platform, name, keys) => {
     render(() => <ShortcutsHelp open onClose={() => {}} platform={platform} />);
     const file = screen.getByText("File").closest("section")!;
-    const rows = [...file.querySelectorAll("li")].filter((el) => el.textContent!.startsWith("Move to Trash"));
+    const rows = [...file.querySelectorAll("li")].filter((el) => el.textContent!.startsWith(name));
     expect(rows.map((el) => el.querySelector(".shortcuts-help-keys")!.textContent)).toEqual([keys]);
-    expect(screen.getAllByText("Move to Trash")).toHaveLength(1);
+    expect(screen.getAllByText(name)).toHaveLength(1);
   });
 });

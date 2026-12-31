@@ -28,9 +28,9 @@ export const GROUP_TITLE_KEYS: Record<ShortcutGroup, string> = {
   Help: "shortcuts_section_help",
 };
 
-/** A key of the tree. Settings lists the catalog only: it cannot change there. */
+/** The keys of the tree. Settings lists the catalog only: they cannot change there. */
 const TREE_SHORTCUTS = FIXED_SHORTCUTS
-  .filter((s) => s.id === "tree.moveToTrash")
+  .filter((s) => ["tree.newFile", "tree.newFolder", "tree.moveToTrash"].includes(s.id))
   .map((s): ShortcutDescriptor => ({ ...s, group: "File" }));
 
 /** The caps the menu of a row shows for the same keys. */
