@@ -166,23 +166,30 @@ describe("measurePaperWidths", () => {
 
     measurePaperWidths([doc]);
 
-    const read = (id: string) => ["--paper-word", "--paper-share-wide", "--paper-share-middle", "--paper-share-narrow", "--paper-table-around"]
+    const read = (id: string) => ["--paper-word", "--paper-share-wide", "--paper-share-middle", "--paper-share-narrow", "--paper-share-third", "--paper-table-around"]
       .map((name) => doc.querySelector<HTMLElement>(`#${id}`)!.style.getPropertyValue(name));
-    // 128px are around the table: 512, 312 and 172px are left of each sheet. Each short
+    // 128px are around the table: 512, 312, 172 and 72px are left of each sheet. Each short
     // one has its 81px while a third of the room is more, and the path has the rest.
-    expect(read("short")).toEqual(["81px", "0.1582", "0.2596", "0.3333", "128px"]);
-    expect(read("path")).toEqual(["1441px", "0.6836", "0.4808", "0.3333", "128px"]);
-    expect(read("other")).toEqual(["81px", "0.1582", "0.2596", "0.3333", "128px"]);
-    expect(read("both")).toEqual(["1522px", "0.8418", "0.7404", "0.6667", "128px"]);
+    expect(read("short")).toEqual(["81px", "0.1582", "0.2596", "0.3333", "0.3333", "128px"]);
+    expect(read("path")).toEqual(["1441px", "0.6836", "0.4808", "0.3333", "0.3333", "128px"]);
+    expect(read("other")).toEqual(["81px", "0.1582", "0.2596", "0.3333", "0.3333", "128px"]);
+    expect(read("both")).toEqual(["1522px", "0.8418", "0.7404", "0.6667", "0.6667", "128px"]);
   });
 
   it("the style of the paper takes the parts of the widest sheet that fits", () => {
     const css = readFileSync(resolve(process.cwd(), "src/styles/index.css"), "utf8");
     const takes = (name: string) => `.doc-body table[data-paper-measured] :is(th, td) { --paper-share: var(--paper-share-${name}); }`;
-    expect(Object.keys(SHEETS)).toEqual(["narrow", "middle", "wide"]);
+    expect(Object.keys(SHEETS)).toEqual(["third", "narrow", "middle", "wide"]);
+    // The room that Chrome gives on paper to three documents beside each other, to two,
+    // and to one on A5 and on A4. A width over the real one breaks the short words.
+    expect(SHEETS.third).toBeLessThanOrEqual(211);
+    expect(SHEETS.narrow).toBeLessThanOrEqual(328);
+    expect(SHEETS.middle).toBeLessThanOrEqual(447);
+    expect(SHEETS.wide).toBeLessThanOrEqual(681);
     // In this order, for the last one that applies is the one that counts.
     expect(css.replace(/\s+/g, " ")).toContain([
-      takes("narrow"),
+      takes("third"),
+      `@container (min-width: ${SHEETS.narrow}px) { ${takes("narrow")} }`,
       `@container (min-width: ${SHEETS.middle}px) { ${takes("middle")} }`,
       `@container (min-width: ${SHEETS.wide}px) { ${takes("wide")} }`,
     ].join(" "));
@@ -296,6 +303,24 @@ describe("measurePaperWidths", () => {
     expect(word("chinese")).toBe("61px");
     expect(word("formula")).toBe("61px");
     expect(asked).toEqual(["connection-timeout", "a-b"]);
+  });
+
+  it("a name with a part in bold is one name, and the ones of two lines of text are two", () => {
+    const { doc } = article(["<code>connection-<b>timeout</b></code>", "<div>one-</div><div>two</div>", "one-<br>two", "<b>a</b> b-<i>c</i>"]
+      .map((cell) => `<div class="table-wrapper"><table><tbody><tr><td>${cell}</td></tr></tbody></table></div>`).join(""));
+    for (const td of doc.querySelectorAll("td")) box(td, 0, 10);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => (
+      { fontSize: "16px", display: el.localName === "div" ? "block" : "inline", ...(el.localName === "code" ? { paddingLeft: "3px", paddingRight: "4px" } : {}) } as CSSStyleDeclaration
+    ));
+    // Each letter has 10px.
+    vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+      return [{ width: 10 * (this.endOffset - this.startOffset) }] as unknown as DOMRectList;
+    });
+
+    measurePaperWidths([doc]);
+
+    // 18 letters and the 7px of the code; "one-"; "one-"; "b-c". 1px more for the engine.
+    expect([...doc.querySelectorAll("td")].map((td) => td.style.getPropertyValue("--paper-word"))).toEqual(["188px", "41px", "41px", "31px"]);
   });
 
   it("sharesOf gives all that is asked while there is room, and never more than the sheet", () => {

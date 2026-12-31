@@ -27,11 +27,11 @@ export const MAX_CELLS = 20_000;
 /** How many places of the grid the cells may take in all, with their spans. */
 const MAX_PLACES = 200_000;
 /** The widths that the columns are shared for, in px, each a little under a real
- *  one: two documents beside each other, an A5 sheet, an A4 or Letter one. The sheet
+ *  one: three documents beside each other, two, an A5 sheet, an A4 or Letter one. The sheet
  *  is chosen later, so the parts of all of them are written, and the style of the
  *  paper takes the ones of the widest that fits (`@container` in `index.css`). What
  *  is left over goes to the columns that have more to show. */
-export const SHEETS = { narrow: 300, middle: 440, wide: 640 } as const;
+export const SHEETS = { third: 200, narrow: 300, middle: 440, wide: 640 } as const;
 /** The size of the text on paper: 12pt, in `@media print` of `asciidoc.css`. The
  *  one on the screen is chosen by the person. */
 export const PAPER_FONT = 16;
@@ -133,28 +133,53 @@ const HYPHENED = /[-\u2010]/;
 const NO_SPACES = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
 
 /** The width of the longest name with a hyphen in the cell, with what is around it
- *  there, as the padding of a code; 0 with none. */
+ *  there, as the padding of a code; 0 with none. A name can have a part in bold: the
+ *  texts of one line of text are read together. */
 function widestHyphened(cell: HTMLTableCellElement): number {
   if (!HYPHENED.test(cell.textContent ?? "")) return 0;
+  const texts: { text: Text; start: number }[] = [];
+  let all = "";
+  let block: Element | undefined;
+  const nodes = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  while (nodes.nextNode()) {
+    const node = nodes.currentNode;
+    if (node instanceof Text) {
+      const its = blockOf(node, cell);
+      if (its !== block) all += " ";
+      block = its;
+      texts.push({ text: node, start: all.length });
+      all += node.data;
+    } else if ((node as Element).localName === "br") all += " ";
+  }
   let widest = 0;
-  const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  let first = 0;
   const range = document.createRange();
-  while (texts.nextNode()) {
-    const text = texts.currentNode as Text;
-    if (!HYPHENED.test(text.data)) continue;
-    let beside: number | undefined;
-    for (const { 0: name, index } of text.data.matchAll(/\S+/g)) {
-      if (!HYPHENED.test(name) || NO_SPACES.test(name)) continue;
-      range.setStart(text, index);
-      range.setEnd(text, index + name.length);
-      const width = Array.from(range.getClientRects()).reduce((sum, line) => sum + finite(line.width), 0);
+  for (const { 0: name, index } of all.matchAll(/\S+/g)) {
+    if (!HYPHENED.test(name) || NO_SPACES.test(name)) continue;
+    const end = index + name.length;
+    while (texts[first]!.start + texts[first]!.text.length <= index) first++;
+    let width = 0;
+    let beside = 0;
+    for (let i = first; i < texts.length && texts[i]!.start < end; i++) {
+      const { text, start } = texts[i]!;
+      range.setStart(text, Math.max(0, index - start));
+      range.setEnd(text, Math.min(text.length, end - start));
+      const lines = Array.from(range.getClientRects()).reduce((sum, line) => sum + finite(line.width), 0);
       // A formula is hidden here, and has a copy of its source.
-      if (width === 0) break;
-      beside ??= besideText(text, cell);
-      widest = Math.max(widest, width + beside);
+      if (lines === 0) continue;
+      width += lines;
+      beside = Math.max(beside, besideText(text, cell));
     }
+    widest = Math.max(widest, width + beside);
   }
   return widest;
+}
+
+/** The box whose lines have this text. */
+function blockOf(text: Text, cell: Element): Element {
+  let el = text.parentElement!;
+  while (el !== cell && /^(inline|contents|$)/.test(getComputedStyle(el).display ?? "")) el = el.parentElement!;
+  return el;
 }
 
 function besideText(text: Text, cell: Element): number {

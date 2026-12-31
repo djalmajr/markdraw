@@ -5071,7 +5071,13 @@ kbd.shortcuts-help-key {
 
   /* The widths are the ones of `SHEETS` in `paper-width.ts`. */
   .doc-body table[data-paper-measured] :is(th, td) {
-    --paper-share: var(--paper-share-narrow);
+    --paper-share: var(--paper-share-third);
+  }
+
+  @container (min-width: 300px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-narrow);
+    }
   }
 
   @container (min-width: 440px) {
