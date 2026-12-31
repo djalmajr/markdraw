@@ -105,16 +105,18 @@ export function runTreePaste(
 
 /** Platform-conventional rename shortcut, formatted for display in menus. */
 const RENAME_SHORTCUT_LABEL = IS_MAC ? "⌘↵" : "F2";
-/** Copy-path shortcut: ⇧⌘C on macOS, Alt+Shift+C elsewhere. */
-const COPY_SHORTCUT_LABEL = IS_MAC ? "⇧⌘C" : "Alt+Shift+C";
+/** Copy-path shortcut: ⇧⌘C on macOS, Alt+Shift+C elsewhere. The labels the
+ *  row menu shows are the ones the workspace menu shows too (MRK-83): one
+ *  source for both, so a hint can never say a key the tree does not answer. */
+export const COPY_SHORTCUT_LABEL = IS_MAC ? "⇧⌘C" : "Alt+Shift+C";
 /** Cut / Copy / Paste (move clipboard) and create / trash shortcut labels. */
 const CUT_SHORTCUT_LABEL = IS_MAC ? "⌘X" : "Ctrl+X";
 const COPY_ENTRY_SHORTCUT_LABEL = IS_MAC ? "⌘C" : "Ctrl+C";
-const PASTE_SHORTCUT_LABEL = IS_MAC ? "⌘V" : "Ctrl+V";
-const NEW_FILE_SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
-const NEW_FOLDER_SHORTCUT_LABEL = IS_MAC ? "⇧⌘N" : "Ctrl+Shift+N";
-const ADD_TO_CHAT_SHORTCUT_LABEL = IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A";
-const REVEAL_SHORTCUT_LABEL = IS_MAC ? "⇧⌘R" : "Ctrl+Shift+R";
+export const PASTE_SHORTCUT_LABEL = IS_MAC ? "⌘V" : "Ctrl+V";
+export const NEW_FILE_SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
+export const NEW_FOLDER_SHORTCUT_LABEL = IS_MAC ? "⇧⌘N" : "Ctrl+Shift+N";
+export const ADD_TO_CHAT_SHORTCUT_LABEL = IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A";
+export const REVEAL_SHORTCUT_LABEL = IS_MAC ? "⇧⌘R" : "Ctrl+Shift+R";
 const TRASH_SHORTCUT_LABEL = IS_MAC ? "⌘⌫" : "Del";
 
 /** Middle-click affordance glyph shown next to "Open in New Tab". */
@@ -759,8 +761,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
   function rowIcon() {
     return (
       <>
+        {/* The chevron is the pointer's copy of what the row says and does: the row
+            itself carries `aria-expanded` and the keys that open the folder (MRK-144),
+            so the screen reader gets one stop per row, not two. */}
         <span
           class={`tree-icon ${isDirectory() ? "tree-chevron" : ""}`}
+          aria-hidden="true"
           onClick={(e) => { if (isDirectory()) handleChevronClick(e); }}
         >
           <Show when={isDirectory()}>

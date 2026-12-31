@@ -314,7 +314,8 @@ describe("FileTree with more than 300 rows", () => {
     tree.press("End");
     expect(tree.nav().querySelector<HTMLElement>(".tree-item.focused")?.dataset.path).toBe("d9/f9-39.md");
     tree.press("Home");
-    expect(tree.nav().querySelector<HTMLElement>(".tree-item.focused")?.dataset.path).toBe("d0");
+    // MRK-418/S3: the first row on the screen is the workspace's header.
+    expect(tree.nav().querySelector(".workspace-root-header.focused")).not.toBeNull();
     // Down through 1,000 rows: each key lands on the next row in data order,
     // even though almost none of them are on the page.
     for (let i = 0; i < 1000; i++) tree.press("ArrowDown");

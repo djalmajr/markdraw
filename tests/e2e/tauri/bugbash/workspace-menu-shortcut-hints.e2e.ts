@@ -1,14 +1,12 @@
 // Bugbash F15 (edit-save-document explore triage, 2026-12-16, phase 1
-// static): the root "Workspace actions" menu shows plain labels while
-// the file-level "More options" menu shows shortcut hints for the same
+// static): the root "Workspace actions" menu showed plain labels while
+// the file-level "More options" menu showed shortcut hints for the same
 // actions ("New FileCtrl+N", "Copy pathAlt+Shift+C", …). Verdict: app
-// defect (low, consistency). The file menu renders a
-// `<kbd class="menu-shortcut-kbd">` per entry
-// (packages/ui/src/components/file-tree-item.tsx, shortcut labels at
-// the top of the file); the root menu items are hand-written without
-// hints (packages/ui/src/components/file-tree.tsx, Workspace actions
-// DropdownMenuItems) although the same shortcuts work in the tree.
-// Expected failure until the root menu carries the same hints.
+// defect (low, consistency) — fixed under MRK-83: the root menu items
+// now carry the same `<kbd class="menu-shortcut-kbd">` hints, from the
+// same label constants the row menu renders (packages/ui/src/components/
+// file-tree-item.tsx), so a hint can never say a key the tree does not
+// answer. The expected failure (`fail`) is gone; the checks stay.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +58,6 @@ describe("bugbash F15 Workspace actions shortcut hints", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F15 app defect (low): Workspace actions menu omits the shortcut hints the file-level menu shows for the same actions",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
