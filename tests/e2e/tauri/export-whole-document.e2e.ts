@@ -98,6 +98,38 @@ describe("export-pdf: the whole document is on the paper (MRK-291)", () => {
   );
 });
 
+describe("export-pdf: what is wider than the sheet (MRK-299)", () => {
+  test(
+    "export-pdf: a big formula and a long path fit their columns, the words beside them are whole, and the screen stays as it was",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace }) => {
+      const terms = Array.from({ length: 40 }, (_, i) => `d_{${i + 10}}`).join("+");
+      const path = "packages_ui_src_components_preview_very_long_folder_name_another_folder_name_create_preview_document_state";
+      writeFileSync(join(workspace, "wide.md"), [
+        "Start of the document",
+        `$$\\frac{${terms}}{2}$$`,
+        "| Name | Meaning | Formula | File | Unit |\n|---|---|---|---|---|",
+      ].join("\n\n") + `\n| average | arithmetic | $\\frac{${terms}}{2}$ | ${path} | seconds |\n\nEnd of the document\n`);
+      await screen.getByRole("navigation").getByText("wide.md").tap();
+      await expect(screen.getByRole("article").getByText("End of the document")).toBeVisible();
+      const scrolled = () => tauri.evalJs("(() => document.querySelector('article.doc-body .table-wrapper').scrollLeft)()").then(Number);
+      await tauri.evalJs("(() => { document.querySelector('article.doc-body .table-wrapper').scrollLeft = 120; })()");
+      expect(await scrolled()).toBe(120);
+
+      await takeThePaper(tauri);
+      await screen.getByRole("button", "Menu").tap();
+      await screen.getByRole("menuitem", "Export PDF").tap();
+      const words = (await printedPages(await paper(tauri))).flat();
+      for (const word of ["Start", "Name", "Meaning", "Formula", "File", "Unit", "average", "arithmetic", "seconds", "End"]) expect(words).toContain(word);
+      const text = words.join("");
+      expect(text.replace(/[^a-z_]/g, "")).toContain(path);
+      // The first and the last term of each of the two.
+      for (const term of ["10", "49"]) expect(text.split(term)).toHaveLength(3);
+      expect(await scrolled()).toBe(120);
+    },
+  );
+});
+
 describe("export-pdf: the document is ready when it is printed (MRK-298)", () => {
   test(
     "export-pdf: the text typed just before is on the paper",
