@@ -8,6 +8,7 @@ import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
 import { findInApp } from "../lib/app-elements.ts";
 import { heldText } from "../lib/held-address.ts";
+import { measurePaperWidths } from "../lib/paper-width.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
   createEditorHistoryStore,
@@ -2636,6 +2637,9 @@ export function createAppState(config: AppStateConfig) {
           : { title: m.export_source_title({ name }), description: m.export_source_description(), variant: "warning", duration: 15_000 });
       }
       preparePaper(asked, source);
+      // The sheet is chosen in the dialog, so the measure only gives CSS the
+      // natural widths; the print rules fit them to whatever paper comes out.
+      measurePaperWidths(onPaper().map((pane) => paneElement(pane)).filter((el): el is HTMLElement => !!el));
       // The theme stays as it is: the light colours of the paper are rules of
       // the style sheet, which do not depend on when the paper is drawn.
       await config.printPage?.();
