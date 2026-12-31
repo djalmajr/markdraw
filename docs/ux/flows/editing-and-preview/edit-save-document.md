@@ -79,6 +79,7 @@ Corrigir um trecho de uma nota e manter a correção.
 12. Variação: **no Windows, digitar e pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`, com o foco no editor, na árvore, na conversa, em um diálogo ou em um desenho** → o app não é carregado de novo, e o texto não salvo continua na tela.
 13. Variação: em "Edit & Preview", **apagar todo o texto** → a prévia, o sumário e o contador de palavras ficam vazios, também em "Preview". **Clicar em "Undo"** → tudo volta.
 14. Variação: **olhar o contador de palavras na barra de status e editar** → ele conta o texto do documento, sem o sumário gerado, os blocos de código, as fórmulas do Markdown e os diagramas. O código no meio de uma frase e as fórmulas do AsciiDoc contam. Num arquivo `.html`, conta as palavras que a página mostra. Desfazer a edição traz o mesmo número de volta.
+15. Variação: **um desenho, fórmula ou caixa mais larga que o texto da prévia, em texto da esquerda para a direita ou da direita para a esquerda** → o que passa da largura rola dentro da própria caixa (no texto da direita para a esquerda, começando pela ponta direita), sem cortar o documento, e digitar ou mudar a largura do painel não move o texto que a pessoa está lendo.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

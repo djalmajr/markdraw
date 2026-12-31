@@ -189,8 +189,8 @@ import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { imageAddress } from "./lib/image-address.ts";
-import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
+import { imagePath } from "./lib/image-address.ts";
+import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
@@ -1759,6 +1759,11 @@ export function App() {
   // Find in Files (Cmd/Ctrl+Shift+F).
   const [findInFilesVisible, setFindInFilesVisible] = createSignal(false);
 
+  const imageBlobs = createBlobAddresses();
+  createEffect(() => [...rootPaths().values()], (open) => {
+    imageBlobs.dropWhere((path) => !open.some((root) => path.startsWith(`${root}/`)));
+  });
+
   // File watcher (watches current file + includes for content changes).
   // Also fires for our own autosave writes, so the refresh keeps unsaved edits.
   const ownWrites = createOwnWrites();
@@ -1766,7 +1771,9 @@ export function App() {
     void refreshWatchedFiles(eventPaths, "focused");
   });
   async function refreshWatchedFiles(eventPaths: readonly string[], source: "focused" | "recursive") {
-    drawingFiles.changedOnDisk(pathMatcher(eventPaths).matches);
+    const isChanged = pathMatcher(eventPaths).matches;
+    drawingFiles.changedOnDisk(isChanged);
+    void imageBlobs.renewWhere(isChanged);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
@@ -2514,9 +2521,17 @@ export function App() {
     }
   }
 
-  /** The address of an image that the document of `pane` shows. */
-  function resolveImageSrc(src: string, pane: PaneStore): string | null {
-    return imageAddress(src, pane, rootPaths());
+  /** The address of an image that the document of `pane` shows. Dot components
+   *  go through the confined byte read as a `blob:` URL, never through `asset:`. */
+  function resolveImageSrc(src: string, pane: PaneStore): string | Promise<string | null> | null {
+    const file = pane.selectedFile();
+    const root = rootPaths().get(documentRootId(pane) ?? "");
+    if (!file || !root) return null;
+    const path = imagePath(src, file.path);
+    if (path === null) return null;
+    const route = routeMediaAsset(root, path);
+    if (route.kind === "asset") return route.url;
+    return imageBlobs.get(`${root}/${path}`, route.load);
   }
 
   /**

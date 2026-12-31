@@ -4401,13 +4401,14 @@ kbd.shortcuts-help-key {
   }
 
   /* What is wider than the text scrolls in its own box, with its own size. The
-     attribute comes from `letWideContentScroll`, only for what does not fit. */
+     attribute comes from `measureWideContent`, only for what does not fit. */
   .doc-body .kroki {
     overflow-x: auto;
   }
 
   .doc-body [data-wide] {
     overflow-x: auto !important;
+    overflow-anchor: none;
     min-width: 0 !important;
     max-width: var(--wide-room, 100%) !important;
   }

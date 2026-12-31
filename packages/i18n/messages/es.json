@@ -324,6 +324,7 @@
   "toc_toggle_section": "Alternar sección",
   "toc_show_levels": "Mostrar {n} nivel",
   "toc_no_headings": "No se encontraron títulos en este documento.",
+  "toc_html_unreachable": "No se puede acceder a este título.",
   "update_available_title": "Actualización disponible",
   "update_available_subtitle": "Markdraw {version} está disponible (actual: {current}).",
   "update_available_no_notes": "No se publicaron notas de versión con esta actualización.",

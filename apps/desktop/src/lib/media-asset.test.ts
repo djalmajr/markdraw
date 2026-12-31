@@ -1,6 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import {
+  createBlobAddresses,
   fetchMediaBytes,
   fileAddress,
   hasDotComponent,
@@ -199,5 +200,85 @@ describe("fetchMediaBytes", () => {
     );
     expect(converted).toEqual(["/etc/.ssh/id.pdf"]);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("createBlobAddresses", () => {
+  const made: string[] = [];
+  const gone: string[] = [];
+  const { createObjectURL, revokeObjectURL } = URL;
+  beforeEach(() => {
+    made.length = gone.length = 0;
+    URL.createObjectURL = () => { made.push(`blob:${made.length}`); return made.at(-1)!; };
+    URL.revokeObjectURL = (url) => { gone.push(url); };
+  });
+  afterEach(() => { Object.assign(URL, { createObjectURL, revokeObjectURL }); });
+  const load = () => Promise.resolve(new Blob(["x"]));
+
+  it("gives the same address until the file changes", async () => {
+    const addresses = createBlobAddresses();
+    expect([await addresses.get("/w/.a/1.png", load), await addresses.get("/w/.a/1.png", load)]).toEqual(["blob:0", "blob:0"]);
+    addresses.dropWhere((path) => path === "/w/.a/1.png");
+    expect(await addresses.get("/w/.a/1.png", load)).toBe("blob:1");
+    expect(gone).toEqual(["blob:0"]);
+  });
+
+  it("keeps the last ones, and lets the bytes of the oldest go", async () => {
+    const addresses = createBlobAddresses(2);
+    for (const name of ["1", "2", "1", "3"]) await addresses.get(name, load);
+    await Promise.resolve();
+    expect(gone).toEqual(["blob:1"]);
+    expect(await addresses.get("1", load)).toBe("blob:0");
+  });
+
+  it("reads two at a time, and waits when the command is busy with another", async () => {
+    const addresses = createBlobAddresses();
+    let now = 0;
+    let most = 0;
+    const read = async () => {
+      now += 1;
+      most = Math.max(most, now);
+      await new Promise((done) => setTimeout(done, 5));
+      now -= 1;
+      return new Blob(["x"]);
+    };
+    const all = await Promise.all(["1", "2", "3", "4", "5"].map((name) => addresses.get(name, read)));
+    expect([new Set(all).size, most]).toEqual([5, 2]);
+    let refused = 0;
+    const busy = () => (refused++ === 0 ? Promise.reject({ code: "busy", message: "Too many reads in progress" }) : load());
+    expect(await addresses.get("6", busy)).toBe("blob:5");
+    expect(refused).toBe(2);
+  });
+
+  it("gives the new image to what shows the old one when the file changes", async () => {
+    const shown = [{ src: "" }, { src: "blob:of-another" }];
+    const addresses = createBlobAddresses(200, (url) => shown.filter((image) => image.src === url));
+    let reads = 0;
+    const read = () => { reads += 1; return load(); };
+    shown[0]!.src = await addresses.get("/w/.a/one.png", read);
+    await addresses.get("/w/.a/hidden.png", read);
+    await addresses.renewWhere((path) => path.startsWith("/w/.a/"));
+    // One that nobody shows is read only when a document asks for it.
+    expect([shown.map(({ src }) => src), reads]).toEqual([["blob:2", "blob:of-another"], 3]);
+    expect(gone.toSorted()).toEqual(["blob:0", "blob:1"]);
+    expect(await addresses.get("/w/.a/one.png", read)).toBe("blob:2");
+    await addresses.renewWhere((path) => path === "/w/.a/other.png");
+    expect(shown[0]!.src).toBe("blob:2");
+  });
+
+  it("leaves the image of a file that went away as it is", async () => {
+    const image = { src: "" };
+    const addresses = createBlobAddresses(200, (url) => (image.src === url ? [image] : []));
+    let isThere = true;
+    image.src = await addresses.get("1", () => (isThere ? load() : Promise.reject({ code: "unavailable" })));
+    isThere = false;
+    await addresses.renewWhere(() => true);
+    expect(image.src).toBe("blob:0");
+  });
+
+  it("asks again for a file that could not be read", async () => {
+    const addresses = createBlobAddresses();
+    await expect(addresses.get("1", () => Promise.reject(new Error("gone")))).rejects.toThrow("gone");
+    expect(await addresses.get("1", load)).toBe("blob:0");
   });
 });

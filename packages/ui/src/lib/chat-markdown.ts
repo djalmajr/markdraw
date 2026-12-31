@@ -84,7 +84,7 @@ function stripDocumentLocationSuffix(path: string): string {
 }
 
 // Only the declared allowlist may carry a scheme into an href: `http:`,
-// `https:` and `mailto:` (so `https://example.com/x/a.md` in code still
+// `https:`, `mailto:` and `tel:` (so `https://example.com/x/a.md` in code still
 // links, as it did before) plus a scheme-less relative document path.
 // Anything else carrying a scheme before the first `/` (`javascript:…`,
 // `data:…`, any case, possibly padded or split by whitespace/control
@@ -93,7 +93,7 @@ function stripDocumentLocationSuffix(path: string): string {
 // slashes here: WHATWG URL parsing with an http(s) base resolves `/\host`,
 // `\/host` and `\\host` as protocol-relative too. Checked on the compacted
 // value so padding cannot smuggle a scheme past the anchor.
-const ALLOWED_URL_SCHEMES = new Set(["http", "https", "mailto"]);
+const ALLOWED_URL_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
 
 function hasUrlScheme(path: string): boolean {
   const compact = path

@@ -903,6 +903,27 @@ describe("AiPanel", () => {
     expect(onOpenExternal).toHaveBeenCalledTimes(2);
   });
 
+  it("opens mailto: links of an answer the same way as a document, and no other scheme", () => {
+    const store = createAiChatStore({
+      getProvider: () => null,
+      initialMessages: [
+        { role: "assistant", content: "mail [ana](mailto:ana@example.test) or [phone](tel:+551199999999) or [ftp](ftp://example.test/a)" },
+      ],
+    });
+    const onOpenExternal = vi.fn();
+    const onNavigateDocument = vi.fn();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel="Mock" onOpenExternal={onOpenExternal} onNavigateDocument={onNavigateDocument} />
+    ));
+    const link = (name: string) => [...baseElement.querySelectorAll<HTMLAnchorElement>(".ai-markdown a")]
+      .find((one) => one.textContent === name)!;
+    expect(fire.click(link("ana"))).toBe(false);
+    expect(fire.click(link("phone"))).toBe(false);
+    expect(fire.click(link("ftp"))).toBe(false);
+    expect(onOpenExternal.mock.calls).toEqual([["mailto:ana@example.test"], ["tel:+551199999999"]]);
+    expect(onNavigateDocument.mock.calls).toEqual([]);
+  });
+
   it("routes document links from chat replies through workspace navigation", () => {
     const store = createAiChatStore({
       getProvider: () => null,

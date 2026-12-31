@@ -5,6 +5,7 @@ import { useDroppable } from "../lib/dnd/index.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, UNSUPPORTED_CONTENT, visiblePath } from "@markdraw/core/utils.ts";
+import { htmlPageOutline } from "../lib/html-fragment.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -102,7 +103,7 @@ export interface PaneViewProps {
   favorites?: FavoriteFile[];
   contentWrapper?: (content: JSX.Element) => JSX.Element;
   /** The pane is the one that shows the document, which can be the one without focus. */
-  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
   /** Resolve a workspace-relative file path into an asset URL the webview
    *  can load (desktop via `convertFileSrc`). Used by the media viewer to
    *  display images/PDFs. Returns null when the host can't resolve it. */
@@ -395,6 +396,23 @@ export function PaneView(props: PaneViewProps) {
     const f = pane().selectedFile();
     return !!f && fileKind(f.name) === "html";
   };
+  // The preview gives the outline of a document. A page has no preview of the app.
+  createEffect(
+    () => {
+      const file = pane().selectedFile();
+      if (!props.tocContainer || !file || !isHtml()) return null;
+      useLocale();
+      return { container: props.tocContainer, path: file.path, rootId: docRootId(), source: pane().editorContent() };
+    },
+    (page) => {
+      if (!page) return;
+      const outline = htmlPageOutline(page.source, m.toc_html_unreachable(), (fragment) => {
+        if (page.rootId) s.setPendingHtmlNavigation(pane().paneId, { rootId: page.rootId, path: page.path, fragment });
+      });
+      page.container.replaceChildren(...(outline ? [outline] : []));
+      s.setHasToc(!!outline);
+    },
+  );
   // asset:// URL of the file's directory (with a REAL trailing slash) so the
   // previewed HTML resolves its relative resources (CSS / images / links).
   //
@@ -678,6 +696,7 @@ export function PaneView(props: PaneViewProps) {
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
           search={pane().previewSearch}
+          imageSizes={pane().imageSizes}
           searchOpen={s.previewSearchOpen()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}

@@ -42,10 +42,12 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prefixC
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
+import type { ImageSize, ImageSizes } from "../composables/create-pane-store.ts";
+import { keepScroll, measureWideContent, rememberPlace, wrapDrawingsForScroll } from "../lib/wide-content.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -472,15 +474,38 @@ function setupMermaidBlocks(
  */
 function rewriteImageSources(
   container: HTMLElement,
-  resolve: (src: string) => string | null,
+  resolve: (src: string) => string | Promise<string | null> | null,
 ): void {
-  const imgs = container.querySelectorAll<HTMLImageElement>("img");
-  for (const img of imgs) {
+  const show = (img: HTMLImageElement, address: string | null) => {
+    if (address) img.setAttribute("src", address);
+  };
+  for (const img of container.querySelectorAll("img")) {
     const src = img.getAttribute("src");
     if (!src) continue;
-    const resolved = resolve(src);
-    if (resolved) img.setAttribute("src", resolved);
+    const address = resolve(src);
+    if (address instanceof Promise) address.then((ready) => show(img, ready), () => {});
+    else show(img, address);
   }
+}
+
+/** Which image of the document each one is, for `ImageSizes`. */
+const imageKeys = new WeakMap<HTMLImageElement, string>();
+
+/** Before the addresses of the document become the ones that load. */
+function giveImageSizes(container: HTMLElement, sizes: Map<string, ImageSize> | undefined): void {
+  const seen = new Map<string, number>();
+  for (const img of container.querySelectorAll("img")) {
+    const address = img.getAttribute("src") ?? "";
+    const nth = seen.get(address) ?? 0;
+    seen.set(address, nth + 1);
+    imageKeys.set(img, `${nth} ${address}`);
+    showImageSize(img, sizes?.get(imageKeys.get(img)!));
+  }
+}
+
+function showImageSize(img: HTMLImageElement, size: ImageSize | undefined): void {
+  if (size && size !== "fit") img.dataset.size = size;
+  else if (size) delete img.dataset.size;
 }
 
 /**
@@ -534,76 +559,6 @@ function wrapImagesForScroll(container: HTMLElement): void {
     parent.insertBefore(wrapper, img);
     wrapper.appendChild(img);
   }
-}
-
-/** A drawing that is written in the document cannot scroll by itself. Its wrapper
- *  has no box until the drawing is wider than the text (`letWideContentScroll`). */
-function wrapDrawingsForScroll(container: HTMLElement): void {
-  for (const svg of container.querySelectorAll("svg")) {
-    if (svg.parentElement?.closest("svg, .katex, .mermaid, .kroki, .doc-svg-scroll")) continue;
-    const wrapper = document.createElement("div");
-    wrapper.className = "doc-svg-scroll";
-    svg.replaceWith(wrapper);
-    wrapper.append(svg);
-  }
-}
-
-/** Where the content of `el` ends. */
-function endOf(el: Element): number {
-  const { left, right } = el.getBoundingClientRect();
-  return Math.max(right, left + el.scrollWidth);
-}
-
-/** Whether what is wider than `el` scrolls in it, or is cut because its style says so. */
-function hasOwnEdge(el: Element): boolean {
-  return /auto|scroll|hidden|clip/.test(getComputedStyle(el).overflowX);
-}
-
-/** Lets what passes `limit` in `box` scroll, in the smallest box that can.
- *  Returns false when that has to be `box` itself. */
-function scrollWideContent(box: Element, limit: number): boolean {
-  let isReached = true;
-  const isRow = /flex|grid/.test(getComputedStyle(box).display);
-  for (const el of box.children as HTMLCollectionOf<HTMLElement>) {
-    if (endOf(el) <= limit) continue;
-    const { display, position } = getComputedStyle(el);
-    if (position === "absolute" || position === "fixed") continue;
-    const fits = el.getBoundingClientRect().right <= limit;
-    // The box of an admonition cuts its corners, and what is wide with them.
-    if (fits && hasOwnEdge(el) && !el.matches(".admonitionblock")) continue;
-    if (fits && scrollWideContent(el, limit)) continue;
-    // The others have no box of their own, or lose the sign of a list in it.
-    if (/^(?:block|flow-root|flex|grid|inline-\w+)$/.test(display)) {
-      el.setAttribute("data-wide", "");
-      const { left, right } = el.getBoundingClientRect();
-      if (right <= limit) continue;
-      // It starts far from the edge of the text: it has the room that is left. In
-      // a row, that would crush the last ones, so the row scrolls.
-      if (!isRow && left < limit) {
-        el.style.setProperty("--wide-room", `${Math.floor(limit - left)}px`);
-        continue;
-      }
-      el.removeAttribute("data-wide");
-    }
-    isReached = false;
-  }
-  return isReached && endOf(box) <= limit;
-}
-
-/** The article cuts at its edge what is wider than it. A table, a code block, an
- *  image and a diagram have their own scroll; this gives one to anything else that
- *  does not fit, and to nothing when all of it does. Runs after a layout. */
-function letWideContentScroll(article: HTMLElement): void {
-  const limit = article.getBoundingClientRect().left + article.clientWidth + 1;
-  const boxes = [article, ...article.querySelectorAll(".admonitionblock")];
-  if (boxes.every((box) => box.scrollWidth <= box.clientWidth)) return;
-  for (const wrapper of article.querySelectorAll(".doc-svg-scroll")) {
-    if ((wrapper.firstElementChild?.getBoundingClientRect().right ?? 0) <= limit) continue;
-    let scroller = wrapper.parentElement!;
-    while (scroller !== article && !hasOwnEdge(scroller)) scroller = scroller.parentElement!;
-    if (scroller === article) wrapper.setAttribute("data-wide", "");
-  }
-  scrollWideContent(article, limit);
 }
 
 /** The text of a block whose diagram is not there yet is plain DOM: rewrite it
@@ -983,6 +938,8 @@ interface PreviewProps {
   currentFilePath: string | null;
   /** The tab bound to this pane, so a restore never lands in another tab. */
   currentTabId?: string | null;
+  /** Of the pane: they outlive this preview, which goes away in the mode Edit. */
+  imageSizes?: ImageSizes;
   /** Tab-store selection version; a rename only changes currentTabId. */
   tabActivationVersion?: number;
   cacheTabs?: readonly Pick<TabState, "id" | "diskChange">[];
@@ -1019,12 +976,12 @@ interface PreviewProps {
   onOpenInDefaultApp?: (path: string) => void;
   /**
    * Resolve an `<img>` src that appears in the document into a URL the
-   * webview can fetch (e.g. via Tauri's asset protocol). Should return
-   * `null` for already-absolute URLs (`http://`, `data:`, etc.) so the
-   * original src is left untouched. Only platforms with filesystem access
-   * (desktop) need to provide this.
+   * webview can fetch (e.g. via Tauri's asset protocol, or a `blob:` URL read
+   * through the confined command for a dot folder). Should return `null` for
+   * already-absolute URLs (`http://`, `data:`, etc.) so the original src is
+   * left untouched. Only platforms with filesystem access (desktop) need this.
    */
-  resolveImageSrc?: (src: string) => string | null;
+  resolveImageSrc?: (src: string) => string | Promise<string | null> | null;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
   /** What the find bar looks for, kept by the pane. */
@@ -1081,11 +1038,16 @@ export function Preview(props: PreviewProps) {
   const [sizeMenuImg, setSizeMenuImg] = createSignal<HTMLImageElement | null>(null);
   const [sizeMenuPos, setSizeMenuPos] = createSignal<{ top: number; left: number }>({ top: 0, left: 0 });
 
-  function applyImageSize(size: "small" | "fit" | "wide" | "original") {
+  function applyImageSize(size: ImageSize) {
     const img = sizeMenuImg();
     if (!img) return;
-    if (size === "fit") delete img.dataset.size;
-    else img.dataset.size = size;
+    showImageSize(img, size);
+    const key = imageKeys.get(img);
+    const tabId = untrack(() => props.currentTabId);
+    if (key === undefined || !tabId) return;
+    const { imageSizes } = props;
+    if (!imageSizes?.has(tabId)) imageSizes?.set(tabId, new Map());
+    imageSizes?.get(tabId)!.set(key, size);
   }
   function openImageZoom() {
     const img = sizeMenuImg();
@@ -1623,8 +1585,8 @@ export function Preview(props: PreviewProps) {
     // Mailto, tel, and other non-http schemes → open externally
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       e.preventDefault();
-      // http/https and other openable schemes → system browser
-      if (/^https?:\/\//i.test(href) || href.startsWith("mailto:")) {
+      // http/https, mailto and tel → the program of the system
+      if (isExternalLink(href)) {
         props.onOpenExternal?.(href);
       }
       // file:// → navigate if supported document
@@ -1762,32 +1724,27 @@ export function Preview(props: PreviewProps) {
 
   // An observer answers once when it starts, and at each new size, always with the
   // layout ready. The version starts another one for each new content.
-  let measured: { article: HTMLElement; width: number } | undefined;
   createEffect(
     () => ({ article: activeArticle(), version: contentVersion() }),
     ({ article }) => {
       if (!article || typeof ResizeObserver === "undefined") return;
-      const measure = () => {
-        const width = article.clientWidth;
-        // A pane that is not on the screen.
-        if (width === 0) return;
-        if (measured?.article !== article || measured.width !== width) {
-          const wide = Array.from(article.querySelectorAll<HTMLElement>("[data-wide]"), (el) => [el, el.scrollLeft] as const);
-          for (const [el] of wide) {
-            el.removeAttribute("data-wide");
-            el.style.removeProperty("--wide-room");
-          }
-          letWideContentScroll(article);
-          for (const [el, left] of wide) el.scrollLeft = left;
-        } else {
-          letWideContentScroll(article);
-        }
-        measured = { article, width };
+      let frame = 0;
+      const remember = () => {
+        frame ||= requestAnimationFrame(() => {
+          frame = 0;
+          rememberPlace(article);
+        });
       };
+      const pane = article.closest(".content");
       try {
-        const observer = new ResizeObserver(measure);
+        const observer = new ResizeObserver(() => measureWideContent(article));
         observer.observe(article);
-        return () => observer.disconnect();
+        pane?.addEventListener("scroll", remember, { passive: true });
+        return () => {
+          observer.disconnect();
+          pane?.removeEventListener("scroll", remember);
+          cancelAnimationFrame(frame);
+        };
       } catch {
         // Only this scroll is lost: the document still shows.
         return;
@@ -1995,7 +1952,8 @@ export function Preview(props: PreviewProps) {
         toc.remove();
       }
 
-      props.onTocChange(!!toc);
+      // The outline on the screen is of the pane that is active.
+      if (tocContainer) props.onTocChange(!!toc);
 
       // Set up collapse toggles and scroll tracking
       cleanupToc?.();
@@ -2055,10 +2013,12 @@ export function Preview(props: PreviewProps) {
     labelIncludes(container);
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
+    if (!isNewDocument) keepScroll(container, prevScrollTop);
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
+    giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 
     if (isNewDocument) {
@@ -2067,6 +2027,7 @@ export function Preview(props: PreviewProps) {
         () => highlight(container),
         async () => {
           preview.article.replaceChildren(...Array.from(container.childNodes));
+          keepScroll(preview.article, 0);
           afterSwap(preview.article, true);
         },
         () => nextPaintFrame(),

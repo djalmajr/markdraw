@@ -255,7 +255,7 @@ interface AppShellProps {
    * Resolve an `<img>` src in the rendered document. Desktop maps relative
    * paths to Tauri asset URLs so the webview can load files from disk.
    */
-  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
   /** Resolve a workspace-relative file path into an asset URL for the
    *  builtin image/PDF viewer. Desktop maps it through Tauri's asset
    *  protocol. */
@@ -631,17 +631,17 @@ export function AppShell(props: AppShellProps) {
   // never mounts a <Preview>, so `onTocChange` is never called to clear
   // `hasToc` — without this effect the panel keeps showing the PREVIOUS
   // markdown doc's toc tree (e.g. a stale heading lingering while an
-  // Excalidraw file is open) instead of the empty-state message. Only
-  // `document` kinds (Markdown/AsciiDoc) run the preview pipeline that owns
-  // `hasToc`; for everything else we clear it and drop the orphan DOM nodes
-  // from the shared container so the `<Show when={!s.hasToc()}>` placeholder
-  // gets a clean canvas.
+  // Excalidraw file is open) instead of the empty-state message. `document`
+  // kinds own `hasToc` through Preview, and `html` pages own it through
+  // PaneView's HTML outline. Clear the DOM first, then the flag: the reverse
+  // order would show the empty-state phrase over the previous list of titles.
   createEffect(
     () => s.selectedFile(),
     (file) => {
-      if (file && fileKind(file.name) === "document") return;
-      s.setHasToc(false);
+      const kind = file ? fileKind(file.name) : null;
+      if (kind === "document" || kind === "html") return;
       if (tocContainerRef) tocContainerRef.textContent = "";
+      s.setHasToc(false);
     },
   );
 
