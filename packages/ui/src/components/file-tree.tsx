@@ -230,7 +230,9 @@ export function FileTree(props: FileTreeProps) {
   const view = props.view ?? createFileTreeView();
   const filterText = () => view.filterText();
   const setFilterText = (text: string) => view.setFilterText(text);
-  const isFiltering = () => filterText().length > 0;
+  /** What is looked for. The field keeps the spaces that the person typed. */
+  const filterSearch = () => filterText().trim();
+  const isFiltering = () => filterSearch().length > 0;
   let filterRef: HTMLInputElement | undefined;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
@@ -564,7 +566,7 @@ export function FileTree(props: FileTreeProps) {
       root.entries,
       props.showAllDirs ?? false,
       props.showAllFiles ?? false,
-      filterText(),
+      filterSearch(),
     );
     const field = fieldDirs();
     if (field?.rootId !== rootId || field.dirs.length === 0) return matching;
@@ -1265,7 +1267,7 @@ export function FileTree(props: FileTreeProps) {
         const root = findRoot(rootId);
         if (!root) return;
         if (path && isFiltering() && !computeVisiblePaths(
-          root.entries, props.showAllDirs ?? false, props.showAllFiles ?? false, filterText(),
+          root.entries, props.showAllDirs ?? false, props.showAllFiles ?? false, filterSearch(),
         ).has(path)) setFilterText("");
         if (root.collapsed) props.onToggleRootCollapsed?.(rootId);
         const folders = path ? path.split("/") : [];
@@ -1329,7 +1331,7 @@ export function FileTree(props: FileTreeProps) {
   const hasAnyEntries = createMemo(() => {
     const showAllDirs = props.showAllDirs ?? false;
     const showAllFiles = props.showAllFiles ?? false;
-    const text = filterText();
+    const text = filterSearch();
     return props.roots.some(
       (r) => computeVisiblePaths(r.entries, showAllDirs, showAllFiles, text).size > 0,
     );
@@ -1340,7 +1342,7 @@ export function FileTree(props: FileTreeProps) {
    *  nothing shows — a tree that already lists its matches never re-walks. */
   const filterMatchesWithTreeOptionsOn = createMemo(() => {
     if (!isFiltering() || hasAnyEntries()) return false;
-    const text = filterText();
+    const text = filterSearch();
     return props.roots.some(
       (r) => computeVisiblePaths(r.entries, true, true, text).size > 0,
     );
@@ -1395,6 +1397,46 @@ export function FileTree(props: FileTreeProps) {
     showRow(row);
   }
 
+  /** What Enter and Space do on a row, and Enter in the filter. */
+  function activateRow(e: KeyboardEvent, row: KeyRow): void {
+    const el = showRow(row);
+    if (!el) return;
+    // macOS rename shortcut: Cmd+Enter dispatches a rename event instead
+    // of activating the item.
+    if (e.metaKey && e.key === "Enter") {
+      if (!row.header) el.dispatchEvent(new Event("tree-rename"));
+    } else if (row.kind === "directory") {
+      // As the click on its arrow does.
+      if (row.header) props.onToggleRootCollapsed?.(row.rootId);
+      else el.dispatchEvent(new Event(row.expanded ? "tree-collapse" : "tree-expand"));
+    } else {
+      el.click();
+    }
+  }
+
+  /** The first file that the filter found or, with none, the first folder.
+   *  With no filter, the first row. */
+  function firstFoundRow(): KeyRow | undefined {
+    const items = rowKeys();
+    if (!isFiltering()) return items[0];
+    return items.find((row) => row.kind === "file") ?? items.find((row) => !row.header);
+  }
+
+  /** From the filter to the list (MRK-423): ArrowDown goes to the first row
+   *  found, and Enter opens it when it is a file. */
+  function onFilterKeys(e: KeyboardEvent): void {
+    if (e.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    const opens = e.key === "Enter" && isFiltering();
+    if (e.key !== "ArrowDown" && !opens) return;
+    const row = firstFoundRow();
+    if (opens && row?.kind !== "file") return;
+    e.preventDefault();
+    if (!row) return;
+    moveFocus(rowKeys(), rowKeys().indexOf(row));
+    navRef?.closest<HTMLElement>("nav.file-tree")?.focus();
+    if (opens) activateRow(e, row);
+  }
+
   /** The keys of the tree belong to the tree and its rows. A control inside it
    *  (the filter, a button, an open menu) answers to its own keys. */
   function isTreeKey(e: KeyboardEvent): boolean {
@@ -1440,6 +1482,13 @@ export function FileTree(props: FileTreeProps) {
       }
       case "ArrowUp": {
         e.preventDefault();
+        // Above the first row is the filter (MRK-423).
+        if (idx === 0 && filterRef) {
+          const end = filterRef.value.length;
+          filterRef.focus();
+          filterRef.setSelectionRange(end, end);
+          break;
+        }
         const prev = idx > 0 ? idx - 1 : 0;
         moveFocus(items, prev);
         break;
@@ -1481,20 +1530,7 @@ export function FileTree(props: FileTreeProps) {
       case " ": {
         e.preventDefault();
         if (idx < 0) break;
-        const row = items[idx]!;
-        const el = showRow(row);
-        if (!el) break;
-        // macOS rename shortcut: Cmd+Enter dispatches a rename event instead
-        // of activating the item.
-        if (e.metaKey && e.key === "Enter") {
-          if (!row.header) el.dispatchEvent(new Event("tree-rename"));
-        } else if (row.kind === "directory") {
-          // As the click on its arrow does.
-          if (row.header) props.onToggleRootCollapsed?.(row.rootId);
-          else el.dispatchEvent(new Event(row.expanded ? "tree-collapse" : "tree-expand"));
-        } else {
-          el.click();
-        }
+        activateRow(e, items[idx]!);
         break;
       }
       case "F2": {
@@ -1634,6 +1670,7 @@ export function FileTree(props: FileTreeProps) {
                 setFilterText("");
                 e.currentTarget.blur();
               }
+              onFilterKeys(e);
               if (isTextFieldKey(e)) e.stopPropagation();
             }}
           />

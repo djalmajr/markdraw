@@ -171,6 +171,33 @@ describe("create-rename-delete-in-tree: the keyboard of the tree", () => {
   );
 
   test(
+    "create-rename-delete-in-tree: from the filter, ArrowDown reaches the file, ArrowUp gives back the field, Enter opens it",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri }) => {
+      const fieldCaret = async () => JSON.parse(String(await tauri.evalJs(
+        `JSON.stringify([document.activeElement.matches('.file-tree-search'), document.activeElement.selectionStart])`,
+      ))) as [boolean, number | null];
+      const filter = screen.getByPlaceholder("Filter files…");
+      await filter.tap();
+      await filter.fill("gamma");
+      // The field answers ArrowDown: the keyboard goes to the first file the
+      // list shows — the workspace's header is before it and does not stop it.
+      await press(tauri, "ArrowDown");
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on("gamma.md"));
+      // ArrowUp moves; on the first row of the list, the field takes the
+      // keyboard back, with the caret at the end of its text.
+      await press(tauri, "ArrowUp");
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on(""));
+      await press(tauri, "ArrowUp");
+      await expect.poll(() => fieldCaret(), { timeout: 10_000 }).toEqual([true, "gamma".length]);
+      // Enter in the field: the same row gets the keyboard and opens.
+      await press(tauri, "Enter");
+      await expect(screen.getByRole("heading", "Text of gamma.md")).toBeVisible();
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on("gamma.md"));
+    },
+  );
+
+  test(
     "create-rename-delete-in-tree: the help of the shortcuts tells the key of Move to Trash",
     { platforms: ["tauri"] },
     async ({ screen }) => {
