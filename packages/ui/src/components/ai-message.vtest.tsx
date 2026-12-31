@@ -742,6 +742,22 @@ describe("AiMessage — incomplete", () => {
     // The footer also carries no Regenerate action.
     expect(queryByText("Regenerate")).toBeNull();
   });
+
+  it("a reply cut by the model's size limit says so, with Regenerate (MRK-426)", () => {
+    const onRetry = vi.fn();
+    const { container, getByText, queryByText } = render(() => (
+      <AiMessage role="assistant" content="half an answer" incomplete="length" onRetry={onRetry} />
+    ));
+    expect(container.querySelector('[data-slot="marker"]')).not.toBeNull();
+    expect(
+      getByText("The response reached the size limit of the model and was cut."),
+    ).toBeTruthy();
+    // The cut says its own text, not the stopped-before-finish one.
+    expect(queryByText("Response stopped before it finished.")).toBeNull();
+    // "Regenerate" is as today.
+    fireEvent.click(getByText("Regenerate"));
+    expect(onRetry).toHaveBeenCalled();
+  });
 });
 
 describe("a marker of a secret in the parts of an answer (MRK-286)", () => {

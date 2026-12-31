@@ -64,6 +64,51 @@ describe("mapFullStream", () => {
     expect(out[0]).toEqual({ type: "text-delta", text: "x" });
   });
 
+  it("emits one incomplete/length right before usage and done when the last step cut", async () => {
+    const out = await collect(
+      mapFullStream(
+        gen([
+          { type: "text-delta", text: "The answer goes on and on until it is" },
+          { type: "finish", finishReason: "length", usage: { inputTokens: 3, outputTokens: 512 } },
+        ]),
+      ),
+    );
+    expect(out).toEqual([
+      { type: "text-delta", text: "The answer goes on and on until it is" },
+      { type: "incomplete", reason: "length" },
+      { type: "usage", inputTokens: 3, outputTokens: 512 },
+      { type: "done", usage: { inputTokens: 3, outputTokens: 512 } },
+    ]);
+  });
+
+  it("a normal stop stays whole: no incomplete part on finish", async () => {
+    const out = await collect(
+      mapFullStream(gen([{ type: "text-delta", text: "hi" }, { type: "finish", finishReason: "stop" }])),
+    );
+    expect(out.some((p) => p.type === "incomplete")).toBe(false);
+  });
+
+  it("an unknown or missing finishReason is as today: no incomplete part", async () => {
+    for (const finish of [{ type: "finish", finishReason: "other" }, { type: "finish" }] as Part[]) {
+      const out = await collect(mapFullStream(gen([{ type: "text-delta", text: "hi" }, finish])));
+      expect(out.some((p) => p.type === "incomplete")).toBe(false);
+    }
+  });
+
+  it("an error wins over a cut: a stream that errors never tells length", async () => {
+    const out = await collect(
+      mapFullStream(
+        gen([
+          { type: "text-delta", text: "partial" },
+          { type: "error", error: { statusCode: 500, message: "boom" } },
+          { type: "finish", finishReason: "length" }, // never seen: stream terminated
+        ]),
+      ),
+    );
+    expect(out.some((p) => p.type === "incomplete")).toBe(false);
+    expect(out.at(-1)).toEqual({ type: "error", code: "unknown", message: "boom" });
+  });
+
   it("supports the AI SDK delta field", async () => {
     const out = await collect(mapFullStream(gen([{ type: "text-delta", delta: "x" }])));
     expect(out[0]).toEqual({ type: "text-delta", text: "x" });
@@ -958,6 +1003,91 @@ describe("ai-sdk engine completion nudge (buffered)", () => {
   });
 });
 
+// ── Reply cut by the model's size limit (MRK-426) ─────────────────────────
+// The wire fixture is the OpenAI-compatible `finish_reason: "length"` the
+// provider sends when a reply hits the model's output-size limit; the SDK
+// surfaces it as the last step's `finishReason`.
+
+function completionResponseCut(content: string): Record<string, unknown> {
+  return {
+    id: "chatcmpl-1",
+    object: "chat.completion",
+    created: 0,
+    model: "m",
+    choices: [
+      { index: 0, message: { role: "assistant", content }, finish_reason: "length" },
+    ],
+    usage: { prompt_tokens: 1, completion_tokens: 512, total_tokens: 513 },
+  };
+}
+
+describe("ai-sdk engine reply cut by the size limit (buffered)", () => {
+  it("a cut reply is told as one incomplete/length right before usage and done", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      completionResponseCut("The answer goes on and on until it is"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }]);
+    expect(requests).toHaveLength(1);
+    const incIdx = parts.findIndex((p) => p.type === "incomplete");
+    expect(parts[incIdx]).toEqual({ type: "incomplete", reason: "length" });
+    // One part, told right before usage/done, with the text kept on screen.
+    expect(parts.filter((p) => p.type === "incomplete")).toHaveLength(1);
+    expect(textOf(parts)).toBe("The answer goes on and on until it is");
+    expect(parts.slice(incIdx + 1).map((p) => p.type)).toEqual(["usage", "done"]);
+  });
+
+  it("a run cut with no answer text at all still says length (the limit went in the reasoning)", async () => {
+    const { fetchImpl } = createFakeFetch([completionResponseCut("")]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }]);
+    expect(parts.some((p) => p.type === "incomplete" && p.reason === "length")).toBe(true);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a cut reply gets no completion nudge: it is neither empty nor a promise", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponseCut("Let me check."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    // The pending-looking text ended by `length`: run ends with the cut step.
+    expect(requests).toHaveLength(2);
+    expect(systemTextOf(requests[1])).not.toContain(NUDGE_INSTRUCTION);
+    expect(parts.some((p) => p.type === "incomplete" && p.reason === "length")).toBe(true);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a nudge that itself gets cut is told as length, not as the promise it answers", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check."),
+      completionResponseCut("The weather in Recife is sunny with"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    const incomplete = parts.filter((p) => p.type === "incomplete");
+    expect(incomplete).toEqual([{ type: "incomplete", reason: "length" }]);
+    expect(textOf(parts)).toBe("The weather in Recife is sunny with");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a normal stop after tools stays whole: no incomplete part", async () => {
+    const { fetchImpl } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("It is sunny in Recife."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+});
+
 describe("ai-sdk engine tool-result cap", () => {
   it("capToolResult: exactly at the cap passes through unchanged (same value)", () => {
     const atCap = "x".repeat(TOOL_RESULT_MAX_CHARS);
@@ -1528,6 +1658,129 @@ describe("ai-sdk engine streaming completion nudge and inactivity", () => {
     });
     expect(parts.some((p) => p.type === "done")).toBe(false);
     expect(STREAM_INACTIVITY_MESSAGE).toContain("stopped responding");
+  });
+});
+
+describe("ai-sdk engine reply cut by the size limit (streaming)", () => {
+  function sseChunk(delta: Record<string, unknown>, finish: string | null): string {
+    return `data: ${JSON.stringify({
+      id: "c",
+      object: "chat.completion.chunk",
+      created: 0,
+      model: "m",
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`;
+  }
+  /** A step whose stream stops by the size limit: text, then `length`. */
+  function sseCutBody(text: string): string {
+    return (
+      sseChunk({ role: "assistant", content: text }, null) +
+      sseChunk({}, "length") +
+      "data: [DONE]\n\n"
+    );
+  }
+  function sseTextBody(text: string): string {
+    return (
+      sseChunk({ role: "assistant", content: text }, null) +
+      sseChunk({}, "stop") +
+      "data: [DONE]\n\n"
+    );
+  }
+  function sseToolBody(callId: string): string {
+    return (
+      sseChunk(
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: callId,
+              type: "function",
+              function: { name: "app__read", arguments: "{}" },
+            },
+          ],
+        },
+        null,
+      ) +
+      sseChunk({}, "tool_calls") +
+      "data: [DONE]\n\n"
+    );
+  }
+  function streamingProvider(
+    bodies: string[],
+  ): { provider: ReturnType<typeof aiSdkEngine.createProvider>; requests: RequestBody[] } {
+    const requests: RequestBody[] = [];
+    const impl = async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      requests.push(JSON.parse(String(init?.body)) as RequestBody);
+      const body = bodies[Math.min(requests.length - 1, bodies.length - 1)];
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const fetchImpl: FetchImpl = Object.assign(impl, { preconnect: () => {} });
+    const opts = { fetch: fetchImpl, streaming: true } as unknown as AIEngineOptions;
+    return { provider: aiSdkEngine.createProvider(resolvedModel(), async () => "key", opts), requests };
+  }
+
+  it("a cut reply streams its text, then one incomplete/length before done", async () => {
+    const { provider, requests } = streamingProvider([
+      sseCutBody("The answer goes on and on until it is"),
+    ]);
+    const parts = await collect(provider.chat([{ role: "user", content: "go" }]));
+    expect(requests).toHaveLength(1);
+    expect(textOf(parts)).toBe("The answer goes on and on until it is");
+    const incomplete = parts.filter((p) => p.type === "incomplete");
+    expect(incomplete).toEqual([{ type: "incomplete", reason: "length" }]);
+    expect(parts.slice(parts.length - 2).map((p) => p.type)).toEqual(["incomplete", "done"]);
+  });
+
+  it("a streaming run cut on a promise-like text gets no nudge", async () => {
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseCutBody("Let me check."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readToolFixture] }),
+    );
+    // The cut step ends the run: no third (nudge) request was ever made.
+    expect(requests).toHaveLength(2);
+    expect(systemTextOf(requests[1])).not.toContain(NUDGE_INSTRUCTION);
+    expect(parts.some((p) => p.type === "incomplete" && p.reason === "length")).toBe(true);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a streaming nudge that itself gets cut is told as length", async () => {
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseTextBody("Let me check."),
+      sseCutBody("The weather in Recife is sunny with"),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    const incomplete = parts.filter((p) => p.type === "incomplete");
+    expect(incomplete).toEqual([{ type: "incomplete", reason: "length" }]);
+    expect(textOf(parts)).toContain("The weather in Recife is sunny with");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a streaming run cut with no answer text at all still says length", async () => {
+    // The whole budget went into reasoning: the SSE step carries no content.
+    const { provider, requests } = streamingProvider([
+      sseChunk({}, "length") + "data: [DONE]\n\n",
+    ]);
+    const parts = await collect(provider.chat([{ role: "user", content: "go" }]));
+    expect(requests).toHaveLength(1);
+    expect(parts.filter((p) => p.type === "incomplete")).toEqual([
+      { type: "incomplete", reason: "length" },
+    ]);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a normal streamed stop stays whole: no incomplete part", async () => {
+    const { provider } = streamingProvider([sseTextBody("All here.")]);
+    const parts = await collect(provider.chat([{ role: "user", content: "go" }]));
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
   });
 });
 

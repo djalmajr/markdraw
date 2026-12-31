@@ -109,7 +109,7 @@ export interface AiMessageProps {
   /** URL sources used on this turn, deduped by `url` upstream. */
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
-  incomplete?: "empty" | "pending";
+  incomplete?: "empty" | "pending" | "length";
   /** The reply was stopped with a tool call still open. */
   interrupted?: boolean;
   /** Why this reply failed. */
@@ -913,7 +913,11 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 <MarkerIcon>
                   <IconCircleAlert width={13} height={13} />
                 </MarkerIcon>
-                <MarkerContent>{(useLocale(), m.ai_message_incomplete())}</MarkerContent>
+                <MarkerContent>
+                  {props.incomplete === "length"
+                    ? (useLocale(), m.ai_message_incomplete_length())
+                    : (useLocale(), m.ai_message_incomplete())}
+                </MarkerContent>
                 <Show when={props.onRetry}>
                   <Button
                     size="sm"

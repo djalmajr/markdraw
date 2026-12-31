@@ -261,6 +261,84 @@ describe("createMockProvider scripted markers", () => {
     }
   });
 
+  it("#mock-cut streams the first chunk, then incomplete/length, usage and done", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "please #mock-cut now" }]),
+    );
+    expect(parts[0].type).toBe("text-delta");
+    expect(parts.filter((p) => p.type === "text-delta")).toHaveLength(1);
+    // The engine's cut shape: one incomplete/length, then usage, then done.
+    expect(parts.slice(1)).toEqual([
+      { type: "incomplete", reason: "length" },
+      { type: "usage", inputTokens: 0, outputTokens: 0 },
+      { type: "done", usage: { inputTokens: 0, outputTokens: 0 } },
+    ]);
+    expect(parts.some((p) => p.type === "error")).toBe(false);
+  });
+
+  it("#mock-cutoff does not trigger the cut path, and #mock-cut followed by punctuation does", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const calm = await collect(
+      provider.chat([{ role: "user", content: "see the #mock-cutoff docs" }]),
+    );
+    expect(calm.some((p) => p.type === "incomplete")).toBe(false);
+    expect(calm.at(-1)?.type).toBe("done");
+    const cut = await collect(
+      provider.chat([{ role: "user", content: "answer it: #mock-cut." }]),
+    );
+    expect(cut.some((p) => p.type === "incomplete" && p.reason === "length")).toBe(true);
+  });
+
+  it("#mock-cut inside a #mock-tool JSON argument does not suppress the tool", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const tool = fakeTool("app__read_file", calls);
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const parts = await collect(
+      provider.chat(
+        [
+          {
+            role: "user",
+            content:
+              '#mock-tool app__read_file {"path":"n.md","content":"notes about #mock-cut today"}',
+          },
+        ],
+        { tools: [tool] },
+      ),
+    );
+    expect(calls).toHaveLength(1);
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("#mock-error wins over #mock-cut: the turn fails, nothing says length", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "both #mock-error and #mock-cut" }]),
+    );
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("error");
+  });
+
+  it("#mock-cut wins over Plan mode: the plan is cut, not streamed whole", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "restructure the notes #mock-cut" }], {
+        system: "You are in PLAN mode. Produce a Markdown plan.",
+      }),
+    );
+    expect(parts.filter((p) => p.type === "text-delta")).toHaveLength(1);
+    expect(parts.at(-1)?.type).toBe("done");
+    const incIdx = parts.findIndex((p) => p.type === "incomplete");
+    expect(parts[incIdx]).toEqual({ type: "incomplete", reason: "length" });
+    // Not the whole plan: only the first chunk reached the text.
+    const text = parts
+      .filter((p) => p.type === "text-delta")
+      .map((p) => (p.type === "text-delta" ? p.text : ""))
+      .join("");
+    expect(text).not.toContain("## Steps");
+  });
+
   it("markers inside the attached-document preamble do not fire on a plain typed question", async () => {
     const calls: Array<{ name: string; args: unknown }> = [];
     const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });

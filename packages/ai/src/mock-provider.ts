@@ -20,6 +20,10 @@
 //   - `#mock-error` — stream the first text chunk, then end the turn with a
 //     non-abort `error` part (the UI error banner + Retry). `retryLast()`
 //     re-runs the same message, so a retry also fails; intended.
+//   - `#mock-cut` — stream the first text chunk, then end the turn like a
+//     model that hit its reply size limit: `incomplete` with `"length"`,
+//     `usage` and `done` (the UI "cut" mark + Regenerate). Same rules as
+//     `#mock-error`; the error marker still wins over it.
 //   - Plan mode (system prompt contains "You are in PLAN mode", the prompt
 //     create-app-state sends with no tools): stream a structured Markdown
 //     plan as text — the chat store accumulates it and `onPlanComplete`
@@ -50,6 +54,7 @@ const DEFAULT_REPLY =
 
 const MOCK_TOOL_MARKER = "#mock-tool";
 const MOCK_ERROR_MARKER = "#mock-error";
+const MOCK_CUT_MARKER = "#mock-cut";
 /** Prefix of the PLAN_SYSTEM_PROMPT create-app-state sends in Plan mode
  *  (packages/ui/src/composables/create-app-state.ts). */
 const PLAN_SYSTEM_MARKER = "You are in PLAN mode";
@@ -246,17 +251,21 @@ function parseMockToolMarkers(text: string): MockToolMarker[] {
   }
 }
 
-/** Whether the typed text carries a real `#mock-error` marker: the same
+/** Whether the typed text carries a real marker of this exact name: the same
  *  word-boundary discipline as `#mock-tool` (`#mock-errors`,
- *  `#mock-error-handler` do not count — the next char must not be a word
- *  char or `-`), and occurrences inside a `#mock-tool` args span (e.g. a
- *  file content about the mock itself) do not count either. */
-function hasMockErrorMarker(text: string, markers: readonly MockToolMarker[]): boolean {
+ *  `#mock-error-handler`, `#mock-cutoff` do not count — the next char must
+ *  not be a word char or `-`), and occurrences inside a `#mock-tool` args
+ *  span (e.g. a file content about the mock itself) do not count either. */
+function hasMockMarker(
+  text: string,
+  markers: readonly MockToolMarker[],
+  marker: string,
+): boolean {
   let from = 0;
   for (;;) {
-    const idx = text.indexOf(MOCK_ERROR_MARKER, from);
+    const idx = text.indexOf(marker, from);
     if (idx === -1) return false;
-    const after = idx + MOCK_ERROR_MARKER.length;
+    const after = idx + marker.length;
     const next = text[after];
     const insideToolArgs = markers.some(
       (m) => idx >= m.argsSpan[0] && idx < m.argsSpan[1],
@@ -347,7 +356,7 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
 
     // #mock-error: first chunk, then a non-abort error. Wins over the other
     // markers — the turn fails before any tool runs or plan completes.
-    if (hasMockErrorMarker(typedText, markers)) {
+    if (hasMockMarker(typedText, markers, MOCK_ERROR_MARKER)) {
       const completed = yield* streamChunks(baseText, signal, 1);
       if (!completed) return;
       yield {
@@ -355,6 +364,19 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
         code: "network",
         message: `Mock provider error (${MOCK_ERROR_MARKER})`,
       };
+      return;
+    }
+
+    // #mock-cut: first chunk, then the reply is told cut by the model's size
+    // limit — `incomplete` with "length", `usage` and `done`, the shape the
+    // real engines emit on `finishReason: "length"`. Wins over the plan and
+    // the tool markers, exactly like #mock-error; an error still wins over it.
+    if (hasMockMarker(typedText, markers, MOCK_CUT_MARKER)) {
+      const completed = yield* streamChunks(baseText, signal, 1);
+      if (!completed) return;
+      yield { type: "incomplete", reason: "length" };
+      yield { type: "usage", inputTokens: 0, outputTokens: 0 };
+      yield { type: "done", usage: { inputTokens: 0, outputTokens: 0 } };
       return;
     }
 

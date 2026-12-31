@@ -89,6 +89,15 @@ mentions a marker never fires it.
   Summarize this #mock-error
   ```
 
+- `#mock-cut` — stream the first chunk, then end the reply as a model that
+  hit its size limit: the message shows the "reached the size limit" mark
+  with Regenerate, and no second request is made. In Plan mode the cut plan
+  is shown but not saved. `#mock-error` wins over it. Example:
+
+  ```
+  Summarize this document #mock-cut
+  ```
+
 - **Plan mode** needs no marker: switch the chat mode to Plan and send any
   request. The mock streams a structured Markdown plan as the reply text,
   which the host saves as the plan artifact under `.markdraw/plans/`
