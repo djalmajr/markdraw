@@ -4,8 +4,8 @@
  *  width on paper). A formula is sized only if its widest part that cannot break
  *  (`.katex-html > .katex-base`) is wider than the room it has; what surrounds
  *  it — the padding of an admonition, a list bullet, a table cell — is measured
- *  on the screen as a length of its own (`--paper-around`) or a share of the
- *  document (`--paper-share`) and subtracted in the `calc` of `@media print`.
+ *  on the screen (`--paper-around`, and `--paper-cell` for the padding of a cell)
+ *  and subtracted in the `calc` of `@media print`.
  *  Tables keep `table-layout: auto`: the engine gives each column what it needs,
  *  and the measure only gives the cells what their column asks for: its longest
  *  word, or its widest formula. When that does not fit together the columns share
@@ -26,10 +26,12 @@ export const MAX_COLUMNS = 100;
 export const MAX_CELLS = 20_000;
 /** How many places of the grid the cells may take in all, with their spans. */
 const MAX_PLACES = 200_000;
-/** The width of an A4 sheet for its text, in px, a little under the real one. The
- *  sheet is chosen later: on a wider one, what is left over goes to the columns
- *  that have more to show. */
-const SHEET = 640;
+/** The widths that the columns are shared for, in px, each a little under a real
+ *  one: two documents beside each other, an A5 sheet, an A4 or Letter one. The sheet
+ *  is chosen later, so the parts of all of them are written, and the style of the
+ *  paper takes the ones of the widest that fits (`@container` in `index.css`). What
+ *  is left over goes to the columns that have more to show. */
+export const SHEETS = { narrow: 300, middle: 440, wide: 640 } as const;
 /** The size of the text on paper: 12pt, in `@media print` of `asciidoc.css`. The
  *  one on the screen is chosen by the person. */
 export const PAPER_FONT = 16;
@@ -51,6 +53,8 @@ interface Formula {
   el: HTMLElement;
   em: number;
   around: number;
+  /** What the number of the formula takes at each side, in em. */
+  tag: number;
 }
 
 interface Cell { el: HTMLTableCellElement; column: number; span: number }
@@ -61,7 +65,7 @@ interface MeasuredTable {
   asks: number[];
   /** Column of each cell in the real grid (with `rowspan`). */
   cells: Cell[];
-  formulas: { el: HTMLElement; em: number; width: number; cell: HTMLTableCellElement }[];
+  formulas: { el: HTMLElement; em: number; tag: number; width: number; cell: HTMLTableCellElement }[];
   around: number;
   /** From the size of the text on the screen to the one on paper. */
   scale: number;
@@ -122,6 +126,46 @@ function aroundOf(el: Element, article: Element): number {
   return round(Math.max(0, left - outerLeft) + Math.max(0, outerRight - right));
 }
 
+/** A line may end after the hyphen of a name, so the narrowest width of a cell has
+ *  only a part of it. Its lines are added up here. With no spaces between words, as in
+ *  Chinese, a whole sentence would be one name. */
+const HYPHENED = /[-\u2010]/;
+const NO_SPACES = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+
+/** The width of the longest name with a hyphen in the cell, with what is around it
+ *  there, as the padding of a code; 0 with none. */
+function widestHyphened(cell: HTMLTableCellElement): number {
+  if (!HYPHENED.test(cell.textContent ?? "")) return 0;
+  let widest = 0;
+  const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (texts.nextNode()) {
+    const text = texts.currentNode as Text;
+    if (!HYPHENED.test(text.data)) continue;
+    let beside: number | undefined;
+    for (const { 0: name, index } of text.data.matchAll(/\S+/g)) {
+      if (!HYPHENED.test(name) || NO_SPACES.test(name)) continue;
+      range.setStart(text, index);
+      range.setEnd(text, index + name.length);
+      const width = Array.from(range.getClientRects()).reduce((sum, line) => sum + finite(line.width), 0);
+      // A formula is hidden here, and has a copy of its source.
+      if (width === 0) break;
+      beside ??= besideText(text, cell);
+      widest = Math.max(widest, width + beside);
+    }
+  }
+  return widest;
+}
+
+function besideText(text: Text, cell: Element): number {
+  let sum = 0;
+  for (let el = text.parentElement; el && el !== cell; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    for (const side of [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]) sum += parseFloat(side) || 0;
+  }
+  return sum;
+}
+
 export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
   const formulas: Formula[] = [];
   const drawings: { el: SVGSVGElement; width: number; height: number }[] = [];
@@ -132,8 +176,6 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
     if (root.matches(".doc-body")) articles.push(root);
     else articles.push(...root.querySelectorAll<HTMLElement>(".doc-body"));
   }
-  // Documents side by side share the sheet.
-  const sheet = SHEET / Math.max(1, articles.length);
 
   // ── All the reads of formulas, drawings and table grids.
   for (const article of articles) {
@@ -156,22 +198,27 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
     for (const el of article.querySelectorAll<HTMLElement>(".katex")) {
       const html = el.querySelector<HTMLElement>(":scope > .katex-html");
       if (!html) continue;
-      let widest = 0;
-      for (const part of html.children) {
-        if (part.classList.contains("katex-tag")) continue;
-        widest = Math.max(widest, finite(part.getBoundingClientRect().width));
-      }
       const font = finite(parseFloat(getComputedStyle(el).fontSize));
-      const em = font && widest ? round(widest / font) : 0;
-      if (!em) continue;
+      let widest = 0;
+      let number = 0;
+      for (const part of html.children) {
+        const width = finite(part.getBoundingClientRect().width);
+        if (part.classList.contains("katex-tag")) number = width;
+        else widest = Math.max(widest, width);
+      }
+      if (!font || !widest) continue;
+      // The number is over the room of the formula, at its end, and the formula is in
+      // the middle: the same is kept free at both sides, with a space between them.
+      const tag = number ? round(number / font + 0.5) : 0;
+      const em = round(widest / font + 2 * tag);
       // An admonition uses a table for its icon and content: that is not a table
       // of data, and what is around its content belongs in `--paper-around`.
       const cell = el.closest<HTMLTableCellElement>("td, th");
       const table = cell && measured.get(cell.closest("table")!);
-      if (cell && table) table.formulas.push({ el, em, width: widest, cell });
+      if (cell && table) table.formulas.push({ el, em, tag, width: widest + 2 * tag * font, cell });
       else {
         const box = el.closest<HTMLElement>(".katex-display") ?? el.parentElement?.closest<HTMLElement>(BLOCK) ?? article;
-        formulas.push({ el, em, around: around(box) });
+        formulas.push({ el, em, tag, around: around(box) });
       }
     }
 
@@ -208,9 +255,9 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
     for (const { el } of cells) {
       const width = finite(el.getBoundingClientRect().width);
       const [left, right] = contentEnds(el);
-      const text = Math.max(0, right - left);
+      const text = Math.max(right - left, widestHyphened(el));
       // One more: a letter goes to the next line for a part of a px.
-      paddings.set(el, width - text + 1);
+      paddings.set(el, width - Math.max(0, right - left) + 1);
       widths.set(el, text);
     }
     for (const { cell, width } of inside) widths.set(cell, Math.max(widths.get(cell) ?? 0, width));
@@ -229,29 +276,26 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
     if (el.scrollTop !== top) el.scrollTop = top;
   }
 
-  const mark = (el: HTMLElement, em: number, around: number, share = 1) => {
+  const mark = (el: HTMLElement, em: number, tag: number, around: number) => {
     el.style.setProperty("--paper-em", String(em));
     el.style.setProperty("--paper-around", `${round(around)}px`);
-    el.style.setProperty("--paper-share", String(share));
+    if (tag) el.style.setProperty("--paper-tag", `${tag}em`);
   };
-  for (const { el, em, around } of formulas) mark(el, em, around);
+  for (const { el, em, tag, around } of formulas) mark(el, em, tag, around);
 
   for (const { table, asks, cells, formulas: inside, around } of tables) {
-    const shares = sharesOf(asks, sheet);
-    if (!shares.some((share) => share > 0)) continue;
+    if (!asks.some((ask) => ask > 0)) continue;
     table.setAttribute("data-paper-measured", "");
-    const given = new Map<HTMLTableCellElement, number>();
+    const shares = Object.entries(SHEETS).map(([name, width]) => [name, sharesOf(asks, Math.max(1, width - around))] as const);
     for (const { el, column, span } of cells) {
       const of = (widths: number[]) => round(widths.slice(column, column + span).reduce((sum, width) => sum + width, 0));
-      const share = of(shares);
-      given.set(el, share);
       el.style.setProperty("--paper-word", `${of(asks)}px`);
-      el.style.setProperty("--paper-share", String(share));
+      for (const [name, parts] of shares) el.style.setProperty(`--paper-share-${name}`, String(of(parts)));
       el.style.setProperty("--paper-table-around", `${around}px`);
     }
-    for (const { el, em, cell } of inside) {
-      const share = given.get(cell)!;
-      mark(el, em, share * around + paddings.get(cell)!, share);
+    for (const { el, em, tag, cell } of inside) {
+      mark(el, em, tag, around);
+      el.style.setProperty("--paper-cell", `${round(paddings.get(cell)!)}px`);
     }
   }
 

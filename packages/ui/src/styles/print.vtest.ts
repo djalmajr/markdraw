@@ -341,7 +341,10 @@ describe("the paper of an exported document (MRK-291)", () => {
     expect(style("td").overflowWrap).toBe("anywhere");
     expect(style("img").maxWidth).toBe("100%");
     expect(style(".katex-display > .katex").whiteSpace).toBe("normal");
-    expect(sheet.textContent).toContain("font-size: min(1em, calc((100cqi * var(--paper-share, 1) - var(--paper-around, 0px)) / var(--paper-em)))");
+    expect(sheet.textContent).toContain("font-size: min(1em, calc(((100cqi - var(--paper-around, 0px)) * var(--paper-share, 1) - var(--paper-cell, 0px)) / var(--paper-em)))");
+    // The number of a formula has its room at both sides, and only on paper.
+    expect(sheet.textContent!.slice(sheet.textContent!.lastIndexOf("@media print {")).replace(/\s+/g, " "))
+      .toContain(".doc-body .katex > .katex-html:has(> .katex-tag) { padding-inline: var(--paper-tag, 0px); }");
     expect(sheet.textContent).toContain("min(var(--paper-word, 0px), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)))");
     const [scales, fixed] = all("svg", article).map((el) => getComputedStyle(el));
     expect([scales!.maxWidth, scales!.height]).toEqual(["100%", "auto"]);

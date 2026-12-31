@@ -5048,7 +5048,12 @@ kbd.shortcuts-help-key {
   /* Only a part that cannot break (`--paper-em`) and does not fit the room left
      after what surrounds it gets smaller. `.katex-mathml` is hidden. */
   .doc-body .katex > .katex-html {
-    font-size: min(1em, calc((100cqi * var(--paper-share, 1) - var(--paper-around, 0px)) / var(--paper-em)));
+    font-size: min(1em, calc(((100cqi - var(--paper-around, 0px)) * var(--paper-share, 1) - var(--paper-cell, 0px)) / var(--paper-em)));
+  }
+
+  /* The number of a formula is over its room, at the end. */
+  .doc-body .katex > .katex-html:has(> .katex-tag) {
+    padding-inline: var(--paper-tag, 0px);
   }
 
   /* The engine gives each column what it needs. `--paper-word` is what the column
@@ -5062,6 +5067,23 @@ kbd.shortcuts-help-key {
 
   .doc-body .table-wrapper > table[data-paper-measured] {
     table-layout: auto;
+  }
+
+  /* The widths are the ones of `SHEETS` in `paper-width.ts`. */
+  .doc-body table[data-paper-measured] :is(th, td) {
+    --paper-share: var(--paper-share-narrow);
+  }
+
+  @container (min-width: 440px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-middle);
+    }
+  }
+
+  @container (min-width: 640px) {
+    .doc-body table[data-paper-measured] :is(th, td) {
+      --paper-share: var(--paper-share-wide);
+    }
   }
 
   .doc-body .table-wrapper :is(th, td) {
