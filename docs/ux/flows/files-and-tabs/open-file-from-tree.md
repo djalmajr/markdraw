@@ -11,6 +11,7 @@ coverage:
   - `packages/ui/src/components/file-tree.vtest.tsx:102`
   - `packages/ui/src/components/file-tree.vtest.tsx:122`
   - `packages/ui/src/components/file-tree.vtest.tsx:182`
+  - `packages/ui/src/components/file-tree.vtest.tsx:3694`
   - `tests/e2e/tauri/open-file-from-tree.e2e.ts`
   - `packages/ui/src/composables/create-tab-store.test.ts`
   - `tests/e2e/tauri/open-files-in-a-row.e2e.ts:52`
@@ -68,7 +69,7 @@ Ler vários documentos num mesmo workspace.
 1. **Clicar em `guide.adoc`** → prévia AsciiDoc com o conteúdo incluído de `partials/intro.adoc`.
 2. **Clicar em `notes.md`** → nova aba ativa com a prévia em Markdown.
 3. **Clicar no chevron de uma pasta** (e não na linha) → a pasta expande; clicar só na linha não expande.
-4. **Digitar em "Filter files…"** → a árvore filtra os arquivos; **clicar em "Clear filter"** → a árvore inteira volta.
+4. **Digitar em "Filter files…"** → a árvore filtra os arquivos; **clicar em "Clear filter"** → a árvore inteira volta; se nada aparece com o filtro, a árvore diz o motivo: "No file matches the filter", ou "The files that match are hidden by the tree options" quando o que corresponde está escondido por "Show All Files" / "Show All Folders".
 5. Variação: **alternar com `Ctrl+Tab` / `Ctrl+Shift+Tab`** → a aba ativa avança ou volta.
 6. Variação: **dar um duplo clique em um arquivo e, logo em seguida, clicar em outros, sem esperar** → o último arquivo clicado mostra o próprio conteúdo, com os botões "Edit", "Edit & Preview" e "Preview" habilitados.
 7. Variação: **abrir outra pasta enquanto um arquivo ainda carrega** → o arquivo termina de carregar na própria aba, e a pasta aberta fica selecionada.

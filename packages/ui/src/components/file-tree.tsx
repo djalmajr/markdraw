@@ -2,7 +2,7 @@ import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createE
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { FileTreeItem } from "./file-tree-item.tsx";
+import { FileTreeItem, isIntoItself, runTreePaste } from "./file-tree-item.tsx";
 import type { TreeMenuRequest } from "./tree-row-menu.ts";
 import { createMenuController } from "@ui-sdk/solid/menu";
 import { activeDragItem, setActiveDragItem, type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
@@ -697,7 +697,15 @@ export function FileTree(props: FileTreeProps) {
         const dir = tgt.kind === "directory"
           ? tgt.path
           : (tgt.path.includes("/") ? tgt.path.slice(0, tgt.path.lastIndexOf("/")) : "");
-        setSiblingDropParent({ path: dir, rootId: tgt.rootId });
+        // MRK-398: while a folder is dragged, itself and the folders inside
+        // it, at any depth, are no targets — and the rule is the menu's
+        // (`isIntoItself`), not a second one: `docs-old`, or a same-path
+        // folder of another open folder, stay targets. A dragged file, and
+        // the folder that already holds the dragged one, keep the marking of
+        // today; a cross-workspace drop is the host's guard.
+        const src = event?.operation?.source?.data as ItemDndData | undefined;
+        const intoItself = !!src && src.rootId === tgt.rootId && isIntoItself(src, dir);
+        setSiblingDropParent(intoItself ? null : { path: dir, rootId: tgt.rootId });
         return;
       }
     }
@@ -977,10 +985,7 @@ export function FileTree(props: FileTreeProps) {
                 class="gap-2"
                 onSelect={() => {
                   const c = app.moveClipboard();
-                  if (!c) return;
-                  app.setMoveClipboard(null);
-                  const handler = c.mode === "cut" ? onMove() : props.onCopy;
-                  void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
+                  if (c) runTreePaste(app, c, "", rootId, onMove(), props.onCopy);
                 }}
               >
                 <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
@@ -1225,6 +1230,25 @@ export function FileTree(props: FileTreeProps) {
     );
   });
 
+  /** The second look at the filter (MRK-415): with "Show All Files" and
+   *  "Show All Folders" on, would the text show anything? Asked only when
+   *  nothing shows — a tree that already lists its matches never re-walks. */
+  const filterMatchesWithTreeOptionsOn = createMemo(() => {
+    if (!isFiltering() || hasAnyEntries()) return false;
+    const text = filterText();
+    return props.roots.some(
+      (r) => computeVisiblePaths(r.entries, true, true, text).size > 0,
+    );
+  });
+
+  /** What the empty tree says (MRK-415): with a filter, it names the reason
+   *  — the text matches nothing, or the tree options hide what matches. With
+   *  no filter, the text of today. */
+  const emptyTreeMessage = createMemo(() => {
+    if (!isFiltering()) return m.tree_no_files_found;
+    return filterMatchesWithTreeOptionsOn() ? m.tree_filter_hidden_by_options : m.tree_filter_no_match;
+  });
+
   type KeyRow = (ReturnType<typeof rowKeys>)[number];
 
   function findFocusedIndex(items: KeyRow[]): number {
@@ -1411,9 +1435,10 @@ export function FileTree(props: FileTreeProps) {
         const clip = app.moveClipboard();
         if (focusedPath() === "" && root && clip) {
           e.preventDefault();
-          app.setMoveClipboard(null);
-          const handler = clip.mode === "cut" ? onMove() : props.onCopy;
-          void Promise.resolve(handler?.(clip.entry, "", clip.rootId, root)).catch(() => {});
+          // The keyboard shares the one paste and the one rule of the menus
+          // (MRK-398, MRK-413): a target the rule does not allow starts
+          // nothing, and the entry stays on the clipboard.
+          runTreePaste(app, clip, "", root, onMove(), props.onCopy);
         }
         break;
       }
@@ -1540,7 +1565,7 @@ export function FileTree(props: FileTreeProps) {
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
         <TreeRowsContext value={controller}>
-        <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
+        <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), emptyTreeMessage()())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
           </Show>

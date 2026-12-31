@@ -2,6 +2,7 @@ import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettl
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, isChatReadableFile } from "@markdraw/core/utils.ts";
+import type { AppState, MoveClipboard } from "../composables/create-app-state.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import IconChevronRight from "~icons/lucide/chevron-right";
@@ -43,6 +44,12 @@ const BASE_PADDING = 4;
 const IS_MAC = typeof navigator !== "undefined"
   && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
 
+/** Whether `dstDir` is the folder `src` itself or one inside it, at any depth.
+ *  `docs-old` is not inside `docs`. A file has nothing inside. */
+export function isIntoItself(src: Pick<FSEntry, "kind" | "path">, dstDir: string): boolean {
+  return src.kind === "directory" && (dstDir === src.path || dstDir.startsWith(src.path + "/"));
+}
+
 /** Whether `src` can be moved into the directory `dstDir` (workspace-
  *  relative, "" = root): not a no-op (already its parent), not onto
  *  itself, and not a folder into its own subtree. */
@@ -50,8 +57,45 @@ function canMoveInto(src: FSEntry, dstDir: string): boolean {
   if (src.path === dstDir) return false;
   const srcParent = src.path.includes("/") ? src.path.slice(0, src.path.lastIndexOf("/")) : "";
   if (srcParent === dstDir) return false;
-  if (src.kind === "directory" && (dstDir === src.path || dstDir.startsWith(src.path + "/"))) return false;
-  return true;
+  return !isIntoItself(src, dstDir);
+}
+
+/** The rule of a paste target, the same for every way to paste (menu of a
+ *  row, menu of the root, keyboard). Cross-workspace paste is always allowed
+ *  — the backend (handleMove / handleCopy) is the source of truth and guards
+ *  within-root edge cases. A Cut follows `canMoveInto`; a Copy auto-numbers
+ *  on collision, so same-parent is fine — only copying a folder into its own
+ *  subtree would recurse. */
+export function pasteAllowedInto(clip: MoveClipboard, dir: string, targetRootId: string): boolean {
+  if (clip.rootId !== targetRootId) return true;
+  if (clip.mode === "cut") return canMoveInto(clip.entry, dir);
+  return !isIntoItself(clip.entry, dir);
+}
+
+/** The tree's one paste (MRK-413): the menu of a row, the menu of the root
+ *  and Ctrl+V all come through here, so no way to paste has its own copy.
+ *  The clipboard is empty while the move runs — a second Ctrl+V starts
+ *  nothing — and after a move that worked it stays empty. A refused move puts
+ *  the same entry back, so its row is marked again and Paste works elsewhere.
+ *  When the person cut or copied something else while the move ran, that
+ *  newer one stays: the refused entry does not take its place. */
+export function runTreePaste(
+  app: Pick<AppState, "moveClipboard" | "setMoveClipboard">,
+  clip: MoveClipboard,
+  dir: string,
+  targetRootId: string,
+  onMove: FileTreeItemProps["onMove"],
+  onCopy: FileTreeItemProps["onCopy"],
+): void {
+  // The menu's rule, here so no way to paste carries its own copy: a target
+  // that is not allowed starts nothing, and the entry stays on the clipboard.
+  if (!pasteAllowedInto(clip, dir, targetRootId)) return;
+  app.setMoveClipboard(null);
+  const handler = clip.mode === "cut" ? onMove : onCopy;
+  void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, targetRootId)).catch(() => {
+    // Refused: the entry goes back only while nothing newer took its place.
+    if (!app.moveClipboard()) app.setMoveClipboard(clip);
+  });
 }
 
 /** Platform-conventional rename shortcut, formatted for display in menus. */
@@ -210,26 +254,20 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   /** Whether the current clipboard can paste into `dir` of this row's root. */
   function pasteAllowed(clip: NonNullable<ReturnType<typeof app.moveClipboard>>, dir: string): boolean {
-    // Cross-workspace paste is always allowed — the backend (handleMove /
-    // handleCopy) is the source of truth and guards within-root edge cases.
-    if (clip.rootId !== props.rootId) return true;
-    if (clip.mode === "cut") return canMoveInto(clip.entry, dir);
-    // Copy auto-numbers on collision, so same-parent is fine; only block
-    // copying a folder into its own subtree (would recurse).
-    return !(clip.entry.kind === "directory" && (dir === clip.entry.path || dir.startsWith(clip.entry.path + "/")));
+    return pasteAllowedInto(clip, dir, props.rootId);
   }
 
   /** Execute the pending Cut (move) or Copy into `pasteTargetDir()` — into
-   *  this row's root, which may differ from the clipboard's (cross-workspace). */
+   *  this row's root, which may differ from the clipboard's (cross-workspace).
+   *  The clipboard itself is handled by `runTreePaste`, the one paste that
+   *  every way to paste shares (MRK-413). */
   function doPaste() {
     const clip = app.moveClipboard();
     if (!clip) return;
     const dir = pasteTargetDir();
     if (!pasteAllowed(clip, dir)) return;
-    app.setMoveClipboard(null);
     if (isDirectory()) setExpanded(true);
-    const handler = clip.mode === "cut" ? props.onMove : props.onCopy;
-    void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, props.rootId)).catch(() => {});
+    runTreePaste(app, clip, dir, props.rootId, props.onMove, props.onCopy);
   }
   /** The rename asked for on this row, null while its name is only shown. */
   const editRequest = () => {
