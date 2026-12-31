@@ -1093,6 +1093,7 @@
   "reply_link_open": "Abrir",
   "folder_link_hidden": "La carpeta “{name}” está oculta en la lista.",
   "folder_open_failed": "Markdraw no pudo abrir la carpeta “{name}”.",
+  "folder_open_missing": "La carpeta no está disponible ahora. Puede que se haya movido o eliminado, o que su disco o su red no estén conectados.",
   "folder_open_no_permission": "No tienes permiso para leer la carpeta.",
   "folder_read_again_failed": "Markdraw no pudo volver a leer la carpeta “{name}”.",
   "document_link_file": "Este enlace lleva a este archivo:\n{path}\nUna vez abierto, puede ir a tu proveedor de IA con el próximo mensaje.",

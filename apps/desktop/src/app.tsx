@@ -238,7 +238,7 @@ import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/fi
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
-import { createSaveFailures, folderOpenFailureText, isNoPermission, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, folderOpenFailureText, isRefusedFolder, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -2415,17 +2415,11 @@ export function App() {
   async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<ExternalOpenResult> {
     const normalized = absolutePath.replace(/\\/g, "/").replace(/(?<=[^/:])\/+$/, "");
     // A folder opens as a workspace, as one that is dropped on the window.
-    // A read the system refuses for permission is a folder the person cannot
-    // read — unless the name is one the tree lists as a file: a file behind
-    // an unenterable folder is refused the same way and must not be called a
-    // folder (MRK-397); it goes on as a file and the batch tells it. The
-    // folder the name cannot speak for gets the notice of the workspace code,
-    // which names it with the reason — the batch reporter adds nothing
-    // ("told").
+    // One the system does not let the app read says so itself, with its name
+    // and the reason (MRK-397): the batch of outside files adds nothing.
     if (!draft) {
       const probe = await readTree(normalized).then(() => null, (error) => error);
-      if (probe === null || (isNoPermission(probe, navigator.platform)
-        && !isListedInTree(normalized.slice(normalized.lastIndexOf("/") + 1), false))) {
+      if (probe === null || isRefusedFolder(normalized.slice(normalized.lastIndexOf("/") + 1), probe, navigator.platform)) {
         return (await folder.openFolderPath(normalized)) || "told";
       }
     }
@@ -3007,9 +3001,7 @@ export function App() {
       rootName: recentFile.rootName,
       rootPath: recentFile.rootPath,
     });
-    // The recent file answers for itself (`handleRecentFileFailed` tells and
-    // removes it): the folder of it asks for no notice (MRK-397).
-    const opened = await folder.openFolderPath(recentFile.rootPath, { tell: false });
+    const opened = await folder.openFolderPath(recentFile.rootPath);
     setOpenedFolder(null); // the person opens the file, not its folder
     if (!opened) {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);

@@ -600,6 +600,16 @@ describe("createDroppedPathOpener", () => {
   // permission just like the folder itself. The name is what tells the two
   // apart: one the tree lists as a file goes on as a file, under its own name,
   // and is never called a folder.
+  it("drops a file of a type that the tree hides as a file, when its folder cannot be entered", async () => {
+    readTreeImpl = async () => {
+      throw new Error("Permission denied (os error 13)");
+    };
+    const { addRootCalls, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/photo.png");
+    expect(addRootCalls).toEqual([]);
+    expect(toastCalls.map((toast) => toast.title)).toEqual([m.dnd_open_failed({ name: "photo.png" })]);
+  });
+
   it("with Show All Files on, a folder the disk refuses for permission is still a folder", async () => {
     readTreeImpl = async () => {
       throw new Error("Permission denied (os error 13)");

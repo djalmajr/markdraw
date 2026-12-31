@@ -6,7 +6,7 @@ import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { readTree } from "./fs.ts";
-import { isNoPermission } from "./save-failure.ts";
+import { isRefusedFolder } from "./save-failure.ts";
 
 interface TauriDndDeps {
   /** `folder.openFolderPath`: with `tell: false` the folder asks for no
@@ -245,10 +245,6 @@ function toastDropWithoutPath(fileName?: string) {
  * no-op is how the Wayland drop regression hid. A dropped FOLDER that does
  * not open is told once by the workspace code itself, with its name and the
  * reason in plain words (MRK-397), so this loader says nothing on top of it.
- * A folder the disk will not even let us read (no permission) is treated as
- * one — unless its name is one the tree lists as a file: a file behind an
- * unenterable folder is refused the same way and goes on as a file, told by
- * this loader under its own name, never as a folder (MRK-397).
  *
  * Drops are serialized: a second drop landing while the first is still
  * probing/opening is queued behind it, so two opens cannot interleave root
@@ -274,13 +270,8 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
     try {
       // Try reading as a directory first: a successful read means the path is
       // a folder (read_dir rejects files), and a folder — even an empty one —
-      // opens as a workspace root. A read the system refused for permission is
-      // a folder the person cannot read — unless the name is one the tree
-      // lists as a file: a file inside a folder that cannot be entered is
-      // refused for permission just the same, and must not be called a folder
-      // (MRK-397). A folder the name cannot speak for — the common ones —
-      // still opens as one, so the notice of the workspace code names it with
-      // its reason.
+      // opens as a workspace root. So does one the system does not let the app
+      // read: the notice of the workspace code names it with the reason.
       let isDirectory = false;
       let refusedBy: unknown;
       try {
@@ -289,8 +280,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       } catch (e) {
         refusedBy = e;
       }
-      if (isDirectory || (isNoPermission(refusedBy, navigator.platform)
-        && !isListedInTree(entry.name, false))) {
+      if (isDirectory || isRefusedFolder(entry.name, refusedBy, navigator.platform)) {
         state.handleRemoveRecentFile?.(entry.path, parentDir);
         // A folder that then does not open is told by the workspace code,
         // with its name and the reason: one notice, not two.

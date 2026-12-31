@@ -152,7 +152,7 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
 
 import { createFileLoader } from "./file-loader.ts";
 import { createFolder, groupUnsavedRootTabs, pathFrom, type UnsavedRootTab } from "./folder.ts";
-import { createSaveFailures, folderOpenFailureText, isNoPermission, NO_ANSWER, type SaveFailures } from "./save-failure.ts";
+import { createSaveFailures, folderOpenFailureText, isRefusedFolder, NO_ANSWER, type SaveFailures } from "./save-failure.ts";
 import * as m from "@markdraw/i18n";
 import { createTabActions } from "./tab-actions.ts";
 import { drawingFiles } from "../components/drawing-files.ts";
@@ -4255,13 +4255,21 @@ describe("a folder that does not open says why (MRK-397)", () => {
   it("the reason comes from the kind of the error, in words that are true for a reading", () => {
     // The code, never an English text: POSIX 13 and Windows 5 both speak of
     // permission — and in the new words, since the save ones say "write".
-    expect(isNoPermission(noPermission, "Linux")).toBe(true);
-    expect(isNoPermission("Access is denied. (os error 5)", "Windows")).toBe(true);
-    expect(isNoPermission("No such file or directory (os error 2)", "Linux")).toBe(false);
+    expect(isRefusedFolder("locked", noPermission, "Linux")).toBe(true);
+    expect(isRefusedFolder(".notes", noPermission, "Linux")).toBe(true);
+    expect(isRefusedFolder("locked", "Access is denied. (os error 5)", "Windows")).toBe(true);
+    expect(isRefusedFolder("locked", gone, "Linux")).toBe(false);
+    // A file in a folder that cannot be entered is refused the same way.
+    for (const name of ["notes.md", "photo.png", "data.bin"]) expect(isRefusedFolder(name, noPermission, "Linux")).toBe(false);
     expect(folderOpenFailureText(noPermission, "Linux")).toBe(m.folder_open_no_permission());
     expect(folderOpenFailureText(noPermission, "Linux")).not.toBe(m.save_failed_no_permission());
-    // Where the save words are true for a reading too, they are reused.
-    expect(folderOpenFailureText(gone, "Linux")).toBe(m.save_failed_missing());
+    // A disk or a network that is off answers as a folder that is gone.
+    for (const [message, platform] of [[gone, "Linux"], ["Stale file handle (os error 116)", "Linux"], ["The device is not ready. (os error 21)", "Windows"]] as const) {
+      expect(folderOpenFailureText(message, platform)).toBe(m.folder_open_missing());
+    }
+    // A reading takes no space: no word about a full disk.
+    expect(folderOpenFailureText("No space left on device (os error 28)", "Linux"))
+      .toBe(m.save_failed_other({ message: "No space left on device (os error 28)" }));
     expect(folderOpenFailureText("Input/output error (os error 5)", "Linux"))
       .toBe(m.save_failed_other({ message: "Input/output error (os error 5)" }));
     expect(folderOpenFailureText(NO_ANSWER, "Linux")).toBe(m.save_failed_no_answer());
@@ -4358,7 +4366,7 @@ describe("a folder that does not open says why (MRK-397)", () => {
     await openNotesThen({ folder }, noPermission);
 
     // An outside file whose folder cannot be opened: the caller tells about
-    // the file (the batch, the recent list, the drop) — the folder adds
+    // the file (the batch, the drop) — the folder adds
     // nothing. Two notices for one action is what this option exists to stop.
     // (A folder whose name the tree lists as a file is not a folder at all:
     // see the probe test in the callers describe below.)
@@ -4411,6 +4419,29 @@ describe("a folder that does not open says why (MRK-397)", () => {
     expect(told[0]!.error).toBe(gone);
     expect(told[0]!.again).toBe(true);
   });
+
+  it("a reading the person asked fails first, then the app's newer one: one notice, of the newer", async () => {
+    const { folder, told } = setup();
+    readTreeFor = async () => [];
+    await folder.openFolderPath("/notes");
+    const first = Promise.withResolvers<FSEntry[]>();
+    const second = Promise.withResolvers<FSEntry[]>();
+    let calls = 0;
+    readTreeFor = () => (++calls === 1 ? first.promise : second.promise);
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    const asked = folder.refreshAllRoots({ told: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newest = folder.refreshRoot("/notes");
+    first.reject(noPermission);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(told).toHaveLength(0);
+    second.reject(gone);
+    await Promise.all([asked, newest]);
+    errSpy.mockRestore();
+
+    expect(told).toEqual([{ rootId: "/notes", error: gone, again: true }]);
+  });
 });
 
 // MRK-397 — the wiring of the notices in the app. app.tsx is not
@@ -4427,9 +4458,7 @@ describe("the callers of openFolderPath answer for themselves", () => {
     expect(source).toContain("onOpenFolder: (path) => folder.openFolderPath(path, { tell: false })");
     // An outside file: the batch of outside files tells its refusals, once.
     expect(source).toContain("folder.openFolderPath(dirPath, { tell: false })");
-    // A recent file: handleRecentFileFailed tells and removes it.
-    expect(source).toContain("folder.openFolderPath(recentFile.rootPath, { tell: false })");
-    expect((source.match(/openFolderPath\([^)]*\{ tell: false \}/g) ?? []).length).toBe(3);
+    expect((source.match(/openFolderPath\([^)]*\{ tell: false \}/g) ?? []).length).toBe(2);
   });
 
   it("the callers that say nothing today keep the notice of the folder", async () => {
@@ -4439,6 +4468,8 @@ describe("the callers of openFolderPath answer for themselves", () => {
     expect(source).toContain('(await folder.openFolderPath(normalized)) || "told"');
     // A recent FOLDER: nothing else says it did not open.
     expect(source).toContain("const opened = await folder.openFolderPath(path);");
+    // Nor that a recent FILE did not open because of its folder.
+    expect(source).toContain("const opened = await folder.openFolderPath(recentFile.rootPath);");
     // The e2e and command-line seam opens a folder the person asked for.
     expect(source).toContain("openFolder: folder.openFolderPath,");
   });
@@ -4450,14 +4481,17 @@ describe("the callers of openFolderPath answer for themselves", () => {
     expect(dndSource).toContain("addRoot(parentDir, { tell: false })");
   });
 
-  it("a probe refused for permission opens as a folder only when the name is no file", async () => {
-    // The same rule the drop follows (behaviorally tested in dnd.test.ts):
-    // the probe asks the name before calling a refused path a folder, so a
-    // file behind an unenterable folder is told by the batch, never as a
-    // folder. Mutating the name check away makes this fail on the source.
-    expect(await appSource()).toMatch(
-      /isNoPermission\(probe, navigator\.platform\)\s*\n?\s*&&\s*!isListedInTree\([^\n]+, false\)/,
-    );
+  it("a probe refused for permission asks the name before it is a folder", async () => {
+    expect(await appSource()).toContain('probe === null || isRefusedFolder(normalized.slice(normalized.lastIndexOf("/") + 1), probe, navigator.platform)');
+  });
+
+  it("each way that the person has to read the folders again asks for the notice, and the notice says the reason", async () => {
+    const source = await appSource();
+    // The command, the option of the command, and the two options of the tree.
+    expect(source).toContain("void folder.refreshAllRoots({ told: true });");
+    expect(source.match(/refreshAllRoots\(\{ (?:includeHiddenEntries|respectGitignore), told: true \}\)/g)).toHaveLength(3);
+    expect(source.match(/refreshAllRoots\(/g)).toHaveLength(4);
+    expect(source).toContain("description: folderOpenFailureText(error, navigator.platform),");
   });
 
   it("an open folder that cannot be read again says it in the words of a reading", async () => {

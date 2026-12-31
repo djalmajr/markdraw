@@ -31,7 +31,7 @@ const test = base.extend<{ roots: { open: string; locked: string } }>({
       await app.clearState();
       await use({ open, locked });
     } finally {
-      chmodSync(locked, 0o755);
+      for (const root of [open, locked]) chmodSync(root, 0o755);
       rmSync(open, { recursive: true, force: true });
       rmSync(locked, { recursive: true, force: true });
     }
@@ -57,15 +57,13 @@ const KEEP = `(() => {
 })()`;
 const told = async (tauri: Tauri) =>
   (JSON.parse(String(await tauri.evalJs(`JSON.stringify(window.__notices)`))) as string[])
-    .filter((text) => text.includes("could not open the folder"));
+    .filter((text) => /could not (open|read) the folder/.test(text));
 
 describe("open-folder-first-run: a folder the person chose that does not open (MRK-397)", () => {
-  // The no-permission case is a POSIX one (the fixture's chmod above is
-  // guarded the same way).
-  test.skip(process.platform === "win32", "a folder without permission is a POSIX thing");
   test(
     "open-folder-first-run: the unreadable folder gets one notice with its name and the reason, and the screen stays",
-    { platforms: ["tauri"] },
+    // On Windows the folder stays readable: the fixture takes no permission there.
+    { platforms: ["tauri"], skip: process.platform === "win32" ? "a folder with no permission needs Linux or macOS" : false },
     async ({ roots, screen, tauri }) => {
       const nav = screen.getByRole("navigation");
       expect(await tauri.evalJs(KEEP)).toBe("kept");
@@ -88,6 +86,17 @@ describe("open-folder-first-run: a folder the person chose that does not open (M
       // no tree of the one that did not open.
       await expect(nav.getByText("ok.md")).toBeVisible();
       expect(await nav.getByText("inside.md").count()).toBe(0);
+
+      // The open folder stops answering, and the person asks to read it again.
+      chmodSync(roots.open, 0o000);
+      await nav.press("Control+Shift+p");
+      const palette = screen.getByPlaceholder("Type a command…");
+      await palette.fill("Refresh Workspace");
+      await screen.getByRole("option", { name: /Refresh Workspace/ }).tap();
+      await expect.poll(() => told(tauri), { timeout: 10_000 }).toHaveLength(2);
+      expect((await told(tauri))[1]).toContain(`could not read the folder “${roots.open.split("/").pop()!}” again`);
+      expect((await told(tauri))[1]).toContain("You do not have permission to read the folder.");
+      await expect(nav.getByText("ok.md")).toBeVisible();
     },
   );
 });
