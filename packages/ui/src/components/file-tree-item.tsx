@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettled, createEffect, flush, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettled, createEffect, flush, untrack, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -30,6 +30,7 @@ import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts"
 import type { TreeMenuEntry, TreeMenuRequest } from "./tree-row-menu.ts";
 import { useApp } from "../context/app-context.tsx";
 import { documentRootId } from "../composables/create-pane-store.ts";
+import { isOpenFolder, NearRowsContext, TreeRows, TreeRowsContext } from "./tree-rows.tsx";
 
 // Children render as `.tree-item` (margin-left: 4px) while the root renders
 // as `.workspace-root-header` (no margin, padding-left: 8px). BASE_PADDING=4
@@ -170,6 +171,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   const refusalId = createUniqueId();
   let left = false;
   const [isNear, setIsNear] = createSignal(false);
+  const treeRows = useContext(TreeRowsContext);
+  const blockNear = useContext(NearRowsContext);
 
   const expanded = createMemo(() => props.isExpanded(props.entry.path));
   const setExpanded = (value: boolean) => props.onSetExpanded(props.entry.path, value);
@@ -250,10 +253,47 @@ export function FileTreeItem(props: FileTreeItemProps) {
     return target && target.parentPath === props.entry.path && target.rootId === props.rootId ? target : null;
   };
 
-  /** A row far from the screen has no drag and no name field, which are most of its
-   *  cost. It gets them near the screen, or when something needs them, and keeps them.
-   *  Its element is always the same one: a press, a focus and a menu stay on it. */
-  const isFull = createMemo<boolean>((was) => was || isNear() || isEditing());
+  /** A row with no drag and no name field is cheap: it gets them when its block
+   *  is near the screen (the tree's one observer), or when pressed, and keeps
+   *  them. Its element is always the same one: a press, a focus and a menu stay. */
+  const isFull = createMemo<boolean>((was) =>
+    was || isNear() || isEditing() || (treeRows?.virtualize() === true && blockNear()));
+
+  onSettled(() => {
+    if (!wrapperEl || !rowEl) return;
+    const row = rowEl;
+    if (typeof IntersectionObserver === "undefined") {
+      setIsNear(true);
+      return;
+    }
+    // Before the press reaches the row: the drag is there to hear it.
+    const onPress = () => {
+      if (untrack(isFull)) return;
+      setIsNear(true);
+      flush();
+    };
+    row.addEventListener("pointerdown", onPress, true);
+    // A small tree has at most 300 rows and keeps the stage-1 per-row observer.
+    // A virtualized tree uses the single block observer instead.
+    let observer: IntersectionObserver | null = null;
+    if (untrack(() => treeRows?.virtualize()) !== true) {
+      observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsNear(true);
+          observer?.disconnect();
+        }
+      }, {
+        root: wrapperEl.closest<HTMLElement>(".file-tree-list") ?? null,
+        rootMargin: "400px",
+        threshold: 0,
+      });
+      observer.observe(wrapperEl);
+    }
+    return () => {
+      observer?.disconnect();
+      row.removeEventListener("pointerdown", onPress, true);
+    };
+  });
 
   // A row that leaves the page (its folder closes, a refresh, a delete) with the
   // focus on it hands the focus to the tree: it would fall to `body`, where the
@@ -317,37 +357,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
       el.removeEventListener("tree-trash", onTrashEvt);
       el.removeEventListener("tree-add-to-chat", onAddToChatEvt);
       el.removeEventListener("tree-reveal", onRevealEvt);
-    };
-  });
-
-  onSettled(() => {
-    if (!wrapperEl || !rowEl) return;
-    const row = rowEl;
-    if (typeof IntersectionObserver === "undefined") {
-      setIsNear(true);
-      return;
-    }
-    // Before the press reaches the row: the drag is there to hear it.
-    const onPress = () => {
-      if (untrack(isFull)) return;
-      setIsNear(true);
-      flush();
-    };
-    row.addEventListener("pointerdown", onPress, true);
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setIsNear(true);
-        observer.disconnect();
-      }
-    }, {
-      root: wrapperEl.closest<HTMLElement>(".file-tree-list") ?? null,
-      rootMargin: "400px",
-      threshold: 0,
-    });
-    observer.observe(wrapperEl);
-    return () => {
-      observer.disconnect();
-      row.removeEventListener("pointerdown", onPress, true);
     };
   });
 
@@ -585,7 +594,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** The command chosen in the menu opens a name field, which takes the focus.
    *  The menu can close before the request of the field is there to read. */
   let opensField = false;
-  const menuKey = () => `${props.rootId}:${props.entry.path}`;
+  /** As in `pinnedPaths` of the tree: a path of Windows has a ":". */
+  const menuKey = () => `${props.rootId}\0${props.entry.path}`;
 
   /** After a menu of the row the tree has the focus, on that row, so its keys
    *  go on from there. A command that opened a name field keeps it there. The
@@ -681,7 +691,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   const isVisible = () => props.visiblePaths().has(props.entry.path);
   /** The filter opens every folder that was read. */
-  const isOpen = () => expanded() || (props.forceExpand === true && !props.entry.unread);
+  const isOpen = () => isOpenFolder(props.entry, props.isExpanded, props.forceExpand === true);
   const menuEnabled = () => props.showItemMenu !== false;
   const rowClass = () =>
     `tree-item ${isSelected() ? "selected" : ""} ${isDirectory() ? "directory" : "file"} ${isFocused() ? "focused" : ""} ${isCut() ? "cut-pending" : ""} ${isCopy() ? "copy-pending" : ""}`;
@@ -961,11 +971,18 @@ export function FileTreeItem(props: FileTreeItemProps) {
             />
           )}
         </Show>
-        <For each={props.entry.children ?? []}>
-          {(child) => (
+        <TreeRows
+          entries={props.entry.children ?? []}
+          depth={props.depth + 1}
+          rootId={props.rootId}
+          parentPath={props.entry.path}
+          visiblePaths={props.visiblePaths}
+          isExpanded={props.isExpanded}
+          forceExpand={props.forceExpand}
+          renderItem={(child) => (
             <FileTreeItem
               depth={props.depth + 1}
-              entry={child}
+              entry={child()}
               visiblePaths={props.visiblePaths}
               isExpanded={props.isExpanded}
               onSetExpanded={props.onSetExpanded}
@@ -990,7 +1007,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
               menuOpenFor={props.menuOpenFor}
             />
           )}
-        </For>
+        />
       </Show>
     </div>
   );

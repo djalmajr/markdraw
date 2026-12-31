@@ -2153,7 +2153,7 @@ describe("FileTree inline rename while a document is open", () => {
       await app.folder.refreshAllRoots();
       await settle();
       expect(app.names()).toContain("notes");
-      expect(field()).not.toBe(before);
+      expect(field()).toBe(before);
       expect(field()!.value).toBe("notes/today.md");
       expect(document.activeElement).toBe(field());
       release();

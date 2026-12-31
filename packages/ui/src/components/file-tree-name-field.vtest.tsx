@@ -449,8 +449,7 @@ describe.each(USES)("the name field of a $what", (use) => {
     shell.state.updateRootEntries("/one", [docs("new.md"), file("top.md")]);
     await settle();
     expect(shell.row("docs/new.md")).not.toBeNull();
-    // The rows of the changed folder are new ones, so the field is too.
-    expect(field()).not.toBe(before);
+    expect(field()).toBe(before);
     expect(text()).toBe("taken.md");
     expect(reason()).toContain("already exists");
     expect(document.activeElement).toBe(field());
