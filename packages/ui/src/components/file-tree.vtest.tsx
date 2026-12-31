@@ -2991,7 +2991,7 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     goesOn(tree);
   });
 
-  it("a click or a double click in the menu does not select or fold the workspace", async () => {
+  it("a click or a double click in the menu does not fold the workspace, which is the current row since the menu opened", async () => {
     const tree = two();
     const close = await openMenu();
     const header = screen.getByText("two").closest(".workspace-root-header")!;
@@ -3001,7 +3001,7 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     fireEvent.click(screen.getByRole("menu"), { detail: 1 });
     fireEvent.dblClick(close);
     flush();
-    expect(document.querySelector(".workspace-root-active")).toBeNull();
+    expect(document.querySelector(".workspace-root-active")).toBe(header);
     expect(tree.onToggleRootCollapsed).not.toHaveBeenCalled();
     fireEvent.dblClick(screen.getByText("two"));
     expect(tree.onToggleRootCollapsed.mock.calls).toEqual([["r2"]]);

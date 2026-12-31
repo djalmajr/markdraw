@@ -919,6 +919,19 @@ export function FileTree(props: FileTreeProps) {
      *  the command opens a name field or closes the workspace. */
     let opensField = false;
     let closes = false;
+    /** Puts back the row from before the menu. */
+    let goBack = () => {};
+    /** The menu shows keys, and they act on the current row: it is this one from
+     *  the moment the menu opens. */
+    function onMenuOpen() {
+      opensField = closes = false;
+      const [path, root, byDocument, opened] = [focusedPath(), activeRootId(), followsDocument, lastOpenedFolder()];
+      goBack = () => {
+        selectNode(path, root, byDocument);
+        setOpenedFolder(opened);
+      };
+      selectNode("", rootId);
+    }
     function focusAfterMenu(): HTMLElement | "none" {
       const nav = navRef?.closest<HTMLElement>("nav.file-tree");
       if (opensField || !nav) return "none";
@@ -944,7 +957,7 @@ export function FileTree(props: FileTreeProps) {
         }]}
         
       >
-        <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+        <DropdownMenu onOpenChange={(open: boolean) => { if (open) onMenuOpen(); }}>
           <div
             class={["workspace-root-header", {
               "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
@@ -1127,6 +1140,7 @@ export function FileTree(props: FileTreeProps) {
                 class="gap-2"
                 onSelect={() => {
                   closes = true;
+                  goBack();
                   props.onCloseRoot!(rootId);
                 }}
               >
