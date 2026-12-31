@@ -275,6 +275,13 @@ export function linkAddress(link: Element): string | null {
   return link.getAttribute("href") ?? link.getAttribute("xlink:href");
 }
 
+/** The schemes a click opens in the program of the system, in a document and
+ *  in an answer of the assistant alike. Nothing else may start a program. */
+const EXTERNAL_SCHEME = /^(?:https?|mailto|tel):/i;
+export function isExternalLink(href: string): boolean {
+  return EXTERNAL_SCHEME.test(href);
+}
+
 const CONTROLS = "button, input, meter, output, progress, select, textarea";
 
 /** Gives a click on a label to the control of its own document. The browser takes

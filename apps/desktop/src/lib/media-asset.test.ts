@@ -1,6 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import {
+  createBlobAddresses,
   fetchMediaBytes,
   fileAddress,
   hasDotComponent,
@@ -199,5 +200,40 @@ describe("fetchMediaBytes", () => {
     );
     expect(converted).toEqual(["/etc/.ssh/id.pdf"]);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("createBlobAddresses", () => {
+  const made: string[] = [];
+  const gone: string[] = [];
+  const { createObjectURL, revokeObjectURL } = URL;
+  beforeEach(() => {
+    made.length = gone.length = 0;
+    URL.createObjectURL = () => { made.push(`blob:${made.length}`); return made.at(-1)!; };
+    URL.revokeObjectURL = (url) => { gone.push(url); };
+  });
+  afterEach(() => { Object.assign(URL, { createObjectURL, revokeObjectURL }); });
+  const load = () => Promise.resolve(new Blob(["x"]));
+
+  it("gives the same address until the file changes", async () => {
+    const addresses = createBlobAddresses();
+    expect([await addresses.get("/w/.a/1.png", load), await addresses.get("/w/.a/1.png", load)]).toEqual(["blob:0", "blob:0"]);
+    addresses.dropWhere((path) => path === "/w/.a/1.png");
+    expect(await addresses.get("/w/.a/1.png", load)).toBe("blob:1");
+    expect(gone).toEqual(["blob:0"]);
+  });
+
+  it("keeps the last ones, and lets the bytes of the oldest go", async () => {
+    const addresses = createBlobAddresses(2);
+    for (const name of ["1", "2", "1", "3"]) await addresses.get(name, load);
+    await Promise.resolve();
+    expect(gone).toEqual(["blob:1"]);
+    expect(await addresses.get("1", load)).toBe("blob:0");
+  });
+
+  it("asks again for a file that could not be read", async () => {
+    const addresses = createBlobAddresses();
+    await expect(addresses.get("1", () => Promise.reject(new Error("gone")))).rejects.toThrow("gone");
+    expect(await addresses.get("1", load)).toBe("blob:0");
   });
 });

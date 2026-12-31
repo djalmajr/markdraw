@@ -149,3 +149,33 @@ export async function fetchMediaBytes(
   if (!response.ok) throw new Error(`asset fetch failed (${response.status})`);
   return new Uint8Array(await response.arrayBuffer());
 }
+
+/** The `blob:` addresses of the images that the documents show from the confined
+ *  read. A document is drawn again at each key, so an address stays. It goes when
+ *  its file changes or its folder closes, and the oldest go after `limit`: an image
+ *  that is on the screen already does not need it any more. */
+export function createBlobAddresses(limit = 200) {
+  const kept = new Map<string, Promise<string>>();
+  const drop = (path: string) => {
+    const address = kept.get(path);
+    kept.delete(path);
+    void address?.then((url) => URL.revokeObjectURL(url), () => {});
+  };
+  return {
+    dropWhere(isGone: (path: string) => boolean): void {
+      for (const path of [...kept.keys()]) if (isGone(path)) drop(path);
+    },
+    get(path: string, load: () => Promise<Blob>): Promise<string> {
+      let address = kept.get(path);
+      if (!address) {
+        address = load().then((blob) => URL.createObjectURL(blob));
+        // The file can come later: the next drawing asks again.
+        address.catch(() => { if (kept.get(path) === address) kept.delete(path); });
+      }
+      kept.delete(path);
+      kept.set(path, address);
+      if (kept.size > limit) drop(kept.keys().next().value!);
+      return address;
+    },
+  };
+}

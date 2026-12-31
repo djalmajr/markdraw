@@ -174,3 +174,29 @@ describe("a document that has the address of a file of the computer", () => {
     expect(style("g{fill:red}")).toBe("g{fill:red}");
   });
 });
+
+describe("a dot-folder image (L3)", () => {
+  it("asks for the blob address that the desktop host resolves through the confined read", async () => {
+    const asked: string[] = [];
+    const html = await markdown("![a](.assets/a.png)\n\n![b](notes/.img/a.png)\n\nthe end");
+    const { container } = render(() => (
+      <Preview
+        {...defaults}
+        html={html}
+        resolveImageSrc={async (src) => {
+          asked.push(src);
+          await Promise.resolve();
+          return `blob:markdraw/${encodeURIComponent(src)}`;
+        }}
+      />
+    ));
+    await waitFor(() => expect(container.querySelector("article")!.textContent).toContain("the end"));
+    await waitFor(() => expect(
+      Array.from(container.querySelectorAll("article img"), (img) => img.getAttribute("src")),
+    ).toEqual([
+      "blob:markdraw/.assets%2Fa.png",
+      "blob:markdraw/notes%2F.img%2Fa.png",
+    ]));
+    expect(asked).toEqual([".assets/a.png", "notes/.img/a.png"]);
+  });
+});

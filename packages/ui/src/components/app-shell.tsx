@@ -255,7 +255,7 @@ interface AppShellProps {
    * Resolve an `<img>` src in the rendered document. Desktop maps relative
    * paths to Tauri asset URLs so the webview can load files from disk.
    */
-  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
   /** Resolve a workspace-relative file path into an asset URL for the
    *  builtin image/PDF viewer. Desktop maps it through Tauri's asset
    *  protocol. */

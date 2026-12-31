@@ -349,6 +349,22 @@ fn effective_rel(rel: String, query: &str) -> String {
         .unwrap_or_else(|| "index.html".to_string())
 }
 
+/// The HTML page that a GET form to `/` came from, from its own origin's
+/// Referer. `am-entry` names the file of a self-rooted SPA served at `/`.
+fn submit_from(request: &Request<Vec<u8>>, token: &str, windows: bool) -> Option<String> {
+    let referer = request.headers().get("referer")?.to_str().ok()?;
+    let after = referer.strip_prefix(&format!("{}/", origin(token, windows)))?;
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    let from_path = || {
+        let path = path.split('#').next()?;
+        Some(clean_rel(&percent_decode_str(path).decode_utf8_lossy()))
+    };
+    let rel = query_param(query, "am-entry")
+        .map(|entry| clean_rel(&entry))
+        .or_else(from_path)?;
+    is_html(&rel).then_some(rel)
+}
+
 /// Serve one preview request, for the directory that its host names (`origin`).
 /// Registered on the Tauri builder; runs on Tauri's protocol thread (blocking
 /// file IO is fine — preview assets are small and local).
@@ -367,7 +383,15 @@ pub fn serve<R: Runtime>(
     // Path arrives percent-encoded; decode, then lexically strip `..`/`.`/root.
     let decoded = percent_decode_str(uri.path()).decode_utf8_lossy();
     let query = uri.query().unwrap_or("");
-    let rel = effective_rel(clean_rel(&decoded), query);
+    let clean = clean_rel(&decoded);
+    // A GET form to `/` or with no action submits to the root with its search in
+    // the address. The browser sends the page it came from as Referer: keep that
+    // file on the screen, as on a site whose first page is that file.
+    let rel = if clean.is_empty() && query_param(query, "am-entry").is_none() {
+        submit_from(&request, token, windows).unwrap_or_else(|| effective_rel(clean, query))
+    } else {
+        effective_rel(clean, query)
+    };
 
     // A rewritten CSS-module import (see rewrite_css_module_imports) asks for
     // the `.css` as a JS module exporting a constructable stylesheet.
@@ -1553,6 +1577,74 @@ mod tests {
             origin("0a1b", true),
             "http://markdraw-preview.0a1b.preview.localhost"
         );
+    }
+
+    #[test]
+    fn a_page_shows_an_image_of_a_dot_folder() {
+        let session = Session::new();
+        let token = session.open("one");
+        let root = session.folders.path().join("one");
+        for (rel, content) in [
+            (".assets/a.png", "dot-root-image"),
+            ("notes/.img/a.png", "dot-nested-image"),
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        for windows in [false, true] {
+            let at = origin(&token, windows);
+            assert_eq!(session.ask(&format!("{at}/.assets/a.png"), "", windows).1, "dot-root-image");
+            assert_eq!(session.ask(&format!("{at}/notes/.img/a.png"), "", windows).1, "dot-nested-image");
+        }
+    }
+
+    #[test]
+    fn a_get_form_to_slash_or_no_action_keeps_the_page_with_its_search() {
+        let session = Session::new();
+        let token = session.open("one");
+        let root = session.folders.path().join("one");
+        std::fs::write(root.join("page.html"), "<p>first page</p><form method='get' action='/'></form><form method='get'></form>").unwrap();
+        std::fs::write(root.join("other.html"), "<p>other page</p>").unwrap();
+        for windows in [false, true] {
+            let at = origin(&token, windows);
+            let referer = format!("{at}/page.html?v=0");
+            // `/?q=abc` and the empty action keep the page, with its search in the address.
+            for path in ["/?q=abc", "/page.html?q=abc"] {
+                let (status, body) = session.ask(&format!("{at}{path}"), &referer, windows);
+                assert_eq!(status, 200, "{path}");
+                assert!(body.contains("first page"), "{path}: {body}");
+            }
+            // `action="other.html"` goes to that file.
+            let (status, body) = session.ask(&format!("{at}/other.html?q=abc"), &referer, windows);
+            assert_eq!(status, 200);
+            assert!(body.contains("other page"), "{body}");
+            // A root request from outside this page is not given its file.
+            assert_eq!(session.ask(&format!("{at}/?q=abc"), "", windows).0, 404);
+        }
+    }
+
+    #[test]
+    fn a_get_form_in_a_self_rooted_page_keeps_that_page() {
+        let session = Session::new();
+        let dir = session.folders.path().join("spa");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("home.html"), "<script type='importmap'>{}</script><p>spa home</p>").unwrap();
+        let token = html_preview_register(
+            session.app.state(),
+            session.folders.path().to_string_lossy().into_owned(),
+            "spa/home.html".into(),
+        )
+        .unwrap()
+        .token;
+        for windows in [false, true] {
+            let at = origin(&token, windows);
+            let referer = format!("{at}/?am-entry=home.html&v=0");
+            let (status, body) = session.ask(&format!("{at}/?q=abc"), &referer, windows);
+            assert_eq!(status, 200);
+            assert!(body.contains("spa home"), "{body}");
+            assert_eq!(session.ask(&format!("{at}/?q=abc"), "", windows).0, 404);
+        }
     }
 
     #[test]

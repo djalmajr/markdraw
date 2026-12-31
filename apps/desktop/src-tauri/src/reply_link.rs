@@ -407,6 +407,44 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_link_with_or_without_a_slash_dot_and_dotdot_stays_inside() {
+        let disk = disk();
+        let docs = disk.at("vault/docs");
+        for link in [
+            "docs", "docs/", "./docs/", "docs/.", "docs/../docs", "docs/..//docs/",
+        ] {
+            let found = disk.go(&["vault"], link);
+            assert_eq!(
+                (found.inside, found.exists, found.folder, found.path.as_str(), place(&found)),
+                (true, true, true, docs.as_str(), some("0:docs")),
+                "{link}"
+            );
+        }
+        for link in [".", "./", "../vault", "../vault/"] {
+            let found = disk.go(&["vault"], link);
+            assert_eq!(
+                (found.inside, found.exists, found.folder, place(&found)),
+                (true, true, true, some("0:")),
+                "{link}"
+            );
+        }
+        for link in ["missing", "missing/", "docs/missing/"] {
+            let found = disk.go(&["vault"], link);
+            assert_eq!(
+                (found.exists, found.inside, found.folder),
+                (false, true, true),
+                "{link}"
+            );
+        }
+        // `..` above the open folder is outside it: it never names a folder inside.
+        let above = disk.go(&["vault"], "..");
+        assert_eq!(
+            (above.exists, above.inside, above.folder, above.path),
+            (true, false, true, disk.at("").trim_end_matches('/').to_owned())
+        );
+    }
+
+    #[test]
     fn a_link_that_leaves_the_folder_gives_the_whole_real_path() {
         let disk = disk();
         let secret = disk.at("other/secret.md");

@@ -42,7 +42,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
@@ -470,15 +470,42 @@ function setupMermaidBlocks(
  */
 function rewriteImageSources(
   container: HTMLElement,
-  resolve: (src: string) => string | null,
+  resolve: (src: string) => string | Promise<string | null> | null,
 ): void {
-  const imgs = container.querySelectorAll<HTMLImageElement>("img");
-  for (const img of imgs) {
+  const show = (img: HTMLImageElement, address: string | null) => {
+    if (address) img.setAttribute("src", address);
+  };
+  for (const img of container.querySelectorAll("img")) {
     const src = img.getAttribute("src");
     if (!src) continue;
-    const resolved = resolve(src);
-    if (resolved) img.setAttribute("src", resolved);
+    const address = resolve(src);
+    if (address instanceof Promise) address.then((ready) => show(img, ready), () => {});
+    else show(img, address);
   }
+}
+
+type ImageSize = "small" | "fit" | "wide" | "original";
+
+/** The sizes that the person chose, for each tab: an image is its address in the
+ *  document, and which one of those with that address. Not in the document. */
+const imageSizes = new Map<string, Map<string, ImageSize>>();
+const imageKeys = new WeakMap<HTMLImageElement, string>();
+
+/** Before the addresses of the document become the ones that load. */
+function giveImageSizes(container: HTMLElement, tabId: string): void {
+  const seen = new Map<string, number>();
+  for (const img of container.querySelectorAll("img")) {
+    const address = img.getAttribute("src") ?? "";
+    const nth = seen.get(address) ?? 0;
+    seen.set(address, nth + 1);
+    imageKeys.set(img, `${nth} ${address}`);
+    showImageSize(img, imageSizes.get(tabId)?.get(imageKeys.get(img)!));
+  }
+}
+
+function showImageSize(img: HTMLImageElement, size: ImageSize | undefined): void {
+  if (size && size !== "fit") img.dataset.size = size;
+  else if (size) delete img.dataset.size;
 }
 
 /**
@@ -1017,12 +1044,12 @@ interface PreviewProps {
   onOpenInDefaultApp?: (path: string) => void;
   /**
    * Resolve an `<img>` src that appears in the document into a URL the
-   * webview can fetch (e.g. via Tauri's asset protocol). Should return
-   * `null` for already-absolute URLs (`http://`, `data:`, etc.) so the
-   * original src is left untouched. Only platforms with filesystem access
-   * (desktop) need to provide this.
+   * webview can fetch (e.g. via Tauri's asset protocol, or a `blob:` URL read
+   * through the confined command for a dot folder). Should return `null` for
+   * already-absolute URLs (`http://`, `data:`, etc.) so the original src is
+   * left untouched. Only platforms with filesystem access (desktop) need this.
    */
-  resolveImageSrc?: (src: string) => string | null;
+  resolveImageSrc?: (src: string) => string | Promise<string | null> | null;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
   /** What the find bar looks for, kept by the pane. */
@@ -1079,11 +1106,15 @@ export function Preview(props: PreviewProps) {
   const [sizeMenuImg, setSizeMenuImg] = createSignal<HTMLImageElement | null>(null);
   const [sizeMenuPos, setSizeMenuPos] = createSignal<{ top: number; left: number }>({ top: 0, left: 0 });
 
-  function applyImageSize(size: "small" | "fit" | "wide" | "original") {
+  function applyImageSize(size: ImageSize) {
     const img = sizeMenuImg();
     if (!img) return;
-    if (size === "fit") delete img.dataset.size;
-    else img.dataset.size = size;
+    showImageSize(img, size);
+    const key = imageKeys.get(img);
+    const tabId = untrack(() => props.currentTabId);
+    if (key === undefined || !tabId) return;
+    if (!imageSizes.has(tabId)) imageSizes.set(tabId, new Map());
+    imageSizes.get(tabId)!.set(key, size);
   }
   function openImageZoom() {
     const img = sizeMenuImg();
@@ -1621,8 +1652,8 @@ export function Preview(props: PreviewProps) {
     // Mailto, tel, and other non-http schemes → open externally
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
       e.preventDefault();
-      // http/https and other openable schemes → system browser
-      if (/^https?:\/\//i.test(href) || href.startsWith("mailto:")) {
+      // http/https, mailto and tel → the program of the system
+      if (isExternalLink(href)) {
         props.onOpenExternal?.(href);
       }
       // file:// → navigate if supported document
@@ -2057,6 +2088,7 @@ export function Preview(props: PreviewProps) {
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
+    giveImageSizes(container, untrack(() => props.currentTabId) ?? "");
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 
     if (isNewDocument) {
