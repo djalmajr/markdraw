@@ -119,7 +119,7 @@ export function _devSetUpdating(value: boolean): void {
   updating = value;
 }
 
-/** An update is on its way, and closes the window by itself. */
+/** An update is on its way: the close button becomes the tray's "Quit" (MRK-196). */
 export const isUpdating = (): boolean => updating;
 
 /**

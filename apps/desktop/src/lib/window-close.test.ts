@@ -8,7 +8,7 @@ const MAC = "MacIntel";
 describe("decideCloseAction", () => {
   it("default 'tray' setting hides the window when the updater is idle", () => {
     // Mutation captured: dropping the `return "hide"` fallback (e.g.
-    // flipping the default to "let-close") would make the standard
+    // flipping the default to "exit") would make the standard
     // window-X click quit the app for every user on the default
     // setting — a silent regression of the pre-DJA-50 behaviour.
     expect(
@@ -17,7 +17,7 @@ describe("decideCloseAction", () => {
   });
 
   it("'quit' setting returns 'exit' so macOS actually terminates the process", () => {
-    // Mutation captured: returning `"let-close"` here (the old
+    // Mutation captured: letting the close go on (the old
     // 2-state contract) would only close the WINDOW on macOS, not
     // the app — the user toggles "Quit app", presses X, and the
     // process keeps running window-less. `"exit"` forces the
@@ -50,26 +50,13 @@ describe("decideCloseAction", () => {
     ).toBe("hide-keep-dock");
   });
 
-  it("updater bypass forces let-close even when the user picked 'tray'", () => {
-    // Mutation captured: dropping the `if (args.isUpdating)` guard
-    // would re-introduce the freeze fixed in 558de26 — the
-    // Tauri updater needs the window to actually close so the
-    // relaunched binary can take over. A "hide" return here would
-    // strand the install half-applied, and "exit" here would
-    // pre-empt the relaunch's own exit logic.
-    expect(
-      decideCloseAction({ closeBehavior: "tray", isUpdating: true, trayAvailable: false, platform: LINUX }),
-    ).toBe("let-close");
-  });
-
-  it("updater bypass beats the 'quit' setting too", () => {
-    // Precedence test: `isUpdating` must win over `closeBehavior`.
-    // A handler that called `exit(0)` mid-relaunch would terminate
-    // the old process BEFORE the new one finished spawning, which
-    // on Windows tends to corrupt the updater's swap. `"let-close"`
-    // here defers the exit to `relaunch()`'s own teardown.
-    expect(
-      decideCloseAction({ closeBehavior: "quit", isUpdating: true, trayAvailable: true, platform: WINDOWS }),
-    ).toBe("let-close");
+  it("while an update is on its way the button is \"Quit\", whatever the person chose (MRK-196)", () => {
+    for (const closeBehavior of ["tray", "quit"] as const) {
+      for (const trayAvailable of [true, false]) {
+        for (const platform of [LINUX, WINDOWS, MAC]) {
+          expect(decideCloseAction({ closeBehavior, isUpdating: true, trayAvailable, platform })).toBe("exit");
+        }
+      }
+    }
   });
 });
