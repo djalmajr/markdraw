@@ -184,6 +184,8 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
 
   // ── Give the measurable cells a min-content layout in one write, so reading
   //  their widths gives the longest unbreakable word plus the cell's padding.
+  //  With "Wrap tables" on, a word may break anywhere: not here, or each would be
+  //  as long as one letter.
   //  Formulas and images are hidden for this read: they can get smaller.
   //  A table that gets narrow for a moment loses the place where it was scrolled.
   const scrolled = new Map<Element, readonly [left: number, top: number]>();
@@ -193,7 +195,8 @@ export function measurePaperWidths(roots: Iterable<HTMLElement>): void {
   const style = document.createElement("style");
   style.setAttribute("data-paper-measuring", "");
   style.textContent = `.${MEASURING}, .${MEASURING} :is(thead, tbody, tfoot, tr, th, td) { display: block !important; }
-    .${MEASURING} :is(th, td) { width: min-content !important; }
+    .${MEASURING} :is(th, td) { width: min-content !important; min-width: 0 !important; max-width: none !important; white-space: normal !important; }
+    .${MEASURING} :is(th, td), .${MEASURING} :is(th, td) * { overflow-wrap: normal !important; word-break: normal !important; }
     .${MEASURING} :is(.katex, img, svg) { display: none !important; }`;
   if (tables.length > 0) document.head.append(style);
   for (const { table } of tables) table.classList.add(MEASURING);

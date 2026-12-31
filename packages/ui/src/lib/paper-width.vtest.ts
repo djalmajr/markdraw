@@ -243,6 +243,29 @@ describe("measurePaperWidths", () => {
     }
   });
 
+  it('with "Wrap tables" on, a word is measured whole, also in what the cell has inside', () => {
+    const style = document.createElement("style");
+    style.textContent = ".doc-tables-wrap td, .doc-tables-wrap code { overflow-wrap: anywhere; word-break: break-word; white-space: nowrap; min-width: 90px }";
+    document.head.append(style);
+    const { doc } = article('<div class="table-wrapper"><table><tbody><tr><td>word</td><td><code>other</code></td></tr></tbody></table></div>');
+    doc.classList.add("doc-tables-wrap");
+    const td = doc.querySelector("td")!;
+    const read = () => [td, doc.querySelector("code")!].map((el) => {
+      const { overflowWrap, wordBreak } = getComputedStyle(el);
+      return [overflowWrap, wordBreak].join(" ");
+    });
+    const seen: string[][] = [];
+    vi.spyOn(td, "getBoundingClientRect").mockImplementation(() => {
+      const { whiteSpace, minWidth } = getComputedStyle(td);
+      seen.push([...read(), whiteSpace, minWidth]);
+      return { left: 0, right: 40, width: 40 } as DOMRect;
+    });
+    measurePaperWidths([doc]);
+    style.remove();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const one of seen) expect(one).toEqual(["normal normal", "normal normal", "normal", "0"]);
+  });
+
   it("sharesOf gives all that is asked while there is room, and never more than the sheet", () => {
     expect(sharesOf([5, 15], 40)).toEqual([0.25, 0.75]);
     expect(sharesOf([100, 5, 100], 45)).toEqual([20 / 45, 5 / 45, 20 / 45]);
