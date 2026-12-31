@@ -995,6 +995,7 @@
 /* === Print === */
 @media print {
   .doc-body {
+    /* `PAPER_FONT` in `paper-width.ts` is this size. */
     font-size: 12pt;
     line-height: 1.6;
     overflow: visible !important;
@@ -1025,6 +1026,9 @@
   .doc-body .admonitionblock { page-break-inside: avoid; }
   .doc-body .imageblock { page-break-inside: avoid; }
   .doc-body .mermaid { page-break-inside: avoid; }
+
+  /* The rounded corners of an admonition must not cut a wide formula on paper. */
+  .doc-body .admonitionblock { overflow: visible; }
 
   .doc-body a.anchor { display: none; }
 

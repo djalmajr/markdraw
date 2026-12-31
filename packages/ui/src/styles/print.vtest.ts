@@ -291,32 +291,64 @@ describe("the paper of an exported document (MRK-291)", () => {
     expect(all(".print-text").map((el) => el.textContent)).toEqual([`typed now\n${LONG}`]);
   }, TIMEOUT);
 
-  it("what is wider than the page wraps or shrinks, and no box of the document cuts it", async () => {
+  it("what is wider than the page is measured for the paper, and no box of the document cuts it", async () => {
     await mount(["b.md"], "preview");
     const article = document.querySelector<HTMLElement>(".doc-body")!;
     article.classList.remove("doc-tables-wrap");
-    article.innerHTML = `<div class="table-wrapper"><table><tbody><tr><td>cell</td></tr></tbody></table></div>
-      <span class="katex-display"><span class="katex">sum</span></span>
+    article.innerHTML = `<div class="table-wrapper"><table><tbody><tr><td id="c1">cell</td><td id="c2">wider cell</td></tr></tbody></table></div>
+      <p class="katex-block"><span class="katex-display"><span class="katex" id="f"><span class="katex-mathml"><math></math></span><span class="katex-html" id="fh"><span class="katex-base">sum</span></span></span></span></p>
+      <p><span class="katex" id="in"><span class="katex-html" id="ih"><span class="katex-base">x</span></span></span></p>
       <div class="frontmatter-value"><a class="frontmatter-link">address</a></div>
       <div class="doc-img-scroll"><img data-size="original"></div>
-      <div class="kroki"><svg viewBox="0 0 2400 300" style="width: 2400px; height: 300px"></svg><svg width="900" height="300" style="height: 300px"></svg></div>`;
+      <div class="kroki"><svg viewBox="0 0 2400 300" style="width: 2400px; height: 300px"></svg><svg id="fixed" width="900" height="300" style="height: 300px"></svg></div>`;
     const style = (selector: string) => getComputedStyle(article.querySelector(selector)!);
     expect([".table-wrapper", ".katex-display"].map((box) => style(box).overflowX)).toEqual(["auto", "auto"]);
+    // happy-dom has no layout: give the pane and the drawn parts the widths a browser would.
+    const rect = (width: number) => ({
+      x: 0, y: 0, top: 0, left: 0, right: width, bottom: 20, width, height: 20, toJSON: () => ({}),
+    } as DOMRect);
+    vi.spyOn(document.querySelector(".pane-view")!, "getBoundingClientRect").mockReturnValue(rect(800));
+    vi.spyOn(article, "getBoundingClientRect").mockReturnValue(rect(800));
+    for (const [id, width] of Object.entries({ fh: 900, ih: 300, c1: 50, c2: 150 })) {
+      const el = article.querySelector(`#${id}`)!;
+      const target = el.querySelector(".katex-base") ?? el;
+      vi.spyOn(target, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, top: 0, left: 0, right: width, bottom: 20, width, height: 20, toJSON: () => ({}),
+      } as DOMRect);
+    }
+    await exportPdf();
+    expect(parseFloat(article.querySelector<HTMLElement>("#f")!.style.getPropertyValue("--paper-em"))).toBeGreaterThan(0);
+    expect(article.querySelector<HTMLElement>("#in")!.parentElement!.classList.contains("paper-container")).toBe(false);
+    expect(article.querySelector<HTMLElement>("#fixed")!.getAttribute("viewBox")).toBe("0 0 900 300");
+    const table = article.querySelector<HTMLTableElement>("table")!;
+    expect(table.hasAttribute("data-paper-measured")).toBe(true);
+    expect(parseFloat(table.querySelector<HTMLElement>("#c1")!.style.getPropertyValue("--paper-word"))).toBeGreaterThan(0);
+    expect(parseFloat(table.querySelector<HTMLElement>("#c2")!.style.getPropertyValue("--paper-word"))).toBeGreaterThan(parseFloat(table.querySelector<HTMLElement>("#c1")!.style.getPropertyValue("--paper-word")));
+    expect(table.style.width).toBe("");
+
     onPaper();
-    for (const box of [".table-wrapper", ".katex-display"]) expect([box, style(box).overflow]).toEqual([box, "visible"]);
+    for (const box of [".table-wrapper", ".katex-display", ".doc-img-scroll"]) {
+      expect([box, style(box).overflow]).toEqual([box, "visible"]);
+    }
     for (const text of [".frontmatter-value", ".frontmatter-link"]) {
       expect([text, style(text).whiteSpace, style(text).overflowWrap]).toEqual([text, "normal", "anywhere"]);
     }
-    const table = style("table");
-    expect([table.width, table.minWidth, table.tableLayout]).toEqual(["100%", "0", "fixed"]);
+    expect(getComputedStyle(document.querySelector(".pane-view")!).containerType).toBe("inline-size");
+    expect(getComputedStyle(article.querySelector("p")!).containerType).not.toBe("inline-size");
+    expect([style("table").width, style("table").minWidth, style("table").tableLayout]).toEqual(["100%", "0", "auto"]);
+    expect(style("td").minWidth).toContain("calc((100cqi");
+    expect(article.querySelector<HTMLElement>("#c2")!.style.getPropertyValue("--paper-word")).toMatch(/px$/);
     expect(style("td").overflowWrap).toBe("anywhere");
-    expect(style(".katex").whiteSpace).toBe("normal");
     expect(style("img").maxWidth).toBe("100%");
+    expect(style(".katex-display > .katex").whiteSpace).toBe("normal");
+    expect(sheet.textContent).toContain("font-size: min(1em, calc(((100cqi - var(--paper-around, 0px)) * var(--paper-share, 1) - var(--paper-cell, 0px)) / var(--paper-em)))");
+    // The number of a formula has its room at both sides, and only on paper.
+    expect(sheet.textContent!.slice(sheet.textContent!.lastIndexOf("@media print {")).replace(/\s+/g, " "))
+      .toContain(".doc-body .katex > .katex-html:has(> .katex-tag) { padding-inline: var(--paper-tag, 0px); }");
+    expect(sheet.textContent).toContain("min(var(--paper-word, 0px), calc((100cqi - var(--paper-table-around, 0px)) * var(--paper-share, 0)))");
     const [scales, fixed] = all("svg", article).map((el) => getComputedStyle(el));
     expect([scales!.maxWidth, scales!.height]).toEqual(["100%", "auto"]);
-    // Without a viewBox it would be cut, not made smaller.
-    expect([fixed!.maxWidth, fixed!.height]).not.toContain("100%");
-    expect(fixed!.height).toBe("300px");
+    expect([fixed!.maxWidth, fixed!.height]).toEqual(["100%", "auto"]);
   }, TIMEOUT);
 
   it("with a preview on the screen, the text of the editor is not printed too", async () => {
