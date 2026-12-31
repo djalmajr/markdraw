@@ -544,6 +544,8 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// the person (`askToOpenLink` in html-preview.tsx). On the document, so that it comes after the listeners of the link and before the one
 /// that the opener plugin puts on the window. It also tells when the page is pressed,
 /// for its pane to be the active one: the app hears nothing of a press in a page.
+/// A form that sends its search to `/` says which page it is of (`effective_rel`): the
+/// folder has no first page of its own, and WebKit sends no `Referer` from here.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
 document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
@@ -554,7 +556,14 @@ var base=document.querySelector('base[target]');\
 var target=link.getAttribute('target')||(base&&base.getAttribute('target'));\
 if(target!=='_blank'&&!e.ctrlKey&&!e.shiftKey)return;\
 if(!/^(https?|mailto):/.test(link.href)||link.origin===location.origin)return;\
-e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')})})()\
+e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')});\
+document.addEventListener('submit',function(e){var form=e.target,by=e.submitter;\
+function own(name){return(by&&by.getAttribute('form'+name))||form.getAttribute(name)}\
+var to=new URL(own('action')||location.href,document.baseURI);\
+var at=new URLSearchParams(location.search).get('am-entry')||decodeURIComponent(location.pathname.slice(1));\
+if(e.defaultPrevented||!at||!/^get$/i.test(own('method')||'get')||to.host!==location.host||to.pathname!=='/')return;\
+var field=document.createElement('input');field.type='hidden';field.name='am-entry';field.value=at;\
+Node.prototype.appendChild.call(form,field);setTimeout(function(){field.remove()})})})()\
 </script>";
 
 fn is_html_space(byte: u8) -> bool {
@@ -1553,6 +1562,26 @@ mod tests {
             origin("0a1b", true),
             "http://markdraw-preview.0a1b.preview.localhost"
         );
+    }
+
+    #[test]
+    fn a_page_shows_an_image_of_a_dot_folder() {
+        let session = Session::new();
+        let token = session.open("one");
+        let root = session.folders.path().join("one");
+        for (rel, content) in [
+            (".assets/a.png", "dot-root-image"),
+            ("notes/.img/a.png", "dot-nested-image"),
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        for windows in [false, true] {
+            let at = origin(&token, windows);
+            assert_eq!(session.ask(&format!("{at}/.assets/a.png"), "", windows).1, "dot-root-image");
+            assert_eq!(session.ask(&format!("{at}/notes/.img/a.png"), "", windows).1, "dot-nested-image");
+        }
     }
 
     #[test]

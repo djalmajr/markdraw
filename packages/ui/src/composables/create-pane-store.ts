@@ -43,6 +43,12 @@ export interface PaneViewSlice {
   setLoading: Setter<boolean>;
 }
 
+/** The sizes that the person chose for the images of each tab, by the address of the
+ *  image in the document and which one of those with that address. The document does
+ *  not have them. */
+export type ImageSize = "small" | "fit" | "wide" | "original";
+export type ImageSizes = Map<string, Map<string, ImageSize>>;
+
 export interface PaneStore extends PaneViewSlice {
   paneId: string;
   /** TabStore scoped to this pane. Each pane has its own tab list,
@@ -59,6 +65,7 @@ export interface PaneStore extends PaneViewSlice {
    *  tab change keeps the term. Whether the bars are open is on `AppState`. */
   editorSearch: SearchState;
   previewSearch: SearchState;
+  imageSizes: ImageSizes;
   /** The saved tabs this page keeps closed, for the next start: every write of
    *  the session has them after the open ones. Null when it restores its tabs. */
   keptClosed: () => PersistedTabSession | null;
@@ -337,9 +344,14 @@ export function createPaneStore(
     onDocumentMoved: (from, to) => {
       pane.editorSearch.follow(from, to);
       pane.previewSearch.follow(from, to);
+      const sizes = imageSizes.get(from);
+      // Another file can get the old name.
+      imageSizes.delete(from);
+      if (sizes) imageSizes.set(to, sizes);
       onDocumentMoved?.(pane, from, to);
     },
   });
+  const imageSizes: ImageSizes = new Map();
   let kept: PersistedTabSession | null = null;
   const pane: PaneStore = {
     paneId,
@@ -349,6 +361,7 @@ export function createPaneStore(
     setTableWrap,
     editorSearch: createSearchState(() => shownDocument(pane)),
     previewSearch: createSearchState(() => shownDocument(pane)),
+    imageSizes,
     keptClosed: () => kept,
     keepClosed: (session) => {
       kept = session;

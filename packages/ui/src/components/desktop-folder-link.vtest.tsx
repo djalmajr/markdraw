@@ -22,7 +22,7 @@ document.addEventListener("selectionchange", (event) => event.stopImmediatePropa
 
 const FILES = [
   `${ONE}/README.md`, `${ONE}/docs/page.md`, `${ONE}/docs/deep/end.md`, `${ONE}/docs/Meus textos/a.md`,
-  `${ONE}/ação/b.md`, `${ONE}/.private/key.md`, `${ONE}/data/only.bin`, `${ONE}/docs/book.adoc`,
+  `${ONE}/ação/b.md`, `${ONE}/.private/key.md`, `${ONE}/data/only.bin`, `${ONE}/docs/book.adoc`, `${ONE}/.assets/a.png`,
   `${TWO}/README.md`, `${TWO}/more/deep/c.md`,
 ];
 /** Links in the disk. */
@@ -31,6 +31,10 @@ const SYMLINKS: Record<string, string> = { [`${ONE}/shortcut`]: `${TWO}/more` };
 let unmount: (() => void) | undefined;
 /** The links that the document on the screen has. */
 let links: string[];
+/** Images of the document on the screen, for the dot-folder case (L3). */
+let images: string[];
+/** Calls to the confined byte read. */
+let confined: { root: string; relativePath: string }[];
 let scrolled: string[];
 /** The lists of open folders that the assistant was given. */
 let given: string[][];
@@ -73,11 +77,15 @@ function destination(roots: string[], base: number | null, all: string[]) {
   return found.find((one) => one.exists) ?? found[0] ?? null;
 }
 
+const createObjectURLBefore = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
 beforeEach(() => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:markdraw/dot-image" });
   vi.useFakeTimers();
   localStorage.clear();
   switchLocale("en");
   links = [];
+  images = [];
+  confined = [];
   scrolled = [];
   given = [];
   opened = [];
@@ -85,6 +93,9 @@ beforeEach(() => {
   const invoke = async (command: string, args: Record<string, never>) => {
     switch (command) {
       case "reply_link_destination": return destination(args["roots"]!, args["base"]!, args["links"]!);
+      case "read_file_bytes_confined":
+        confined.push({ root: args["root"]!, relativePath: args["relativePath"]! });
+        return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
       case "read_dir": return readDir(real(args["path"]!), args["includeHiddenEntries"]!);
       case "read_file":
         opened.push(args["path"]!.includes("..") ? real(args["path"]!) : args["path"]!);
@@ -111,7 +122,7 @@ beforeEach(() => {
     onmessage: ((event: { data: unknown }) => void) | null = null;
     postMessage({ id }: { id: number }) {
       const html = `<h2 id="part">Part</h2>${links.map((href) => `<p><a href="${href}">${href}</a></p>`).join("")}`;
-      queueMicrotask(() => this.onmessage?.({ data: { id, html, error: null } }));
+      queueMicrotask(() => this.onmessage?.({ data: { id, html: html + images.map((src) => `<img src="${src}">`).join(""), error: null } }));
     }
     terminate() {}
     addEventListener() {}
@@ -132,6 +143,8 @@ afterEach(async () => {
     vi.clearAllTimers();
   } finally {
     unmount = undefined;
+    if (createObjectURLBefore) Object.defineProperty(URL, "createObjectURL", createObjectURLBefore);
+    else delete (URL as unknown as Record<string, unknown>).createObjectURL;
     localStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -472,5 +485,34 @@ describe("Go back (MRK-70)", () => {
     fireEvent.click(back());
     await settle(400);
     expect(all(".tree-item.selected").map(rowName)).toEqual(["one:docs/page.md"]);
+  }, TIMEOUT);
+});
+
+describe("an image of a dot folder (L3)", () => {
+  it("shows from a blob read through the confined command, never from asset:", async () => {
+    images = [".assets/a.png"];
+    await mount([ONE], [{ path: "README.md" }]);
+    await settle(400);
+    expect(all(".doc-body img").map((img) => img.getAttribute("src"))).toEqual(["blob:markdraw/dot-image"]);
+    expect(confined).toEqual([{ root: ONE, relativePath: ".assets/a.png" }]);
+  }, TIMEOUT);
+
+  it("cannot be read any more when its folder closes", async () => {
+    const gone = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    images = [".assets/a.png"];
+    await mount([ONE, TWO], [{ path: "README.md" }]);
+    await settle(400);
+    expect(all(".doc-body img").map((img) => img.getAttribute("src"))).toEqual(["blob:markdraw/dot-image"]);
+    const close = async (folder: string) => {
+      const block = all(".workspace-root-block").find((one) => one.querySelector(".workspace-root-name")!.textContent === folder.split("/").pop())!;
+      fireEvent.click(all("button", block).find((one) => /Workspace actions/.test(one.getAttribute("aria-label") ?? ""))!, { detail: 0 });
+      await settle(400);
+      fireEvent.click(all('[role="menuitem"]').find((one) => one.textContent!.includes("Close Workspace"))!, { detail: 1 });
+      await settle(400);
+    };
+    await close(TWO);
+    expect(gone.mock.calls).toEqual([]);
+    await close(ONE);
+    expect(gone.mock.calls).toEqual([["blob:markdraw/dot-image"]]);
   }, TIMEOUT);
 });

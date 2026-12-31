@@ -759,6 +759,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_name_with_a_colon_backslash_or_percent_letters_reads_that_file() {
+        let folder = folder();
+        let folders = open(&[folder.path()]);
+        for (name, mark) in [
+            ("docs/a:b.png", b"colon".as_slice()),
+            ("docs/a\\b.png", b"backslash".as_slice()),
+            ("docs/50%5c.png", b"percent-5c".as_slice()),
+            ("docs/50%2f.png", b"percent-2f".as_slice()),
+        ] {
+            let content = [PNG, mark].concat();
+            let path = write(&folder, name, &content);
+            let answer = ask_in(&folders, &path, None);
+            assert_eq!(answer.status(), 200, "{name}");
+            assert_eq!(answer.into_body(), content, "{name}");
+        }
+        // An encoded `..` is never a step out of the folder (and a name that
+        // starts with a dot is refused by the asset protocol).
+        let encoded = write(&folder, "docs/..%2F..%2Fa.png", PNG);
+        assert_eq!(ask_in(&folders, &encoded, None).status(), 403);
+        // A drive letter is never opened as a name in the folder.
+        for name in ["C:secret.png", "C:/secret.png"] {
+            let path = folder.path().join(name);
+            let request = request(address("localhost", &path), None);
+            assert_eq!(serve(&request, APP, Some(&folders), false).status(), 404, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_hidden_folder_is_refused_also_by_a_link() {
         let folder = folder();
         let hidden = write(&folder, ".docs/photo.png", PNG);

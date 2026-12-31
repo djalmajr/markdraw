@@ -387,6 +387,36 @@ describe("HtmlPreview", () => {
         expect(click(SITE, "_blank", { button: 1 })).toEqual([0, false]);
         expect(click(SITE, "_blank", { defaultPrevented: true })).toEqual([0, true]);
       });
+
+      // The folder has no first page of its own, so the form says which one it is of.
+      it("is told by a search to the first page which page it is of", () => {
+        const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
+        const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
+        const send = (html: string, path: string, over: object = {}) => {
+          let hears!: (event: unknown) => void;
+          const at = new URL(path, PAGE);
+          const doc = {
+            currentScript: { remove() {} }, baseURI: at.href,
+            addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === "submit") hears = listener; },
+            createElement: (name: string) => document.createElement(name),
+          };
+          new Function("window", "document", "location", script)({ top: {} }, doc, at);
+          const host = document.createElement("div");
+          host.innerHTML = html;
+          const form = host.querySelector("form")!;
+          hears({ defaultPrevented: false, target: form, submitter: form.querySelector("button"), ...over });
+          return form.querySelector<HTMLInputElement>('input[name="am-entry"]')?.value ?? null;
+        };
+        expect(send('<form action="/"></form>', "/docs/a%20b.html?v=1")).toBe("docs/a b.html");
+        expect(send("<form></form>", "/?am-entry=home.html&v=0")).toBe("home.html");
+        expect(send('<form action="x.html"><button formaction="/"></button></form>', "/a.html")).toBe("a.html");
+        // These have an address of their own, send no search, or are of the page.
+        expect(send("<form></form>", "/a.html?v=1")).toBeNull();
+        expect(send('<form action="other.html"></form>', "/a.html")).toBeNull();
+        expect(send('<form action="https://example.com/"></form>', "/a.html")).toBeNull();
+        expect(send('<form action="/" method="post"></form>', "/a.html")).toBeNull();
+        expect(send('<form action="/"></form>', "/a.html", { defaultPrevented: true })).toBeNull();
+      });
     });
 
     it("is ready to be exported only while the loaded page has the text of now", async () => {

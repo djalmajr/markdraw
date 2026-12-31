@@ -79,6 +79,7 @@ afterEach(() => mermaidCache.clear());
 import { DiagramViewer } from "./diagram-viewer.tsx";
 import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
 import { PaneView } from "./pane-view.tsx";
+import type { ImageSizes } from "../composables/create-pane-store.ts";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
@@ -111,6 +112,7 @@ interface BaseProps {
 function withDefaults(p: BaseProps = {}) {
   return {
     html: p.html ?? "",
+    imageSizes: p.imageSizes,
     frontmatter: p.frontmatter ?? null,
     loading: p.loading ?? false,
     searchOpen: p.searchOpen ?? false,
@@ -122,6 +124,7 @@ function withDefaults(p: BaseProps = {}) {
     tocContainer: p.tocContainer,
     findTrigger: p.findTrigger ?? 0,
     currentFilePath: p.currentFilePath ?? null,
+    currentTabId: p.currentTabId,
     pendingFragment: p.pendingFragment ?? null,
     pendingHeadingText: p.pendingHeadingText ?? null,
     onNavigate: p.onNavigate ?? (() => {}),
@@ -1630,6 +1633,26 @@ describe("Preview — a document stays inside the preview", () => {
     expect(onOpenExternal).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    "mailto:ana@example.test",
+    "MAILTO:ana@example.test",
+    "tel:+551199999999",
+  ])("%s opens in the program of the system", async (href) => {
+    const { article, onOpenExternal, onNavigate } = await mount(`<a class="title" href="${href}">x</a>`);
+    expect(send(article.querySelector(".title")!).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[href]]);
+    expect(onNavigate.mock.calls).toEqual([]);
+  });
+
+  it.each(["ftp://example.test/a", "slack://open", "data:text/plain,hi"])(
+    "%s is not opened",
+    async (href) => {
+      const { article, onOpenExternal } = await mount(`<a class="title" href="${href}">x</a>`);
+      expect(send(article.querySelector(".title")!).defaultPrevented).toBe(true);
+      expect(onOpenExternal.mock.calls).toEqual([]);
+    },
+  );
+
   it("an area and an SVG link to a document open it in the app", async () => {
     const { article, onNavigate } = await mount('<map><area href="one.md"></map><svg><a xlink:href="two.md"><text>x</text></a></svg>');
     send(article.querySelector("area")!);
@@ -1767,5 +1790,81 @@ describe("Preview — a document stays inside the preview", () => {
     expect(send(text).defaultPrevented).toBe(true);
     expect(send(text, "auxclick", 1).defaultPrevented).toBe(true);
     expect(onOpenExternal.mock.calls).toEqual([[WEB], [WEB]]);
+  });
+});
+
+describe("Preview — the size chosen in the menu of an image (L5)", () => {
+  const setup = async (html: string, tabId: string, imageSizes: ImageSizes = new Map()) => {
+    const [source, setSource] = createSignal(html);
+    const [tab, setTab] = createSignal(tabId);
+    const { container, unmount } = render(() => <Preview {...withDefaults({ html: source(), currentTabId: tab(), imageSizes })} />);
+    await waitFor(() => expect(container.querySelector("article img")).not.toBeNull());
+    const imgs = () => [...container.querySelectorAll<HTMLImageElement>("article img")];
+    const send = (el: Element) => {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      el.dispatchEvent(event);
+      return event;
+    };
+    const pick = async (index: number, title: string) => {
+      send(imgs()[index]!);
+      await waitFor(() => expect(document.querySelector(".img-size-menu")).not.toBeNull());
+      const button = [...document.querySelectorAll<HTMLButtonElement>(".img-size-btn")]
+        .find((one) => one.title === title)!;
+      send(button);
+    };
+    const sizes = () => imgs().map((img) => img.dataset.size ?? "fit");
+    return { setSource, setTab, imgs, pick, sizes, sourceOf: source, unmount };
+  };
+
+  afterEach(() => {
+    cleanup();
+    diagramCtl.reset();
+  });
+
+  it("survives a redraw of the preview, a switch of tab and back, and a late load", async () => {
+    switchLocale("en");
+    const made = await setup('<p>a</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>', "tab-a");
+    await made.pick(0, "Small");
+    expect(made.sizes()).toEqual(["small", "fit"]);
+    // A key typed in the editor redraws the article.
+    made.setSource('<p>a!</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>');
+    await waitFor(() => expect(made.imgs()[0]?.parentElement?.parentElement?.textContent).toContain("a!"));
+    expect(made.sizes()).toEqual(["small", "fit"]);
+    // Switching to another tab and back.
+    made.setTab("tab-b");
+    made.setSource('<p>other</p><img src="a.png"><p>the end</p>');
+    await waitFor(() => expect(made.imgs()[0]?.parentElement?.parentElement?.textContent).toContain("other"));
+    expect(made.sizes()).toEqual(["fit"]);
+    made.setTab("tab-a");
+    made.setSource('<p>a!</p><img src="a.png"><p>b</p><img src="b.png"><p>the end</p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["small", "fit"]));
+    // A late-loading image still gets its size when it loads.
+    made.setSource('<p>a!</p><img src="a.png" loading="lazy"><p>b</p><img src="b.png"><p>the end</p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["small", "fit"]));
+  });
+
+  it("stays when the preview goes away and comes back, as in the mode Edit", async () => {
+    switchLocale("en");
+    const ofPane: ImageSizes = new Map();
+    const first = await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane);
+    await first.pick(1, "Small");
+    first.unmount();
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane)).sizes()).toEqual(["fit", "small"]);
+    cleanup();
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-e", ofPane)).sizes()).toEqual(["fit", "fit"]);
+  });
+
+  it("two images with the same address keep each its own size, through a reorder", async () => {
+    switchLocale("en");
+    const made = await setup('<p><img src="a.png"><img src="a.png"></p>', "tab-c");
+    await made.pick(1, "Original size");
+    expect(made.sizes()).toEqual(["fit", "original"]);
+    made.setSource('<p><img src="a.png"><span>middle</span><img src="a.png"></p>');
+    flush();
+    await waitFor(() => expect(made.sizes()).toEqual(["fit", "original"]));
+    // The size is not written into the document source.
+    expect(made.sourceOf()).not.toContain("data-size");
   });
 });

@@ -149,3 +149,69 @@ export async function fetchMediaBytes(
   if (!response.ok) throw new Error(`asset fetch failed (${response.status})`);
   return new Uint8Array(await response.arrayBuffer());
 }
+
+/** The `blob:` addresses of the images that the documents show from the confined
+ *  read. A document is drawn again at each key, so an address stays. It goes when
+ *  its file changes or its folder closes, and the oldest go after `limit`: an image
+ *  that is on the screen already does not need it any more. */
+export function createBlobAddresses(
+  limit = 200,
+  imagesWith: (url: string) => Iterable<{ src: string }> = (url) => document.querySelectorAll<HTMLImageElement>(`img[src="${url}"]`),
+) {
+  // The command takes two reads at a time and refuses the others (`media_read.rs`),
+  // also while the viewer of images has one of them.
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  const inTurn = async (load: () => Promise<Blob>): Promise<Blob> => {
+    if (running < 2) running += 1;
+    else await new Promise<void>((go) => { waiting.push(go); });
+    try {
+      for (let tries = 1; ; tries += 1) {
+        try {
+          return await load();
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code !== "busy" || tries === 50) throw error;
+          await new Promise((done) => setTimeout(done, 100));
+        }
+      }
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+  const kept = new Map<string, { address: Promise<string>; load: () => Promise<Blob> }>();
+  const drop = (path: string) => {
+    const address = kept.get(path)?.address;
+    kept.delete(path);
+    void address?.then((url) => URL.revokeObjectURL(url), () => {});
+  };
+  const get = (path: string, load: () => Promise<Blob>): Promise<string> => {
+    const one = kept.get(path) ?? { address: inTurn(load).then((blob) => URL.createObjectURL(blob)), load };
+    // The file can come later: the next drawing asks again.
+    if (!kept.has(path)) one.address.catch(() => { if (kept.get(path) === one) kept.delete(path); });
+    kept.delete(path);
+    kept.set(path, one);
+    if (kept.size > limit) drop(kept.keys().next().value!);
+    return one.address;
+  };
+  return {
+    get,
+    dropWhere(isGone: (path: string) => boolean): void {
+      for (const path of [...kept.keys()]) if (isGone(path)) drop(path);
+    },
+    /** The files that changed on the disk. The document can be on the screen already
+     *  with the old image, as the app hears of its text first: the image gets the new one. */
+    async renewWhere(isChanged: (path: string) => boolean): Promise<void> {
+      await Promise.all([...kept].filter(([path]) => isChanged(path)).map(async ([path, { address, load }]) => {
+        kept.delete(path);
+        const old = await address.catch(() => null);
+        if (old === null) return;
+        const shown = [...imagesWith(old)];
+        const next = shown.length > 0 ? await get(path, load).catch(() => null) : null;
+        if (next) for (const image of shown) if (image.src === old) image.src = next;
+        URL.revokeObjectURL(old);
+      }));
+    },
+  };
+}

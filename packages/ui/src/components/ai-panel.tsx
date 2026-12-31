@@ -62,7 +62,7 @@ import {
 import { AiMessage } from "./ai-message.tsx";
 import { AiPlan, type AiPlanItemModel } from "./ai-plan.tsx";
 import { PillPicker } from "./pill-picker.tsx";
-import { decoded } from "../lib/html-fragment.ts";
+import { decoded, isExternalLink } from "../lib/html-fragment.ts";
 
 /** A workspace entry offered by the @-mention autocomplete. `kind: "dir"`
  *  marks a folder (or a workspace root — `path: ""`) whose mention attaches a
@@ -1454,7 +1454,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (!link) return;
     e.preventDefault();
     const href = link.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) {
+    if (isExternalLink(href)) {
       props.onOpenExternal?.(href);
       return;
     }
