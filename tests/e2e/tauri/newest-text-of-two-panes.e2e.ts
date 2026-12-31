@@ -160,3 +160,34 @@ describe("edit-save-document: one file in two panes, with a text in each (MRK-25
     },
   );
 });
+
+describe("split-panes: one file in two panes, each with its own steps to undo (MRK-420)", () => {
+  test(
+    "split-panes: after both are saved, Undo and Redo of a pane act on what was written in it",
+    { platforms: ["tauri"] },
+    async ({ tauri, doc }) => {
+      const both = async () => [await firstLine(tauri, 0), await firstLine(tauri, 1)];
+      const saved = (line: string) => expect.poll(
+        async () => [readFileSync(doc, "utf8"), ...await both()], { timeout: 15_000 },
+      ).toEqual([`${line}\n`, line, line]);
+      const press = async (pane: number, name: "Redo" | "Undo") => {
+        const button = `document.querySelector('[data-pane-index="${pane}"] button[aria-label="${name}"]')`;
+        await expect.poll(() => tauri.evalJs(`String(${button}?.disabled)`), { timeout: 10_000 }).toBe("false");
+        await tauri.evalJs(`(() => { ${button}.click(); return 'pressed'; })()`);
+      };
+      const type = (pane: number, text: string) =>
+        tauri.evalJs(`(async () => { ${PERSON} await type(${pane}, ${JSON.stringify(text)}); return 'typed'; })()`);
+
+      await type(0, "one ");
+      await saved("one start");
+      await type(1, "two ");
+      await saved("two one start");
+      await press(0, "Undo");
+      await saved("two start");
+      await press(1, "Undo");
+      await saved("start");
+      await press(0, "Redo");
+      await saved("one start");
+    },
+  );
+});
