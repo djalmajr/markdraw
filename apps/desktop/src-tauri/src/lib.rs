@@ -1,4 +1,3 @@
-use notify_debouncer_mini::{new_debouncer_opt, DebouncedEvent};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -119,6 +118,18 @@ use reply_link::reply_link_destination;
 mod open_default;
 use open_default::open_in_default_app;
 mod crash_recovery;
+mod folder_watch;
+pub use folder_watch::{ALWAYS_IGNORED_DIRS, HIDDEN_TOOL_DIRS, ReadDirOptions};
+pub(crate) use folder_watch::{
+    FolderAction, FolderEntry, FsDebouncer, GitignoreStack, TreeWatchRequest, TreeWatcherSlot,
+    gitignore_layers, is_closed_to_us, new_debouncer, new_tree_debouncer, read_folder_entries,
+    watch_paths_into,
+};
+#[cfg(test)]
+pub(crate) use folder_watch::{
+    ContentWatcher, GIT_IGNORES_CASE, HIDDEN_ENTRY_LIMIT, Watched, is_content_change,
+    make_watcher, rewrite_asked,
+};
 mod safe_write;
 // The waits of the main thread while the app ends.
 mod exit_wait;
@@ -166,7 +177,7 @@ pub struct DirEntry {
     /// A folder read only because it was in `opened`: its `children`
     /// came from the first level, not from a walk. Closing it is a
     /// page-only change (it goes back to `unread`, no disk read).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(rename = "onDemand", skip_serializing_if = "is_false")]
     pub on_demand: bool,
 }
 
@@ -177,196 +188,6 @@ fn is_false(value: &bool) -> bool {
 #[derive(Serialize, Clone)]
 pub struct WatchEvent {
     pub paths: Vec<String>,
-}
-
-/// Bulky directories that are ALWAYS skipped, regardless of "show hidden".
-/// These are caches/build artifacts/dependencies that would freeze the tree
-/// (and any subsequent re-renders) if we walked them. The user can still
-/// access them outside the app.
-pub const ALWAYS_IGNORED_DIRS: &[&str] = &[
-    "node_modules",
-    "dist",
-    "build",
-    "out",
-    "target",
-    "vendor",
-    "__pycache__",
-    "venv",
-    "coverage",
-    "tmp",
-    "temp",
-];
-
-/// Hidden tooling directories that are skipped *only* when "show hidden" is
-/// off. With show hidden enabled the user expects to see them.
-pub const HIDDEN_TOOL_DIRS: &[&str] = &[
-    ".git",
-    ".next",
-    ".nuxt",
-    ".output",
-    ".cache",
-    ".turbo",
-    ".svelte-kit",
-    ".venv",
-    ".idea",
-    ".vscode",
-    ".nyc_output",
-];
-
-/// Whether `a.md` in a `.gitignore` is `A.md` too: what git sets for a new
-/// repository on the disks that these systems come with.
-const GIT_IGNORES_CASE: bool = cfg!(any(windows, target_os = "macos"));
-
-/// One `.gitignore`-style file, matched against paths under `base`. The
-/// `ignore` crate does not load nested files for a single matcher, so the
-/// walk keeps a stack of these — one per folder on the way in — and the
-/// deepest layer that decides a path wins, as in git.
-fn gitignore_from_file(base: &Path, file: &Path) -> Option<ignore::gitignore::Gitignore> {
-    if !file.is_file() {
-        return None;
-    }
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(base);
-    let _ = builder.case_insensitive(GIT_IGNORES_CASE);
-    // `add` only returns an Option<Error> — we discard parse errors in
-    // malformed files rather than failing the whole `read_dir`. Worst
-    // case is the file tree shows entries the user expected to be hidden.
-    let _ = builder.add(file);
-    builder.build().ok()
-}
-
-/// The `.gitignore` of a folder. Git does not follow one that is a link.
-fn own_gitignore(dir: &Path) -> Option<ignore::gitignore::Gitignore> {
-    let file = dir.join(".gitignore");
-    let is_file = std::fs::symlink_metadata(&file).ok()?.is_file();
-    is_file.then(|| gitignore_from_file(dir, &file)).flatten()
-}
-
-/// The common dir of the repository at `dir` (its `.git/info/exclude`
-/// lives there), or `None` when `dir` is not a repository. A worktree's
-/// `.git` is a file pointing at its private git dir; the common dir is
-/// named by that dir's `commondir` file when there is one.
-fn git_common_dir(dir: &Path) -> Option<PathBuf> {
-    let dot = dir.join(".git");
-    let meta = std::fs::symlink_metadata(&dot).ok()?;
-    if meta.is_dir() {
-        return Some(dot);
-    }
-    if !meta.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(&dot).ok()?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim();
-    let gitdir = if Path::new(target).is_absolute() {
-        PathBuf::from(target)
-    } else {
-        dir.join(target)
-    };
-    if let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) {
-        let common = common.trim();
-        return Some(if Path::new(common).is_absolute() {
-            PathBuf::from(common)
-        } else {
-            gitdir.join(common)
-        });
-    }
-    Some(gitdir)
-}
-
-/// One link of the `.gitignore` stack: the files of one folder, and a
-/// reference to the stack above it. A folder shares its parent's stack
-/// instead of copying every ancestor's matcher, so a deep tree costs
-/// one reference per level, not a copy of the whole chain.
-struct GitignoreLayer {
-    /// The folder's own files, shallowest first (`.git/info/exclude`
-    /// then `.gitignore` for a repository).
-    own: Vec<std::rc::Rc<ignore::gitignore::Gitignore>>,
-    parent: Option<std::rc::Rc<GitignoreLayer>>,
-}
-type GitignoreStack = std::rc::Rc<GitignoreLayer>;
-
-/// The stack for a folder that is entered: a repository starts again
-/// (the rules of folders outside it do not enter it), with its
-/// `.git/info/exclude` first and its own `.gitignore` after it; any
-/// other folder keeps the stack above it and adds its own file.
-fn gitignore_layers(dir: &Path, parent: Option<GitignoreStack>) -> GitignoreStack {
-    let mut own = Vec::new();
-    if let Some(common) = git_common_dir(dir) {
-        if let Some(exclude) = gitignore_from_file(dir, &common.join("info").join("exclude")) {
-            own.push(std::rc::Rc::new(exclude));
-        }
-        if let Some(own_file) = own_gitignore(dir) {
-            own.push(std::rc::Rc::new(own_file));
-        }
-        return std::rc::Rc::new(GitignoreLayer { own, parent: None });
-    }
-    if let Some(own_file) = own_gitignore(dir) {
-        own.push(std::rc::Rc::new(own_file));
-    }
-    if own.is_empty() {
-        if let Some(parent) = parent {
-            return parent;
-        }
-    }
-    std::rc::Rc::new(GitignoreLayer { own, parent })
-}
-
-/// Whether the stack ignores `path`: the deepest layer that decides it
-/// wins; a `!` in a deeper file takes back what an outer rule ignored.
-fn is_gitignored(stack: &GitignoreStack, path: &Path, is_dir: bool) -> bool {
-    let mut layer = Some(stack.clone());
-    while let Some(current) = layer {
-        for own in current.own.iter().rev() {
-            let matched = own.matched(path, is_dir);
-            if matched.is_ignore() {
-                return true;
-            }
-            if matched.is_whitelist() {
-                return false;
-            }
-        }
-        layer = current.parent.clone();
-    }
-    false
-}
-
-/// Whether the system refuses to list `dir` for lack of permission.
-fn is_closed_to_us(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-}
-
-pub struct ReadDirOptions<'a> {
-    pub include_hidden_entries: bool,
-    pub respect_gitignore: bool,
-    /// Workspace-relative paths of folders the person has opened: each one
-    /// that would come unread comes with its first level instead.
-    pub opened: &'a [String],
-}
-
-/// More than this many entries inside a hidden folder, and the folder
-/// comes unread instead of walked.
-const HIDDEN_ENTRY_LIMIT: usize = 2_000;
-
-/// Whether `dir` holds more than `limit` entries in its whole subtree.
-/// Stops as soon as the count passes the limit, so a huge hidden folder
-/// costs at most `limit + 1` entry reads. Symlinks are not followed.
-fn exceeds_entry_limit(dir: &Path, limit: usize) -> bool {
-    let mut count = 0usize;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(folder) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in read.flatten() {
-            count += 1;
-            if count > limit {
-                return true;
-            }
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                stack.push(entry.path());
-            }
-        }
-    }
-    false
 }
 
 fn unread_dir(name: String, path: String) -> DirEntry {
@@ -497,73 +318,6 @@ pub fn read_dir_recursive(
     read_dir_walk(dir, base, options, &stack, &opened)
 }
 
-/// What a folder in the walk does: decided once, then acted on once.
-#[derive(PartialEq, Eq, Debug)]
-enum FolderAction {
-    /// Not in the tree at all.
-    Hidden,
-    /// Shown closed: `unread`, no children.
-    Closed,
-    /// In `opened`: first level only, `on_demand`.
-    OneLevel,
-    /// Walked in full.
-    Walk,
-}
-
-/// Decide for one folder. Hide means hide, also when it is in `opened`:
-/// with "Respect .gitignore" on an ignored folder never shows, and a
-/// folder of `ALWAYS_IGNORED_DIRS` never shows either.
-fn decide_folder(
-    name: &str,
-    entry_path: &Path,
-    rel_path: &str,
-    options: &ReadDirOptions,
-    stack: &GitignoreStack,
-    opened: &std::collections::HashSet<&str>,
-) -> FolderAction {
-    if ALWAYS_IGNORED_DIRS.contains(&name) && options.respect_gitignore {
-        return FolderAction::Hidden;
-    }
-    if !options.include_hidden_entries && HIDDEN_TOOL_DIRS.contains(&name) {
-        return FolderAction::Hidden;
-    }
-    if name == ".git" {
-        return if opened.contains(rel_path) {
-            FolderAction::OneLevel
-        } else {
-            FolderAction::Closed
-        };
-    }
-    if is_gitignored(stack, entry_path, true) {
-        if options.respect_gitignore {
-            return FolderAction::Hidden;
-        }
-        return if opened.contains(rel_path) {
-            FolderAction::OneLevel
-        } else {
-            FolderAction::Closed
-        };
-    }
-    if ALWAYS_IGNORED_DIRS.contains(&name) {
-        return if opened.contains(rel_path) {
-            FolderAction::OneLevel
-        } else {
-            FolderAction::Closed
-        };
-    }
-    if options.include_hidden_entries
-        && name.starts_with('.')
-        && exceeds_entry_limit(entry_path, HIDDEN_ENTRY_LIMIT)
-    {
-        return if opened.contains(rel_path) {
-            FolderAction::OneLevel
-        } else {
-            FolderAction::Closed
-        };
-    }
-    FolderAction::Walk
-}
-
 fn read_dir_walk(
     dir: &Path,
     base: &Path,
@@ -572,74 +326,76 @@ fn read_dir_walk(
     opened: &std::collections::HashSet<&str>,
 ) -> Result<Vec<DirEntry>, String> {
     let mut entries = Vec::new();
-    let read = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
-
-    for entry in read {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().to_string();
-
-        // A save in progress is not a file of the person, hidden or not.
-        // The name is noted, so a crash pair can be offered without
-        // walking this folder again.
-        if safe_write::is_temporary(&entry.file_name()) {
-            crash_recovery::note(dir, &entry.file_name());
-            continue;
-        }
-
-        // Hidden files (dotfiles) — skipped unless the user wants to see them.
-        if name.starts_with('.') && !options.include_hidden_entries {
-            continue;
-        }
-
-        let file_type = entry.file_type().map_err(|e| e.to_string())?;
-        let entry_path = entry.path();
-        let rel_path = entry_path
-            .strip_prefix(base)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        if file_type.is_dir() {
-            match decide_folder(&name, &entry_path, &rel_path, options, stack, opened) {
-                FolderAction::Hidden => continue,
-                FolderAction::Closed => entries.push(unread_dir(name, rel_path)),
-                FolderAction::OneLevel => {
-                    // An opened folder the system refuses comes read and
-                    // empty, as the others do — not unread for ever.
-                    let children = match read_one_level(
-                        &entry_path,
-                        base,
-                        options.include_hidden_entries,
-                        opened,
-                    ) {
-                        Ok(children) => children,
-                        Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
-                        Err(error) => return Err(error),
-                    };
-                    entries.push(on_demand_dir(name, rel_path, children));
-                }
-                FolderAction::Walk => {
-                    let child_stack = gitignore_layers(&entry_path, Some(stack.clone()));
-                    let children =
-                        match read_dir_walk(&entry_path, base, options, &child_stack, opened) {
+    let mut failed: Option<String> = None;
+    let result = read_folder_entries(
+        dir,
+        base,
+        options,
+        stack,
+        opened,
+        &mut |entry| {
+            if failed.is_some() {
+                return;
+            }
+            match entry {
+                FolderEntry::Folder {
+                    name,
+                    rel_path,
+                    entry_path,
+                    action,
+                    stack: child_stack,
+                } => match action {
+                    FolderAction::Hidden => {}
+                    FolderAction::Closed => entries.push(unread_dir(name.to_string(), rel_path)),
+                    FolderAction::OneLevel => {
+                        // An opened folder the system refuses comes read and
+                        // empty, as the others do — not unread for ever.
+                        let children = match read_one_level(
+                            entry_path,
+                            base,
+                            options.include_hidden_entries,
+                            opened,
+                        ) {
+                            Ok(children) => children,
+                            Err(_) if is_closed_to_us(entry_path) => Vec::new(),
+                            Err(error) => {
+                                failed = Some(error);
+                                return;
+                            }
+                        };
+                        entries.push(on_demand_dir(name.to_string(), rel_path, children));
+                    }
+                    FolderAction::Walk => {
+                        let children = match read_dir_walk(
+                            entry_path,
+                            base,
+                            options,
+                            &child_stack,
+                            opened,
+                        ) {
                             Ok(children) => children,
                             // One folder that the system does not let the person read
                             // comes with nothing in it; it does not take the others along.
-                            Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
-                            Err(error) => return Err(error),
+                            Err(_) if is_closed_to_us(entry_path) => Vec::new(),
+                            Err(error) => {
+                                failed = Some(error);
+                                return;
+                            }
                         };
-                    entries.push(read_dir_entry(name, rel_path, children));
-                }
+                        entries.push(read_dir_entry(name.to_string(), rel_path, children));
+                    }
+                },
+                FolderEntry::File {
+                    name, rel_path, ..
+                } => entries.push(file_entry(name.to_string(), rel_path)),
+                FolderEntry::Temporary { dir, name } => crash_recovery::note(dir, name),
             }
-        } else if file_type.is_file() {
-            // Ignored files hide only with the option on; off, they show.
-            if options.respect_gitignore && is_gitignored(stack, &entry_path, false) {
-                continue;
-            }
-            entries.push(file_entry(name, rel_path));
-        }
+        },
+    );
+    if let Some(error) = failed {
+        return Err(error);
     }
-
+    result?;
     sort_entries(&mut entries);
     Ok(entries)
 }
@@ -1557,8 +1313,6 @@ fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), Stri
     Ok(())
 }
 
-type FsDebouncer = notify_debouncer_mini::Debouncer<ContentWatcher>;
-
 struct SlotState<T> {
     applied: u64,
     current: Option<T>,
@@ -1770,372 +1524,10 @@ impl WatcherSlot {
 
 struct WatcherHolder(WatcherSlot);
 
-struct DirWatcherHolder(WatcherSlot);
-
-/// Event kinds that mean the file or tree changed: create, remove, modify,
-/// and close-after-write.
-const CONTENT_EVENTS: notify::event::EventKindMask =
-    notify::event::EventKindMask::CORE.union(notify::event::EventKindMask::ACCESS_CLOSE);
-
-/// Read-only opens are not changes. Linux (inotify) reports them, and the
-/// frontend reloads the watched file on every event, so letting them through
-/// turns each reload's own read into the next reload.
-fn is_content_change(kind: &notify::EventKind) -> bool {
-    CONTENT_EVENTS.matches(kind)
-}
-
-/// What a `ContentWatcher` looks at besides the paths it was asked for.
-#[derive(Default)]
-struct Watched {
-    /// Paths the caller asked for.
-    asked: std::collections::HashSet<PathBuf>,
-    /// Folders watched only to follow some files in them, and those files: the
-    /// real path of each, and the path the caller knows it by.
-    #[cfg(target_os = "linux")]
-    folders: std::collections::HashSet<PathBuf>,
-    #[cfg(target_os = "linux")]
-    files: std::collections::HashMap<PathBuf, PathBuf>,
-    /// `(disk form, asked form)` for each asked path whose
-    /// `canonicalize` succeeded. Populated only on macOS, where events
-    /// carry the disk form (accent form, capitals, symlink target);
-    /// empty on Linux and Windows, where events carry the asked name.
-    disk_roots: Vec<(PathBuf, PathBuf)>,
-}
-
-/// Rewrite `path` from the form the disk uses (`disk` root) to the form
-/// the caller asked for (`asked` root), keeping the rest as the disk has
-/// it. `None` when `path` is under no disk root. The longest matching
-/// root wins; when several asked names lead to the same disk root, the
-/// first one wins, which is enough: the frontend finds the others.
-/// Matching is by path component, so a name that only begins the same
-/// does not match. Pure: no disk access, tested on every system.
-fn rewrite_asked(path: &Path, disk_roots: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
-    let mut best: Option<(&PathBuf, &PathBuf)> = None;
-    for (disk, asked) in disk_roots {
-        if path == disk || path.starts_with(disk) {
-            let better = match best {
-                Some((current, _)) => disk.components().count() > current.components().count(),
-                None => true,
-            };
-            if better {
-                best = Some((disk, asked));
-            }
-        }
-    }
-    let (disk, asked) = best?;
-    let rest = path.strip_prefix(disk).unwrap_or(Path::new(""));
-    // `join` of nothing would end the name with a separator.
-    if rest.as_os_str().is_empty() {
-        return Some(asked.clone());
-    }
-    Some(asked.join(rest))
-}
-
-impl Watched {
-    /// The path the caller must see for an event on `path`; `None` when the
-    /// event is not about something it asked for.
-    fn seen_as(&self, path: PathBuf) -> Option<PathBuf> {
-        if path.file_name().is_some_and(safe_write::is_temporary) {
-            return None;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(asked) = self.files.get(&path) {
-            return Some(asked.clone());
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let helper = |p: &Path| self.folders.contains(p) && !self.asked.contains(p);
-            if !self.asked.contains(&path) && (helper(&path) || path.parent().is_some_and(helper)) {
-                return None;
-            }
-        }
-        if !self.disk_roots.is_empty() {
-            return rewrite_asked(&path, &self.disk_roots);
-        }
-        // No alias to rewrite through: the event must be at or under an
-        // asked path. `unwatch` already removed a path that left, so a
-        // pending event for it is dropped here instead of being told.
-        if self
-            .asked
-            .iter()
-            .any(|root| path == *root || path.starts_with(root))
-        {
-            Some(path)
-        } else {
-            None
-        }
-    }
-
-    /// `None` when nothing in the event is left for the caller.
-    fn filter(&self, mut event: notify::Event) -> Option<notify::Event> {
-        // The system lost events, and says neither which nor where: anything the
-        // caller asked for may have changed.
-        if event.need_rescan() && event.paths.is_empty() {
-            event.paths = self.asked.iter().cloned().collect();
-            return Some(event);
-        }
-        if !is_content_change(&event.kind) {
-            return None;
-        }
-        // Windows also reports a folder as modified when an entry in it comes
-        // or goes, as in every save. The entry has its own event; the one of the
-        // folder would tell the frontend that every file in it changed.
-        #[cfg(windows)]
-        if matches!(
-            event.kind,
-            notify::EventKind::Modify(notify::event::ModifyKind::Any)
-        ) && event.paths.iter().all(|p| p.is_dir())
-        {
-            return None;
-        }
-        if event.paths.is_empty() {
-            return Some(event);
-        }
-        event.paths = std::mem::take(&mut event.paths)
-            .into_iter()
-            .filter_map(|path| self.seen_as(path))
-            .collect();
-        (!event.paths.is_empty()).then_some(event)
-    }
-}
-
-/// `RecommendedWatcher` that drops, before the debouncer sees them, the events
-/// that change no content and the ones of a save in progress, and that keeps
-/// following a file after a save replaced it.
-pub struct ContentWatcher {
-    inner: notify::RecommendedWatcher,
-    watched: std::sync::Arc<Mutex<Watched>>,
-}
-
-impl ContentWatcher {
-    fn watched(&self) -> std::sync::MutexGuard<'_, Watched> {
-        self.watched.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// inotify watches the file itself, not its name: the watch dies with the
-    /// file a save replaces. The folder tells about the file that took the name.
-    /// The watch on the file stays, for a change through another hard link.
-    #[cfg(target_os = "linux")]
-    fn follow_replacements(&mut self, path: &Path) -> notify::Result<()> {
-        let Ok(real) = std::fs::canonicalize(path) else {
-            return Ok(());
-        };
-        let Some(folder) = real.parent().filter(|_| real.is_file()) else {
-            return Ok(());
-        };
-        let folder = folder.to_path_buf();
-        let folder_asked = {
-            let mut watched = self.watched();
-            watched.files.insert(real, path.to_path_buf());
-            watched.folders.insert(folder.clone());
-            watched.asked.contains(&folder)
-        };
-        if folder_asked {
-            // A watch on the folder itself already covers it.
-            return Ok(());
-        }
-        // Ask again even when the folder is already tracked: its
-        // watch may have died with a deleted folder, and adding a
-        // watch that exists merges (MASK_ADD) without losing events.
-        notify::Watcher::watch(
-            &mut self.inner,
-            &folder,
-            notify::RecursiveMode::NonRecursive,
-        )
-    }
-}
-
-impl notify::Watcher for ContentWatcher {
-    fn new<F: notify::EventHandler>(
-        mut handler: F,
-        config: notify::Config,
-    ) -> notify::Result<Self> {
-        let watched = std::sync::Arc::<Mutex<Watched>>::default();
-        let filter = watched.clone();
-        let inner = notify::RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| {
-                let res = match res {
-                    Ok(event) => {
-                        let watched = filter.lock().unwrap_or_else(|e| e.into_inner());
-                        match watched.filter(event) {
-                            Some(event) => Ok(event),
-                            None => return,
-                        }
-                    }
-                    Err(error) => Err(error),
-                };
-                handler.handle_event(res);
-            },
-            config,
-        )?;
-        Ok(Self { inner, watched })
-    }
-
-    fn watch(&mut self, path: &Path, mode: notify::RecursiveMode) -> notify::Result<()> {
-        // Record before asking the OS: a recursive watch that stops at
-        // the first refusal (Linux walks folder by folder) still
-        // watches the folders before it, and their events must pass.
-        // The slot still counts the path as watched only on `Ok`.
-        {
-            let mut watched = self.watched();
-            watched.asked.insert(path.to_path_buf());
-            #[cfg(target_os = "macos")]
-            if !watched
-                .disk_roots
-                .iter()
-                .any(|(_, asked)| asked == path)
-            {
-                // Once per asked path, when it starts to be watched:
-                // events come with the disk form, not this one.
-                if let Ok(disk) = std::fs::canonicalize(path) {
-                    watched.disk_roots.push((disk, path.to_path_buf()));
-                }
-            }
-        }
-        self.inner.watch(path, mode)?;
-        #[cfg(target_os = "linux")]
-        // The helper folder is best effort: the file watch itself is
-        // the one that counts, and a later re-watch retries it.
-        let _ = self.follow_replacements(path);
-        Ok(())
-    }
-
-    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        #[cfg(target_os = "linux")]
-        let (keep_helpers, dropped_helpers) = {
-            let mut watched = self.watched();
-            watched.asked.remove(path);
-            watched.disk_roots.retain(|(_, asked)| asked != path);
-            watched.files.retain(|_, asked| asked != path);
-            // Helper folders still needed by a remaining file stay;
-            // the rest lose their watch below.
-            let needed: std::collections::HashSet<PathBuf> = watched
-                .files
-                .keys()
-                .filter_map(|real| real.parent().map(Path::to_path_buf))
-                .collect();
-            let keep_helpers: Vec<PathBuf> = watched
-                .folders
-                .iter()
-                .filter(|f| needed.contains(*f) || watched.asked.contains(*f))
-                .cloned()
-                .collect();
-            let dropped_helpers: Vec<PathBuf> = watched
-                .folders
-                .iter()
-                .filter(|f| !keep_helpers.contains(*f))
-                .cloned()
-                .collect();
-            watched.folders.retain(|f| keep_helpers.contains(f));
-            (keep_helpers, dropped_helpers)
-        };
-        #[cfg(not(target_os = "linux"))]
-        {
-            let mut watched = self.watched();
-            watched.asked.remove(path);
-            watched.disk_roots.retain(|(_, asked)| asked != path);
-        }
-        let result = self.inner.unwatch(path);
-        #[cfg(target_os = "linux")]
-        {
-            // A helper folder that stays and is `path` itself was just
-            // unwatched above: put its watch back.
-            for folder in &keep_helpers {
-                if folder == path {
-                    let _ = self.inner.watch(folder, notify::RecursiveMode::NonRecursive);
-                }
-            }
-            for folder in &dropped_helpers {
-                if folder != path {
-                    let _ = self.inner.unwatch(folder);
-                }
-            }
-        }
-        result
-    }
-
-    fn configure(&mut self, option: notify::Config) -> notify::Result<bool> {
-        self.inner.configure(option)
-    }
-
-    fn kind() -> notify::WatcherKind {
-        notify::RecommendedWatcher::kind()
-    }
-}
-
-/// A debouncing watcher over no paths yet; `watch_paths_into` adds them.
-/// Split out so `WatcherSlot` can keep one debouncer alive across list
-/// changes and only watch or unwatch the paths that differ.
-fn new_debouncer<F>(debounce: Duration, on_change: F) -> Result<FsDebouncer, String>
-where
-    F: Fn(Vec<String>) + Send + 'static,
-{
-    new_debouncer_opt::<_, ContentWatcher>(
-        notify_debouncer_mini::Config::default().with_timeout(debounce),
-        move |events: Result<Vec<DebouncedEvent>, notify::Error>| {
-            if let Ok(events) = events {
-                let changed: Vec<String> = events
-                    .iter()
-                    .map(|e| e.path.to_string_lossy().replace('\\', "/"))
-                    .collect();
-                on_change(changed);
-            }
-        },
-    )
-    .map_err(|e| e.to_string())
-}
-
-/// Watch each distinct path once. Returns the paths the OS accepted and
-/// the ones it refused that still exist; a path that is gone is neither,
-/// so callers can stay silent about it.
-fn watch_paths_into(
-    watcher: &mut dyn notify::Watcher,
-    paths: &[PathBuf],
-    recursive: bool,
-) -> (std::collections::HashSet<PathBuf>, Vec<PathBuf>) {
-    let mode = if recursive {
-        notify::RecursiveMode::Recursive
-    } else {
-        notify::RecursiveMode::NonRecursive
-    };
-    let mut accepted: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut refused: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        if !accepted.contains(path) {
-            match watcher.watch(path, mode) {
-                Ok(()) => {
-                    accepted.insert(path.clone());
-                }
-                Err(_) => {
-                    if std::fs::metadata(path).is_ok() && !refused.contains(path) {
-                        refused.push(path.clone());
-                    }
-                }
-            }
-        }
-    }
-    (accepted, refused)
-}
-
-/// Build a debouncing watcher over `paths`. `recursive` selects RecursiveMode
-/// (false → just the file/dir itself; true → all descendants). `on_change`
-/// receives the list of changed paths (forward-slash normalized) per debounced
-/// batch. Returns the debouncer so the caller keeps it alive. Paths the
-/// system refuses are skipped silently here; `watch_dirs` reports them.
-pub fn make_watcher<F>(
-    paths: &[String],
-    debounce: Duration,
-    recursive: bool,
-    on_change: F,
-) -> Result<FsDebouncer, String>
-where
-    F: Fn(Vec<String>) + Send + 'static,
-{
-    let mut debouncer = new_debouncer(debounce, on_change)?;
-    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let _ = watch_paths_into(debouncer.watcher(), &path_bufs, recursive);
-    Ok(debouncer)
-}
+/// The tree watcher is behind an Arc so `watch_dirs` can do its walk and
+/// watch installation on a blocking thread: another command answers while a
+/// workspace with many repositories is being watched.
+struct DirWatcherHolder(std::sync::Arc<TreeWatcherSlot>);
 
 #[tauri::command]
 async fn watch_paths<R: Runtime>(app: AppHandle<R>, paths: Vec<String>) -> Result<(), String> {
@@ -2171,34 +1563,57 @@ async fn stop_watching<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 
 /// Returns the folders that exist but the system refused to watch, so
 /// the frontend can tell the person once per folder.
+///
+/// Old form: `watch_dirs({ paths })` — watched every root recursively.
+/// New form: `watch_dirs({ paths, includeHiddenEntries, respectGitignore,
+/// opened, documents })`, where `opened` are the absolute paths of the
+/// closed folders the tree has open and `documents` are the absolute paths
+/// of the documents open in tabs (also parked ones). A path in `opened` or
+/// `documents` outside an open root is refused with an error.
 #[tauri::command]
 async fn watch_dirs<R: Runtime>(
     app: AppHandle<R>,
     paths: Vec<String>,
+    include_hidden_entries: Option<bool>,
+    respect_gitignore: Option<bool>,
+    opened: Option<Vec<String>>,
+    documents: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     let Some(state) = app.try_state::<DirWatcherHolder>() else {
         return Ok(Vec::new());
     };
-    let ticket = state.0.ticket();
-    let app_clone = app.clone();
-    state
-        .0
-        .update(
-            ticket,
-            true,
-            &paths,
-            move || {
-                new_debouncer(Duration::from_millis(800), move |changed| {
-                    let _ = app_clone.emit("fs-tree-change", WatchEvent { paths: changed });
-                })
-            },
-        )
+    let slot = state.0.clone();
+    let ticket = slot.ticket();
+    let req = TreeWatchRequest {
+        roots: paths,
+        include_hidden_entries: include_hidden_entries.unwrap_or(false),
+        respect_gitignore: respect_gitignore.unwrap_or(false),
+        opened: opened.unwrap_or_default(),
+        documents: documents.unwrap_or_default(),
+    };
+    let app_tree = app.clone();
+    let app_docs = app.clone();
+    tokio::task::spawn_blocking(move || {
+        slot.update(ticket, &req, move |watched| {
+            new_tree_debouncer(
+                watched,
+                move |changed| {
+                    let _ = app_tree.emit("fs-tree-change", WatchEvent { paths: changed });
+                },
+                move |changed| {
+                    let _ = app_docs.emit("fs-closed-doc-change", WatchEvent { paths: changed });
+                },
+            )
+        })
         .map(|refused| {
             refused
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect()
         })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3146,7 +2561,7 @@ pub fn run() {
         .manage(UnsavedText::default())
         .manage(SystemQuit::default())
         .manage(WatcherHolder(WatcherSlot::new()))
-        .manage(DirWatcherHolder(WatcherSlot::new()))
+        .manage(DirWatcherHolder(std::sync::Arc::new(TreeWatcherSlot::new())))
         .manage(McpManager::default())
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
@@ -4491,6 +3906,21 @@ mod tests {
         assert!(git.unread && git.children.is_none(), ".git is unread: {git:?}");
     }
 
+    /// The names that the page reads (`FSEntry` in `packages/core/src/types.ts`).
+    #[test]
+    fn an_entry_says_what_was_read_with_the_names_of_the_page() {
+        let read = on_demand_dir("a".into(), "a".into(), Vec::new());
+        assert_eq!(
+            serde_json::to_value(read).unwrap(),
+            serde_json::json!({"name": "a", "kind": "directory", "path": "a", "children": [], "onDemand": true}),
+        );
+        let closed = DirEntry { unread: true, children: None, on_demand: false, ..on_demand_dir("a".into(), "a".into(), Vec::new()) };
+        assert_eq!(
+            serde_json::to_value(closed).unwrap(),
+            serde_json::json!({"name": "a", "kind": "directory", "path": "a", "unread": true}),
+        );
+    }
+
     #[test]
     fn read_dir_opened_unread_folder_gets_first_level_only() {
         let dir = tempdir().unwrap();
@@ -5648,7 +5078,7 @@ mod tests {
     fn build_test_app() -> tauri::App<MockRuntime> {
         let app = mock_app();
         app.manage(WatcherHolder(WatcherSlot::new()));
-        app.manage(DirWatcherHolder(WatcherSlot::new()));
+        app.manage(DirWatcherHolder(std::sync::Arc::new(TreeWatcherSlot::new())));
         app
     }
 
@@ -5862,7 +5292,7 @@ mod tests {
             .unwrap();
 
         runtime.block_on(async {
-            watch_dirs(handle.clone(), vec![path.clone()])
+            watch_dirs(handle.clone(), vec![path.clone()], None, None, None, None)
                 .await
                 .unwrap();
         });
@@ -6737,12 +6167,21 @@ mod tests {
             .build()
             .unwrap();
         let result = runtime.block_on(async {
-            watch_dirs(handle.clone(), vec![locked_s.clone(), missing_s.clone(), ok_s.clone()])
-                .await
+            watch_dirs(
+                handle.clone(),
+                vec![locked_s.clone(), missing_s.clone(), ok_s.clone()],
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
         });
         // Still locked: a later list reports the refusal again.
         let again = runtime
-            .block_on(async { watch_dirs(handle.clone(), vec![locked_s.clone()]).await })
+            .block_on(async {
+                watch_dirs(handle.clone(), vec![locked_s.clone()], None, None, None, None).await
+            })
             .unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         let refused = result.unwrap();
@@ -6887,7 +6326,7 @@ mod tests {
         let (handle, paths) = (app.handle().clone(), vec![shown(path)]);
         tauri::async_runtime::block_on(async {
             if dirs {
-                watch_dirs(handle, paths).await.unwrap();
+                watch_dirs(handle, paths, None, None, None, None).await.unwrap();
             } else {
                 watch_paths(handle, paths).await.unwrap();
             }
@@ -7968,5 +7407,1322 @@ mod tests {
         // The plugin would match it; here any refusal refuses all.
         let deny = json!([{ "url": "https://other.com/*" }]);
         assert!(!opens(json!([{ "url": "https://*" }]), deny));
+    }
+
+    // ── Tree watch: only what the tree reads (MRK-408 stage 3) ──────────
+
+    fn tree_events(
+        app: &tauri::App<MockRuntime>,
+        name: &str,
+    ) -> std::sync::mpsc::Receiver<Vec<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = StdMutex::new(tx);
+        app.listen(name, move |event| {
+            let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+            let paths = payload["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect();
+            let _ = tx.lock().unwrap().send(paths);
+        });
+        rx
+    }
+
+    fn take_event(
+        rx: &std::sync::mpsc::Receiver<Vec<String>>,
+        needle: &str,
+        timeout: Duration,
+    ) -> Option<Vec<String>> {
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            if let Ok(paths) = rx.recv_timeout(Duration::from_millis(50)) {
+                if paths.iter().any(|p| p.contains(needle)) {
+                    return Some(paths);
+                }
+            }
+        }
+        None
+    }
+
+    fn saw_event(
+        rx: &std::sync::mpsc::Receiver<Vec<String>>,
+        needle: &str,
+        timeout: Duration,
+    ) -> bool {
+        take_event(rx, needle, timeout).is_some()
+    }
+
+    fn tree_req(roots: Vec<String>) -> TreeWatchRequest {
+        TreeWatchRequest {
+            roots,
+            ..Default::default()
+        }
+    }
+
+    async fn call_watch_dirs<R: Runtime>(app: &AppHandle<R>, req: &TreeWatchRequest) -> Result<Vec<String>, String> {
+        watch_dirs(
+            app.clone(),
+            req.roots.clone(),
+            Some(req.include_hidden_entries),
+            Some(req.respect_gitignore),
+            Some(req.opened.clone()),
+            Some(req.documents.clone()),
+        )
+        .await
+    }
+
+    fn watch_dirs_sync(app: &tauri::App<MockRuntime>, req: &TreeWatchRequest) -> Result<Vec<String>, String> {
+        tauri::async_runtime::block_on(call_watch_dirs(app.handle(), req))
+    }
+
+    /// The inotify watches of what is in `folder`, by their inode. The tests run at
+    /// the same time in one process: a count of all would count those of the others.
+    #[cfg(target_os = "linux")]
+    fn inotify_watches_in(folder: &Path) -> usize {
+        use std::os::unix::fs::MetadataExt;
+        let mut inodes = std::collections::HashSet::new();
+        let mut pending = vec![folder.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            inodes.insert(format!("ino:{:x}", meta.ino()));
+            if meta.is_dir() {
+                pending.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| entry.path()));
+            }
+        }
+        fs::read_dir("/proc/self/fdinfo")
+            .unwrap()
+            .flatten()
+            .filter_map(|fd| fs::read_to_string(fd.path()).ok())
+            .flat_map(|info| info.lines().map(str::to_string).collect::<Vec<_>>())
+            .filter(|line| line.starts_with("inotify wd:"))
+            .filter(|line| line.split(' ').any(|part| inodes.contains(part)))
+            .count()
+    }
+
+    /// The number of inotify watch descriptors of this process.
+    #[cfg(target_os = "linux")]
+    fn inotify_watch_count() -> usize {
+        let mut total = 0;
+        let Ok(fds) = fs::read_dir("/proc/self/fd") else {
+            return 0;
+        };
+        for fd in fds.flatten() {
+            let Ok(info) = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.file_name().to_string_lossy())) else {
+                continue;
+            };
+            total += info.matches("inotify wd:").count();
+        }
+        total
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_covers_only_read_folders_and_follows_new_ones() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs/sub")).unwrap();
+        for i in 0..20 {
+            fs::create_dir_all(root.join(format!(".git/objects/{i:02}"))).unwrap();
+        }
+        for i in 0..100 {
+            fs::create_dir_all(root.join(format!("node_modules/p{i:03}"))).unwrap();
+        }
+        fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            respect_gitignore: true,
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        // Root + docs + docs/sub, and nothing inside .git or node_modules.
+        let expected = 3;
+        let live = app.state::<DirWatcherHolder>().0.clone();
+        assert_eq!(live.update_count(), expected, "watched folders");
+        std::thread::sleep(Duration::from_millis(200));
+
+        // T3: a new folder, filled right away, must be watched with what is in it.
+        let fresh = root.join("docs/fresh");
+        fs::create_dir(&fresh).unwrap();
+        fs::write(fresh.join("inside.md"), "# new\n").unwrap();
+        assert!(
+            saw_event(&events, "fresh/inside.md", Duration::from_secs(10)),
+            "a file created right after its folder was lost",
+        );
+        fs::create_dir_all(fresh.join("deep")).unwrap();
+        fs::write(fresh.join("deep/deep.md"), "# deep\n").unwrap();
+        assert!(
+            saw_event(&events, "fresh/deep/deep.md", Duration::from_secs(10)),
+            "a nested new folder was not followed",
+        );
+        // Nothing from the closed folders.
+        fs::write(root.join(".git/HEAD"), "ref: main\n").unwrap();
+        fs::write(root.join("node_modules/p000/index.js"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        let mut from_closed = Vec::new();
+        while let Ok(batch) = events.try_recv() {
+            from_closed.extend(batch);
+        }
+        assert!(
+            !from_closed.iter().any(|p| p.contains(".git/HEAD") || p.contains("node_modules/")),
+            "closed folder events reached the page: {from_closed:?}",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    fn runtime_stop_dirs(app: &tauri::App<MockRuntime>) {
+        tauri::async_runtime::block_on(async {
+            stop_watching_dirs(app.handle().clone()).await.unwrap();
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_opened_folder_and_options_change_the_watch() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git/objects/ab")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: main\n").unwrap();
+        fs::write(root.join("docs.md"), "# docs\n").unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let git = root.join(".git");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            include_hidden_entries: true,
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join(".git/HEAD"), "ref: other\n").unwrap();
+        assert!(!saw_event(&events, ".git/HEAD", Duration::from_millis(500)), "closed .git was watched");
+
+        let mut opened = req.clone();
+        opened.opened = vec![shown(&git)];
+        assert!(watch_dirs_sync(&app, &opened).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join(".git/HEAD"), "ref: opened\n").unwrap();
+        assert!(saw_event(&events, ".git/HEAD", Duration::from_secs(5)), "opened .git was not watched");
+        fs::write(root.join(".git/objects/ab/blob"), "x").unwrap();
+        assert!(!saw_event(&events, "objects/ab/blob", Duration::from_millis(500)), "opened .git was watched past its first level");
+
+        // A change of an option changes the watch with it.
+        let mut hidden_off = opened.clone();
+        hidden_off.include_hidden_entries = false;
+        assert!(watch_dirs_sync(&app, &hidden_off).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join(".git/HEAD"), "ref: hidden-off\n").unwrap();
+        assert!(!saw_event(&events, "hidden-off", Duration::from_millis(500)));
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_hears_parked_document_in_closed_folder_without_tree_refresh() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        let parked = root.join(".git/parked.md");
+        fs::write(&parked, "old\n").unwrap();
+        let tree = tree_events(&app, "fs-tree-change");
+        let docs = tree_events(&app, "fs-closed-doc-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            documents: vec![shown(&parked)],
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Another file in the closed folder reaches neither channel.
+        fs::write(root.join(".git/HEAD"), "ref: main\n").unwrap();
+        assert!(!saw_event(&tree, ".git/HEAD", Duration::from_millis(500)));
+        assert!(!saw_event(&docs, ".git/HEAD", Duration::from_millis(100)));
+
+        // A parked document open in a tab is still heard, without a tree event.
+        fs::write(&parked, "changed\n").unwrap();
+        assert!(saw_event(&docs, "parked.md", Duration::from_secs(5)), "parked document not heard");
+        assert!(!saw_event(&tree, "parked.md", Duration::from_millis(500)), "tree was read again for a parked document");
+
+        // The closed folder itself going away still counts.
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        assert!(saw_event(&tree, ".git", Duration::from_secs(5)), "closed folder removal not told");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_reports_one_refused_folder_and_watches_all_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("locked")).unwrap();
+        fs::create_dir_all(root.join("ok/sub")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = tree_req(vec![shown(&root)]);
+        let refused = watch_dirs_sync(&app, &req).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refused, vec![shown(&root.join("locked"))], "only the refused folder");
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join("ok/sub/a.md"), "# ok\n").unwrap();
+        assert!(saw_event(&events, "ok/sub/a.md", Duration::from_secs(5)), "other folders stopped watching");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_gitignore_change_changes_the_watch() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("gen")).unwrap();
+        let ignore = root.join(".gitignore");
+        fs::write(&ignore, "gen/\n").unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            respect_gitignore: true,
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join("gen/a.md"), "# ignored\n").unwrap();
+        assert!(!saw_event(&events, "gen/a.md", Duration::from_millis(500)), "ignored folder was watched");
+        fs::write(&ignore, "").unwrap();
+        // Let the .gitignore event rewalk the root, then test a new change.
+        assert!(saw_event(&events, ".gitignore", Duration::from_secs(5)));
+        fs::write(root.join("gen/b.md"), "# listed\n").unwrap();
+        assert!(saw_event(&events, "gen/b.md", Duration::from_secs(5)), "watch did not follow .gitignore");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_a_thousand_new_folders_ends_complete() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("branch")).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        for i in 0..1000 {
+            fs::create_dir(root.join(format!("branch/f{i:04}"))).unwrap();
+        }
+        assert!(saw_event(&events, "branch/f0999", Duration::from_secs(20)));
+        // Give the event thread a moment to finish the last additions, then
+        // prove the last folder is watched by changing a file inside it.
+        let last = root.join("branch/f0999/after.md");
+        let start = std::time::Instant::now();
+        let mut heard = false;
+        while start.elapsed() < Duration::from_secs(10) {
+            fs::write(&last, "# after\n").unwrap();
+            if saw_event(&events, "f0999/after.md", Duration::from_millis(300)) {
+                heard = true;
+                break;
+            }
+        }
+        assert!(heard, "the 1000th folder was not watched after the burst");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_does_not_block_another_command() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("probe")).unwrap();
+        // Enough folders that installing the watch takes far longer than 50 ms.
+        for r in 0..20 {
+            for d in 0..40 {
+                fs::create_dir_all(root.join(format!("repo-{r:02}/folder-{d:02}"))).unwrap();
+            }
+        }
+        let handle = app.handle().clone();
+        let req = tree_req(vec![shown(&root)]);
+        let start = std::time::Instant::now();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            let _ = done_tx.send(call_watch_dirs(&handle, &req).await);
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let command_start = std::time::Instant::now();
+        let entries = tauri::async_runtime::block_on(async {
+            read_dir(shown(&root.join("probe")), None, None, None).await
+        })
+        .unwrap();
+        let elapsed = command_start.elapsed();
+        assert!(entries.is_empty());
+        assert!(elapsed < Duration::from_millis(50), "another command took {elapsed:?}");
+        done_rx.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        runtime_stop_dirs(&app);
+        let _ = start;
+    }
+
+    /// T7: a path that went away before the watch attached is never reported
+    /// as refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_does_not_report_a_path_that_vanished() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir(&root).unwrap();
+        let gone = root.join("gone.md");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            documents: vec![shown(&gone)],
+            ..Default::default()
+        };
+        let refused = watch_dirs_sync(&app, &req).unwrap();
+        assert!(refused.is_empty(), "a vanished path was reported as refused: {refused:?}");
+        runtime_stop_dirs(&app);
+    }
+
+    /// T7: why the notice appeared before — `notify`'s recursive walk stops
+    /// at the first folder it cannot read or that vanishes, so the whole
+    /// root was reported refused with no reason. The new watch reports only
+    /// that folder (see `tree_watch_reports_one_refused_folder_and_watches_all_others`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn baseline_recursive_watch_aborts_the_whole_root_on_one_closed_folder() {
+        use notify::Watcher as _;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("locked")).unwrap();
+        fs::create_dir_all(root.join("ok")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let mut watcher =
+            notify::RecommendedWatcher::new(|_| {}, notify::Config::default()).unwrap();
+        let result = watcher.watch(&root, notify::RecursiveMode::Recursive);
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err(), "one closed folder must fail the whole recursive walk on the baseline");
+    }
+
+    /// T8: a link root, a root inside another root, a root that goes away
+    /// and comes back, and the order of quick changes of the list.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_link_nested_root_gone_and_back_and_ticket_order() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let nested = outer.join("inner");
+        fs::create_dir_all(nested.join("docs")).unwrap();
+        let link = dir.path().join("link-to-outer");
+        crate::test_links::link_dir(&outer, &link);
+        let events = tree_events(&app, "fs-tree-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&link), shown(&nested)],
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(nested.join("docs/a.md"), "# a\n").unwrap();
+        assert!(saw_event(&events, "docs/a.md", Duration::from_secs(5)), "link or nested root lost events");
+
+        // Ticket order: a stale update must not undo the newer one.
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let current = slot.ticket();
+        let stale = current - 1;
+        let make = |w: std::sync::Arc<std::sync::Mutex<folder_watch::Watched>>| {
+            new_tree_debouncer(w, |_| {}, |_| {})
+        };
+        assert!(slot.update(stale, &tree_req(vec![]), make).unwrap().is_empty());
+        assert!(slot.update(current, &req, make).unwrap().is_empty());
+        assert!(slot.update(stale, &tree_req(vec![]), make).unwrap().is_empty());
+        assert!(slot.update_count() > 0, "stale ticket removed the newer watch");
+
+        // A root that goes away and comes back is watched again.
+        let gone = dir.path().join("gone");
+        fs::create_dir(&gone).unwrap();
+        let gone_req = tree_req(vec![shown(&gone), shown(&outer)]);
+        assert!(watch_dirs_sync(&app, &gone_req).unwrap().is_empty());
+        fs::remove_dir(&gone).unwrap();
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&outer)])).unwrap().is_empty());
+        fs::create_dir(&gone).unwrap();
+        assert!(watch_dirs_sync(&app, &gone_req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(gone.join("back.md"), "# back\n").unwrap();
+        assert!(saw_event(&events, "back.md", Duration::from_secs(5)), "remade root not watched");
+        runtime_stop_dirs(&app);
+    }
+
+    /// T1/T7: the exact workspace of the brief, baseline recursive watch vs
+    /// the new per-folder watch. Run with `--ignored --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn tree_watch_scale_before_and_after() {
+        use notify::Watcher as _;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let roots: Vec<PathBuf> = (0..2).map(|r| dir.path().join(format!("root-{r}"))).collect();
+        for root in &roots {
+            for repo in 0..30 {
+                let repo = root.join(format!("repo-{repo:02}"));
+                fs::create_dir_all(repo.join("src")).unwrap();
+                for d in 0..300 {
+                    fs::create_dir_all(repo.join(format!(".git/objects/{d:03}"))).unwrap();
+                }
+                for p in 0..2000 {
+                    fs::create_dir_all(repo.join(format!("node_modules/pkg-{p:04}"))).unwrap();
+                }
+            }
+        }
+        let before_watches = inotify_watch_count();
+        let start = std::time::Instant::now();
+        let mut baseline = notify::RecommendedWatcher::new(|_| {}, notify::Config::default()).unwrap();
+        for root in &roots {
+            baseline.watch(root, notify::RecursiveMode::Recursive).unwrap();
+        }
+        let before_time = start.elapsed();
+        let with_baseline = inotify_watch_count();
+        println!("baseline: before={before_watches} with_baseline={with_baseline} time={before_time:?}");
+        let baseline_watches = with_baseline.saturating_sub(before_watches);
+        drop(baseline);
+        // The notify event loop removes its watches asynchronously.
+        let wait_start = std::time::Instant::now();
+        while inotify_watch_count() > before_watches + 10 && wait_start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let after_watches_start = inotify_watch_count();
+        let req = TreeWatchRequest {
+            roots: roots.iter().map(|r| shown(r)).collect(),
+            respect_gitignore: true,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let refused = watch_dirs_sync(&app, &req).unwrap();
+        let after_time = start.elapsed();
+        let after_total = inotify_watch_count();
+        println!("read-only: before={after_watches_start} after={after_total}");
+        let after_watches = after_total.saturating_sub(after_watches_start);
+        println!(
+            "BEFORE recursive: watches={baseline_watches} time={before_time:?} refused=0\n\
+             AFTER read-only: watches={after_watches} time={after_time:?} refused={refused:?} \
+             expected_folders={}",
+            app.state::<DirWatcherHolder>().0.update_count(),
+        );
+        assert!(refused.is_empty());
+        assert!(after_watches < baseline_watches / 10);
+        runtime_stop_dirs(&app);
+    }
+
+    // ── Corrections C1–C12 (tests written before the fixes) ─────────────
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c1_removed_and_remade_folder_is_watched() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let folder = root.join("docs/branch");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::remove_dir_all(&folder).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        fs::write(folder.join("sub/after.md"), "# after\n").unwrap();
+        assert!(
+            saw_event(&events, "branch/sub/after.md", Duration::from_secs(5)),
+            "a folder removed and made again with the same name was not watched",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c1_moved_out_and_remade_folder_is_watched() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let folder = root.join("docs/branch");
+        let away = dir.path().join("away");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::rename(&folder, &away).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        fs::write(folder.join("sub/back.md"), "# back\n").unwrap();
+        assert!(
+            saw_event(&events, "branch/sub/back.md", Duration::from_secs(5)),
+            "a folder moved away and made again was not watched",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c6_git_info_exclude_change_reaches_the_page() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "old/\n").unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            respect_gitignore: true,
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join(".git/info/exclude"), "new/\n").unwrap();
+        assert!(
+            saw_event(&events, ".git/info/exclude", Duration::from_secs(5)),
+            "a change of .git/info/exclude was not heard",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c7_nested_opened_folder_hears_events() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git/a/b")).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            include_hidden_entries: true,
+            opened: vec![shown(&root.join(".git")), shown(&root.join(".git/a"))],
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join(".git/a/open.md"), "# opened\n").unwrap();
+        assert!(
+            saw_event(&events, ".git/a/open.md", Duration::from_secs(5)),
+            "a folder opened inside an opened closed folder was not watched",
+        );
+        fs::write(root.join(".git/a/b/deep.md"), "# deep\n").unwrap();
+        assert!(!saw_event(&events, "b/deep.md", Duration::from_millis(500)));
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c9_many_refusals_give_one_root_notice() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir(&root).unwrap();
+        for i in 0..20 {
+            let locked = root.join(format!("locked-{i:02}"));
+            fs::create_dir(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let refused = watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap();
+        for i in 0..20 {
+            fs::set_permissions(root.join(format!("locked-{i:02}")), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(refused, vec![shown(&root)], "many refused folders must produce one root notice");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c10_lost_event_reports_only_roots() {
+        use notify::{event::Flag, Event, EventKind};
+        use std::collections::HashSet;
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let mut asked = HashSet::from([root.clone()]);
+        for i in 0..100 {
+            asked.insert(root.join(format!("folder-{i:03}")));
+        }
+        let w = Watched {
+            asked,
+            roots: vec![root.clone()],
+            plans: vec![folder_watch::RootPlan {
+                root: root.clone(),
+                include_hidden_entries: false,
+                respect_gitignore: false,
+                opened: HashSet::new(),
+            }],
+            ..Default::default()
+        };
+        let paths = w.filter(Event::new(EventKind::Other).set_flag(Flag::Rescan)).unwrap().paths;
+        assert_eq!(paths, vec![root], "a lost event must report the roots, not every watched folder");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c11_stop_does_not_wait_for_the_walk() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        for i in 0..4000 {
+            fs::create_dir_all(root.join(format!("repo-{i:04}/sub"))).unwrap();
+        }
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let ticket = slot.ticket();
+        let req = tree_req(vec![shown(&root)]);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_req = req.clone();
+        std::thread::spawn(move || {
+            let make = |w: std::sync::Arc<std::sync::Mutex<folder_watch::Watched>>| {
+                let _ = started_tx.send(());
+                new_tree_debouncer(w, |_| {}, |_| {})
+            };
+            let _ = done_tx.send(slot.update(ticket, &thread_req, make));
+        });
+        assert!(started_rx.recv_timeout(Duration::from_secs(10)).is_ok());
+        let start = std::time::Instant::now();
+        runtime_stop_dirs(&app);
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(50), "stop waited for the walk: {elapsed:?}");
+        assert!(!app.state::<DirWatcherHolder>().0.is_active());
+        let _ = done_rx.recv_timeout(Duration::from_secs(20));
+    }
+
+    /// C11: a list that is overtaken mid-walk stops doing work, using the
+    /// same cancellation check `TreeWatcherSlot::update` passes to the walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c11_stale_list_ends_mid_walk() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        for i in 0..4000 {
+            fs::create_dir_all(root.join(format!("repo-{i:04}/sub"))).unwrap();
+        }
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 10;
+        let req = tree_req(vec![shown(&root)]);
+        let plan = folder_watch::watch_plan(&req, &cancelled);
+        assert!(
+            plan.folders.len() < 100,
+            "an overtaken list kept walking: {} folders, {} checks",
+            plan.folders.len(),
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_c12_closed_folder_document_uses_its_own_event() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let parked = root.join(".git/parked.md");
+        fs::write(&parked, "old\n").unwrap();
+        let doc_events = tree_events(&app, "fs-closed-doc-change");
+        let fs_change = tree_events(&app, "fs-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            documents: vec![shown(&parked)],
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(&parked, "changed\n").unwrap();
+        assert!(saw_event(&doc_events, "parked.md", Duration::from_secs(5)), "fs-doc-change not emitted");
+        assert!(!saw_event(&fs_change, "parked.md", Duration::from_millis(500)), "duplicate on fs-change");
+        runtime_stop_dirs(&app);
+    }
+
+    /// C2/C8: 60,000 readable folders in 2 roots, no cap, and the three
+    /// costs stay under 2 s / 0.5 s / 0.5 s.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "60,000 directories and inotify watches; run explicitly"]
+    fn corr_c2_sixty_thousand_read_folders() {
+        use notify::event::{CreateKind, Event, EventKind};
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let roots: Vec<PathBuf> = (0..2).map(|r| dir.path().join(format!("root-{r}"))).collect();
+        let make_start = std::time::Instant::now();
+        for root in &roots {
+            for repo in 0..30 {
+                let base = root.join(format!("repo-{repo:02}"));
+                fs::create_dir_all(&base).unwrap();
+                for folder in 0..1000 {
+                    fs::create_dir(base.join(format!("src-{folder:04}"))).unwrap();
+                }
+            }
+        }
+        println!("fixture: 60000 folders created in {:?}", make_start.elapsed());
+        let req = TreeWatchRequest {
+            roots: roots.iter().map(|r| shown(r)).collect(),
+            ..Default::default()
+        };
+        let before = inotify_watch_count();
+        let start = std::time::Instant::now();
+        let refused = watch_dirs_sync(&app, &req).unwrap();
+        let first = start.elapsed();
+        let watches = inotify_watch_count() - before;
+        println!("C2 first watch_dirs: {first:?}, watches={watches}, refused={refused:?}");
+        assert!(refused.is_empty(), "refused: {refused:?}");
+        assert_eq!(watches, 60_062, "all readable folders must be watched, no cap");
+        assert_eq!(app.state::<DirWatcherHolder>().0.update_count(), 60_062);
+
+        let start = std::time::Instant::now();
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        let second = start.elapsed();
+        println!("C2 second watch_dirs (nothing changed): {second:?}");
+
+        // A changed option forces a full rewalk: the O(n) structures keep it
+        // linear even though the cache does not apply.
+        let mut changed = req.clone();
+        changed.respect_gitignore = true;
+        let start = std::time::Instant::now();
+        assert!(watch_dirs_sync(&app, &changed).unwrap().is_empty());
+        println!("C2 forced rewalk (respect_gitignore changed): {:?}", start.elapsed());
+
+        let watched = app.state::<DirWatcherHolder>().0.live_watched().unwrap();
+        let sample = roots[0].join("repo-00/src-0000/a.md");
+        let start = std::time::Instant::now();
+        for _ in 0..10_000 {
+            assert!(watched.filter(Event::new(EventKind::Create(CreateKind::File)).add_path(sample.clone())).is_some());
+        }
+        let events = start.elapsed();
+        println!("C2 10,000 events: {events:?}");
+        assert!(first < Duration::from_secs(2), "first watch_dirs took {first:?}");
+        assert!(second < Duration::from_millis(500), "second watch_dirs took {second:?}");
+        assert!(events < Duration::from_millis(500), "10,000 events took {events:?}");
+        runtime_stop_dirs(&app);
+    }
+
+    // ── Corrections D1–D9 ─────────────────────────────────────────────
+
+    /// D1: the event thread holds a Weak, so stopping or overtaking the
+    /// watcher gives back its inotify descriptors. The thread reads the channel
+    /// that the owner of the descriptor holds, and ends with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_d1_watches_end() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        for i in 0..10 {
+            fs::create_dir_all(root.join(format!("docs-{i}/sub"))).unwrap();
+        }
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        assert_eq!(inotify_watches_in(&root), 21, "one for each folder");
+        // 20 overtaken lists: tickets are taken up front, then applied in
+        // reverse order so 19 of them are stale on arrival.
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let tickets: Vec<u64> = (0..20).map(|_| slot.ticket()).collect();
+        for ticket in tickets.iter().rev() {
+            let r = TreeWatchRequest {
+                documents: vec![shown(&root.join(format!("docs-{}/a.md", ticket)))],
+                ..req.clone()
+            };
+            let _ = slot.update(*ticket, &r, |w| {
+                new_tree_debouncer(w, |_| {}, |_| {})
+            });
+        }
+        assert_eq!(inotify_watches_in(&root), 21, "an overtaken list left watches");
+        runtime_stop_dirs(&app);
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if inotify_watches_in(&root) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(inotify_watches_in(&root), 0, "inotify descriptors leaked");
+    }
+
+    /// D5: parked documents in a closed folder survive saves by replacement,
+    /// removal/recreation, and removal/recreation of the closed folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_d5_parked_document_survives_replacement_saves() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let parked = root.join(".git/parked.md");
+        fs::write(&parked, "v0\n").unwrap();
+        let events = tree_events(&app, "fs-closed-doc-change");
+        let req = TreeWatchRequest {
+            roots: vec![shown(&root)],
+            documents: vec![shown(&parked)],
+            ..Default::default()
+        };
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        for v in 1..=3 {
+            let tmp = root.join(format!(".git/.parked-{v}.tmp"));
+            fs::write(&tmp, format!("v{v}\n")).unwrap();
+            fs::rename(&tmp, &parked).unwrap();
+            assert!(
+                saw_event(&events, "parked.md", Duration::from_secs(4)),
+                "replacement save {v} of the parked document was not heard",
+            );
+            if v < 3 { std::thread::sleep(Duration::from_secs(2)); }
+        }
+        // Removed and made again 2 s later.
+        fs::remove_file(&parked).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        fs::write(&parked, "back\n").unwrap();
+        assert!(saw_event(&events, "parked.md", Duration::from_secs(4)), "re-made document was not heard");
+
+        // Its closed folder removed and made again with it.
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        fs::write(&parked, "folder-back\n").unwrap();
+        assert!(saw_event(&events, "parked.md", Duration::from_secs(5)), "re-made closed folder was not heard");
+        runtime_stop_dirs(&app);
+    }
+
+    /// D6: a stop between the last walk check and publication must win.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_d6_stop_between_walk_and_publish_wins() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let ticket = slot.ticket();
+        let stop_ticket = slot.ticket();
+        let req = tree_req(vec![shown(&root)]);
+        let make = |w| {
+            slot.stop(stop_ticket).unwrap();
+            new_tree_debouncer(w, |_| {}, |_| {})
+        };
+        let _ = slot.update(ticket, &req, make);
+        assert!(!slot.is_active(), "an old list took the place of a stop");
+        // A newer ticket that has arrived but not finished also ends the old
+        // list right away, not only when the newer list is published.
+        let old = slot.ticket();
+        let _newer = slot.ticket();
+        assert!(!slot.is_cancelled(_newer));
+        assert!(slot.is_cancelled(old), "a newer list that waits does not end the one before");
+        runtime_stop_dirs(&app);
+    }
+
+    /// D7: the live watcher stays in place while a list is applied, so an
+    /// event during an overtaken walk is still heard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_d7_live_watcher_stays_during_a_walk() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        for i in 0..4000 {
+            fs::create_dir_all(root.join(format!("repo-{i:04}/sub"))).unwrap();
+        }
+        let events = tree_events(&app, "fs-tree-change");
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        // Hold the walks lock so the next list waits before walking; the live
+        // watcher must stay in place and keep hearing events meanwhile.
+        let walks = slot.hold_walks();
+        let slot2 = slot.clone();
+        let ticket = slot.ticket();
+        let req = TreeWatchRequest {
+            respect_gitignore: true,
+            ..tree_req(vec![shown(&root)])
+        };
+        let worker = std::thread::spawn(move || {
+            let _ = slot2.update(ticket, &req, |w| {
+                new_tree_debouncer(w, |_| {}, |_| {})
+            });
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(app.state::<DirWatcherHolder>().0.is_active(), "live watcher dropped during a walk");
+        fs::write(root.join("docs/during-walk.md"), "# during\n").unwrap();
+        assert!(
+            saw_event(&events, "during-walk.md", Duration::from_secs(4)),
+            "nothing was heard while a list was being applied",
+        );
+        drop(walks);
+        let _ = worker.join();
+        assert!(slot.is_active(), "live watcher was replaced during the walk");
+        runtime_stop_dirs(&app);
+    }
+
+    /// D3: a burst of 50 rule changes makes one walk or two, not 50.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_d3_rules_burst_is_coalesced() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "").unwrap();
+        for i in 0..50 {
+            fs::create_dir_all(root.join(format!("folder-{i:02}"))).unwrap();
+        }
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        for i in 0..50 {
+            fs::write(root.join(format!("folder-{i:02}/.gitignore")), "ignored.md\n").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let w = app.state::<DirWatcherHolder>().0.live_watched().unwrap();
+        println!("D3 rules rewalks for 50 .gitignore files: {}", w.rewalks);
+        assert!(w.rewalks >= 1 && w.rewalks <= 2, "50 rule changes caused {} walks", w.rewalks);
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn inotify_fd_count() -> usize {
+        let mut total = 0;
+        let Ok(fds) = fs::read_dir("/proc/self/fd") else { return 0 };
+        for fd in fds.flatten() {
+            if let Ok(info) = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.file_name().to_string_lossy())) {
+                if info.contains("inotify wd:") { total += 1; }
+            }
+        }
+        total
+    }
+
+
+    // ── Corrections G1–G3 ─────────────────────────────────────────────
+
+    /// G1: an event 100 ms before a list change is not lost with a replaced
+    /// debouncer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_g1_event_before_list_change_is_heard() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        fs::write(root.join("docs/before.md"), "# before\n").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let changed = TreeWatchRequest {
+            documents: vec![shown(&root.join("docs/before.md"))],
+            ..req
+        };
+        assert!(watch_dirs_sync(&app, &changed).unwrap().is_empty());
+        assert!(
+            saw_event(&events, "docs/before.md", Duration::from_secs(4)),
+            "a file made 100 ms before a list change was not heard",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    /// Closing the last tab of a folder that the tree reads leaves its watch alone.
+    #[test]
+    fn closing_a_document_keeps_the_folder_of_the_tree_heard() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join(".git/notes")).unwrap();
+        fs::write(root.join("docs/open.md"), "# open\n").unwrap();
+        fs::write(root.join(".git/notes/open.md"), "# open\n").unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let closed = tree_events(&app, "fs-closed-doc-change");
+        let none = tree_req(vec![shown(&root)]);
+        let both = TreeWatchRequest {
+            documents: vec![shown(&root.join("docs/open.md")), shown(&root.join(".git/notes/open.md"))],
+            ..none.clone()
+        };
+        for list in [&none, &both, &none] {
+            assert!(watch_dirs_sync(&app, list).unwrap().is_empty());
+        }
+        // The folder that was watched only for its document is let go.
+        #[cfg(target_os = "linux")]
+        {
+            let slot = app.state::<DirWatcherHolder>().0.clone();
+            let watched = slot.live_watched().unwrap();
+            assert!(!watched.folders.contains(&root.join(".git/notes")));
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        fs::write(root.join("docs/later.md"), "# later\n").unwrap();
+        assert!(
+            saw_event(&events, "docs/later.md", Duration::from_secs(4)),
+            "the folder of a closed tab is not heard any more",
+        );
+        fs::write(root.join(".git/notes/open.md"), "# again\n").unwrap();
+        assert!(
+            !saw_event(&closed, ".git/notes/open.md", Duration::from_secs(2)),
+            "the document of a closed folder is heard with no tab",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    /// A folder that came after the last list is still closed by the next one.
+    #[test]
+    fn a_folder_that_came_later_is_closed_by_a_new_option() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".gitignore"), "late/\n").unwrap();
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        let events = tree_events(&app, "fs-tree-change");
+        fs::create_dir(root.join("late")).unwrap();
+        assert!(saw_event(&events, "late", Duration::from_secs(4)));
+        let strict = TreeWatchRequest { respect_gitignore: true, ..req };
+        assert!(watch_dirs_sync(&app, &strict).unwrap().is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(!slot.live_watched().unwrap().asked.contains(&root.join("late")));
+        assert!(slot.live_watched().unwrap().blocked.contains(&root.join("late")));
+        runtime_stop_dirs(&app);
+    }
+
+    /// G1: 20 document list changes never double the inotify watches.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_g1_watch_count_stable_across_document_changes() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        for i in 0..10 {
+            fs::create_dir_all(root.join(format!("docs-{i}/sub"))).unwrap();
+        }
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        let initial = inotify_watches_in(&root);
+        assert_eq!(initial, 21, "one for each folder");
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let sampled = root.clone();
+        let sampler = std::thread::spawn(move || {
+            let mut max = initial;
+            while stop_rx.try_recv().is_err() {
+                max = max.max(inotify_watches_in(&sampled));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            max
+        });
+        for i in 0..20 {
+            let doc = root.join(format!("docs-0/d{i}.md"));
+            fs::write(&doc, "x").unwrap();
+            let r = TreeWatchRequest {
+                documents: vec![shown(&doc)],
+                ..req.clone()
+            };
+            assert!(watch_dirs_sync(&app, &r).unwrap().is_empty());
+        }
+        let _ = stop_tx.send(());
+        let peak = sampler.join().unwrap();
+        println!("G1 watch descriptors: initial={initial} peak={peak}");
+        assert!(peak <= initial + 4, "watch descriptors doubled: initial={initial} peak={peak}");
+        assert_eq!(inotify_watches_in(&root), initial + 1, "only the document file watch was added");
+        runtime_stop_dirs(&app);
+    }
+
+    /// G1: one more document and one more opened closed folder with 60,000
+    /// read folders take less than 20 ms / 1 s and add no inotify descriptor.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "60,000 directories; run explicitly"]
+    fn corr_g1_document_and_closed_folder_diff_fast() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        for repo in 0..30 {
+            let base = root.join(format!("repo-{repo:02}"));
+            fs::create_dir_all(&base).unwrap();
+            for folder in 0..1000 {
+                fs::create_dir(base.join(format!("src-{folder:04}"))).unwrap();
+            }
+        }
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        let descriptors = inotify_watch_count();
+        let instances = inotify_fd_count();
+        let doc = root.join("repo-00/src-0000/note.md");
+        fs::write(&doc, "# note\n").unwrap();
+        let with_doc = TreeWatchRequest {
+            documents: vec![shown(&doc)],
+            ..req.clone()
+        };
+        let start = std::time::Instant::now();
+        assert!(watch_dirs_sync(&app, &with_doc).unwrap().is_empty());
+        let doc_ms = start.elapsed();
+        println!("G1 one more document with 60,000 folders: {doc_ms:?}");
+        assert!(doc_ms < Duration::from_millis(20), "one document took {doc_ms:?}");
+
+        let with_closed = TreeWatchRequest {
+            opened: vec![shown(&root.join(".git"))],
+            ..with_doc.clone()
+        };
+        let start = std::time::Instant::now();
+        assert!(watch_dirs_sync(&app, &with_closed).unwrap().is_empty());
+        let closed_ms = start.elapsed();
+        println!("G1 one more opened closed folder with 60,000 folders: {closed_ms:?}");
+        assert!(closed_ms < Duration::from_secs(1), "one closed folder took {closed_ms:?}");
+        assert!(inotify_watch_count() <= descriptors + 2, "too many watch descriptors added");
+        assert_eq!(inotify_fd_count(), instances, "no extra inotify descriptor");
+        runtime_stop_dirs(&app);
+    }
+
+    /// G1 risk: a folder made and one removed while a walk is in progress must
+    /// both agree with the live watcher when the difference is applied.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_g1_folder_created_and_removed_between_walk_and_diff() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("going")).unwrap();
+        for i in 0..12000 {
+            fs::create_dir(root.join(format!("f-{i:05}"))).unwrap();
+        }
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let req = tree_req(vec![shown(&root)]);
+        assert!(watch_dirs_sync(&app, &req).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        let events = tree_events(&app, "fs-tree-change");
+        let changed = TreeWatchRequest {
+            respect_gitignore: true,
+            ..req.clone()
+        };
+        let ticket = slot.ticket();
+        let slot2 = slot.clone();
+        let req2 = changed.clone();
+        let worker = std::thread::spawn(move || {
+            let _ = slot2.update(ticket, &req2, |w| {
+                new_tree_debouncer(w, |_| {}, |_| {})
+            });
+        });
+        // Let the walk read the root's entries first, so `late-folder` is
+        // added by the event thread between the walk and the difference.
+        // The live watcher must stay in place and hear events meanwhile.
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            slot.is_active(),
+            "the live watcher was dropped at the start of the walk",
+        );
+        fs::write(root.join("docs/during-walk.md"), "# during\n").unwrap();
+        let late = root.join("late-folder");
+        fs::create_dir(&late).unwrap();
+        fs::remove_dir(root.join("going")).unwrap();
+        // Wait until the event thread has heard the new folder before the
+        // walk finishes, so the difference sees it already in `asked`.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if slot
+                .live_watched()
+                .is_some_and(|w| w.asked.contains(&late))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = worker.join();
+        assert!(
+            saw_event(&events, "docs/during-walk.md", Duration::from_secs(4)),
+            "the live watcher missed an event during the walk",
+        );
+        let w = slot.live_watched().unwrap();
+        assert!(w.asked.contains(&late), "a folder made during the walk was lost");
+        assert!(!w.asked.contains(&root.join("going")), "a removed folder stayed in asked");
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(late.join("inside.md"), "# inside\n").unwrap();
+        assert!(
+            saw_event(&events, "late-folder/inside.md", Duration::from_secs(4)),
+            "a folder made during the walk is not followed",
+        );
+        runtime_stop_dirs(&app);
+    }
+
+    /// G1 risk: a stop while the first watch of a large root is installing
+    /// must not wait for it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_g1_stop_during_first_watch_does_not_wait() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+        let slot = app.state::<DirWatcherHolder>().0.clone();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let slot2 = slot.clone();
+        let req = tree_req(vec![shown(&root)]);
+        let ticket = slot.ticket();
+        let worker = std::thread::spawn(move || {
+            let _ = slot2.update(ticket, &req, |w| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                new_tree_debouncer(w, |_| {}, |_| {})
+            });
+        });
+        assert!(entered_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+        let stop_ticket = slot.ticket();
+        let start = std::time::Instant::now();
+        slot.stop(stop_ticket).unwrap();
+        let elapsed = start.elapsed();
+        println!("G1 stop during first watch: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(100), "stop waited {elapsed:?}");
+        let _ = release_tx.send(());
+        let _ = worker.join();
+        assert!(!slot.is_active(), "an overtaken first watch published its debouncer");
+        runtime_stop_dirs(&app);
+    }
+
+    /// G2: a continuous burst of events must not starve the rules walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn corr_g2_rules_walk_not_starved_by_burst() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("generated")).unwrap();
+        fs::write(root.join(".gitignore"), "").unwrap();
+        assert!(watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let log = root.join("activity.log");
+        let writer = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                fs::write(&log, format!("{}\n", start.elapsed().as_millis())).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+                if done_rx.try_recv().is_ok() { break; }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(root.join(".gitignore"), "generated/\n").unwrap();
+        let start = std::time::Instant::now();
+        let mut seen = false;
+        while start.elapsed() < Duration::from_millis(1500) {
+            if let Some(w) = app.state::<DirWatcherHolder>().0.live_watched() {
+                if w.blocked.contains(&root.join("generated")) {
+                    seen = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let elapsed = start.elapsed();
+        let _ = done_tx.send(());
+        let _ = writer.join();
+        println!("G2 rules walk after {elapsed:?}");
+        assert!(seen, "the rules walk was starved for 1.5 s by a 10 ms event burst");
+        runtime_stop_dirs(&app);
     }
 }
