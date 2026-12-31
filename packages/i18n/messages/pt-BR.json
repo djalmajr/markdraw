@@ -229,6 +229,8 @@
   "tree_delete_folder_title": "Excluir pasta",
   "tree_delete_description": "Mover \"{name}\" para a lixeira?",
   "tree_no_files_found": "Nenhum arquivo suportado encontrado",
+  "tree_filter_no_match": "Nenhum arquivo corresponde ao filtro",
+  "tree_filter_hidden_by_options": "Os arquivos que correspondem estão ocultos pelas opções da árvore",
   "tree_show_hidden": "Mostrar ocultos",
   "tree_show_all_dirs": "Mostrar todas as pastas",
   "tree_show_all_files": "Mostrar todos os arquivos",

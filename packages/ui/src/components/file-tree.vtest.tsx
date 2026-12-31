@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 afterEach(cleanup);
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
-import { computeVisiblePaths, createAppState, type AppState } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, createAppState, findEntryInTree, type AppState, type MoveClipboard } from "../composables/create-app-state.ts";
 import {
   createFileTreeExpansion,
   type FileTreeExpansion,
@@ -241,7 +241,9 @@ describe("FileTree", () => {
       flush();
 
       expect(visibleNames(container)).toEqual([]);
-      expect(getByText(/No supported files found/i)).not.toBeNull();
+      // MRK-415: with text in the filter, the tree names the reason — the
+      // text itself matches nothing here.
+      expect(getByText(/No file matches the filter/i)).not.toBeNull();
     });
 
     it("clearing the filter restores the unfiltered tree", () => {
@@ -3295,5 +3297,501 @@ describe("FileTree light rows (MRK-272)", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("FileTree paste refused puts the cut back (MRK-413)", () => {
+  let restore = () => {};
+  beforeEach(() => {
+    const layout = mockVisibleOffsetParent();
+    const popups = keepPopupsInPlace();
+    restore = () => {
+      popups();
+      layout();
+    };
+  });
+  afterEach(() => {
+    cleanup();
+    restore();
+  });
+
+  const LIST = [
+    file("a.md"),
+    file("b.md"),
+    dir("notes", [file("n.md", "notes/n.md")]),
+    dir("dest", [file("d.md", "dest/d.md")]),
+  ];
+  // Two roots: the keyboard route to a root pastes there, and the rule of
+  // the root's own top is seen against another open folder too.
+  const ROOTS = [makeRoot("r1", "vault", LIST), makeRoot("r2", "second", [dir("other", [])])];
+
+  function mount(onMove: (entry: FSEntry, dir: string, rootId: string, targetRootId?: string) => Promise<void>) {
+    const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
+    const gone = new Set<string>();
+    const stub = {
+      findEntryByPath: (path: string, rootId: string) =>
+        gone.has(path) ? null : findEntryInTree(ROOTS.find((root) => root.id === rootId)?.entries ?? [], path),
+      editingPath: () => null,
+      setEditingPath: () => {},
+      creatingAt: () => null,
+      setCreatingAt: () => {},
+      folderToShow: () => null,
+      setFolderToShow: () => {},
+      moveClipboard,
+      setMoveClipboard,
+      selectedFile: () => null,
+      setSelectedFile: () => {},
+      isDirty: () => false,
+    } as unknown as AppState;
+    const move = vi.fn(onMove);
+    const onCopy = vi.fn(async () => {});
+    const view = render(() => (
+      <AppProvider state={stub}>
+        <FileTree
+          roots={ROOTS}
+          selectedPath="a.md"
+          selectedRootId="r1"
+          showAllFiles
+          onSelect={() => {}}
+          onCopy={onCopy}
+          onMove={move}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const row = (path: string) => view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`)!;
+    return {
+      move,
+      onCopy,
+      row,
+      /** The entries that left the tree while the disk worked. */
+      gone,
+      moveClipboard,
+      cutPending: (path: string) => !!row(path) && row(path).classList.contains("cut-pending"),
+      nav: view.container.querySelector("nav") as HTMLElement,
+      more: (path: string) => row(path).querySelector<HTMLElement>(".tree-item-more")!,
+      /** A person's click on a folder row: it marks the folder, so Ctrl+V lands in it. */
+      mark(path: string) {
+        row(path).focus();
+        fireEvent.click(row(path));
+        flush();
+      },
+      header(index: number) {
+        return view.container.querySelectorAll<HTMLElement>(".workspace-root-header")[index]!;
+      },
+    };
+  }
+
+  const press = (key: string, init: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, ...init });
+    flush();
+  };
+  async function openMenu(find: () => HTMLElement): Promise<void> {
+    const button = find();
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    flush();
+    await screen.findByRole("menu");
+  }
+  const item = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}(?! Path)\\b`, "i") });
+  const choose = {
+    mouse(name: string) {
+      const target = item(name);
+      target.focus();
+      fireEvent.pointerDown(target, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(target, { button: 0, pointerType: "mouse" });
+      fireEvent.click(target, { detail: 1 });
+      flush();
+    },
+  };
+  const refused = async () => {
+    throw new Error("the disk said no");
+  };
+
+  it("a Paste the menu of a row refuses puts the entry back, marked, and Paste works in another folder", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("a.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    expect(t.cutPending("a.md")).toBe(true);
+    await openMenu(() => t.more("notes"));
+    choose.mouse("Paste");
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.move.mock.calls[0]!.slice(1)).toEqual(["notes", "r1", "r1"]);
+    // The refusal does not swallow the Cut: the row is marked again.
+    await waitFor(() => expect(t.cutPending("a.md")).toBe(true));
+    // And "Paste" is offered and works in another folder.
+    await openMenu(() => t.more("dest"));
+    choose.mouse("Paste");
+    expect(t.move).toHaveBeenCalledTimes(2);
+    expect(t.move.mock.calls[1]!.slice(1)).toEqual(["dest", "r1", "r1"]);
+  });
+
+  it("a Paste the menu of the workspace refuses puts the entry back, marked, and Paste stays offered there", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    const workspaceMenu = () => t.header(1).querySelector<HTMLElement>("button.workspace-root-btn")!;
+    await openMenu(workspaceMenu);
+    choose.mouse("Paste");
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.move.mock.calls[0]!.slice(1)).toEqual(["", "r1", "r2"]);
+    await waitFor(() => expect(t.cutPending("b.md")).toBe(true));
+    await openMenu(workspaceMenu);
+    expect(item("Paste")).not.toBeNull();
+    choose.mouse("Paste");
+    expect(t.move).toHaveBeenCalledTimes(2);
+  });
+
+  it("a Ctrl+V on a row that is refused leaves the row marked and the next folder takes the paste", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(t.cutPending("b.md")).toBe(true));
+    t.mark("dest");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(2);
+    expect(t.move.mock.calls[1]!.slice(1)).toEqual(["dest", "r1", "r1"]);
+  });
+
+  it("a Ctrl+V on the workspace root that is refused puts the entry back and pastes again there", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("a.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    fireEvent.click(t.header(1));
+    flush();
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.move.mock.calls[0]!.slice(1)).toEqual(["", "r1", "r2"]);
+    await waitFor(() => expect(t.cutPending("a.md")).toBe(true));
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(2);
+    expect(t.move).toHaveBeenLastCalledWith(expect.objectContaining({ path: "a.md" }), "", "r1", "r2");
+  });
+
+  it("the keyboard follows the rule of the menu: a Cut at the root's own top is no target for that root", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("a.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    fireEvent.click(t.header(0));
+    flush();
+    press("v", { ctrlKey: true });
+    expect(t.move).not.toHaveBeenCalled();
+    expect(t.moveClipboard()).not.toBeNull();
+    expect(t.cutPending("a.md")).toBe(true);
+  });
+
+  it("Ctrl+V on the row of the cut folder itself starts nothing and keeps the Cut", async () => {
+    const t = mount(async () => {});
+    await openMenu(() => t.more("notes"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    press("v", { ctrlKey: true });
+    expect(t.move).not.toHaveBeenCalled();
+    expect(t.moveClipboard()?.entry.path).toBe("notes");
+  });
+
+  it("the clipboard is empty while the move runs, a second Ctrl+V starts nothing, and a move that worked leaves it empty", async () => {
+    let finish!: () => void;
+    const t = mount(() => new Promise<void>((resolve) => {
+      finish = resolve;
+    }));
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.moveClipboard()).toBeNull();
+    expect(t.cutPending("b.md")).toBe(false);
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    finish();
+    // The end of the move lands in a microtask: read the clipboard after it.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(t.moveClipboard()).toBeNull();
+    expect(t.cutPending("b.md")).toBe(false);
+  });
+
+  it("a refused entry of a folder that is closed in the tree goes back too, as a cut stays when its folder closes", async () => {
+    const t = mount(refused);
+    fireEvent.click(t.row("notes").querySelector(".tree-chevron")!);
+    flush();
+    await openMenu(() => t.more("notes/n.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    fireEvent.click(t.row("notes").querySelector(".tree-chevron")!);
+    flush();
+    expect(t.row("notes/n.md")).toBeNull();
+    expect(t.moveClipboard()?.entry.path).toBe("notes/n.md");
+    t.mark("dest");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.moveClipboard()).toBeNull();
+    await waitFor(() => expect(t.moveClipboard()?.entry.path).toBe("notes/n.md"));
+  });
+
+  it("an entry that left the tree while the move ran does not come back to the clipboard", async () => {
+    let fail!: (error: unknown) => void;
+    const t = mount(() => new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    }));
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    t.gone.add("b.md");
+    fail(new Error("no such file"));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(t.moveClipboard()).toBeNull();
+  });
+
+  it("a newer Cut or Copy made while the move ran stays on the clipboard: the refused one does not take its place", async () => {
+    let fail!: (error: unknown) => void;
+    const t = mount(() => new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    }));
+    await openMenu(() => t.more("a.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    // The person cuts another file while the disk still works.
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    fail(new Error("the disk said no"));
+    // The rejection lands in a microtask: give it and Solid's update their
+    // turn before reading the clipboard, so the assertion sees the truth.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(t.moveClipboard()?.entry.path).toBe("b.md");
+    expect(t.cutPending("b.md")).toBe(true);
+    expect(t.cutPending("a.md")).toBe(false);
+  });
+
+  it("a refused paste leaves the focus of the tree where it was", async () => {
+    const t = mount(refused);
+    await openMenu(() => t.more("a.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    await waitFor(() => expect(t.cutPending("a.md")).toBe(true));
+    expect(t.nav.contains(document.activeElement)).toBe(true);
+  });
+});
+
+describe("FileTree dragged folder is no target for its subtree (MRK-398)", () => {
+  const ROW = 20;
+  /** The lines of the tree from top to bottom, ROW px each. The rows of the
+   *  second root are keyed with its name, so the folder that both roots show
+   *  under the same relative path gets its own line. */
+  const LINES = ["vault", "docs", "docs/in.md", "docs/sub", "docs-old", "second", "second/docs"];
+  let restore: (() => void)[] = [];
+
+  beforeEach(() => {
+    const animations = Object.getOwnPropertyDescriptor(document, "getAnimations");
+    Object.defineProperty(document, "getAnimations", { configurable: true, value: () => [] });
+    const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const line = LINES.indexOf(rowLine(this));
+      if (line >= 0) return new DOMRect(0, line * ROW, 200, ROW);
+      // The dragged label follows the operation, as its CSS makes it do.
+      const moved = this instanceof HTMLElement && this.style.getPropertyValue("--dnd-translate");
+      return moved ? new DOMRect(0, parseFloat(moved.split(" ")[1] ?? "0"), 200, ROW) : new DOMRect(0, 0, 200, 600);
+    });
+    // Every row is on the screen. The one of happy-dom never tells anything.
+    const Silent = globalThis.IntersectionObserver;
+    vi.stubGlobal("IntersectionObserver", class extends Silent {
+      constructor(private readonly tell: IntersectionObserverCallback, options?: IntersectionObserverInit) { super(tell, options); }
+      override observe(row: Element) {
+        if (row.matches(".tree-item-wrapper")) this.tell([{ isIntersecting: true, target: row } as IntersectionObserverEntry], this);
+      }
+    });
+    restore = [
+      () => vi.unstubAllGlobals(),
+      mockVisibleOffsetParent(),
+      () => box.mockRestore(),
+      () => {
+        if (animations) Object.defineProperty(document, "getAnimations", animations);
+        else Reflect.deleteProperty(document, "getAnimations");
+      },
+    ];
+  });
+  afterEach(() => {
+    cleanup();
+    for (const undo of restore) undo();
+  });
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  function rowLine(el: Element): string {
+    const row = el.closest<HTMLElement>(".tree-item");
+    if (row) return (row.dataset.rootId === "r2" ? "second/" : "") + (row.dataset.path ?? "");
+    return el.closest(".workspace-root-header")?.querySelector(".workspace-root-name")?.textContent ?? "";
+  }
+
+  function mountDrag() {
+    const entries = [
+      dir("docs", [file("in.md", "docs/in.md"), dir("sub", [], "docs/sub")], "docs"),
+      dir("docs-old", []),
+    ];
+    const onMove = vi.fn();
+    const expansion = createFileTreeExpansion();
+    expansion.expandPaths("r1", ["docs"]);
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={[makeRoot("r1", "vault", entries), makeRoot("r2", "second", [dir("docs", [])])]}
+          expansion={expansion}
+          showAllDirs
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onMove={onMove}
+        />
+      </AppProvider>
+    ));
+    const pointer = { pointerId: 1, pointerType: "mouse" as const, isPrimary: true, button: 0, clientX: 20 };
+    const row = (path: string, root = "r1") =>
+      view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"][data-root-id="${root}"]`)!;
+    const center = (line: string) => ROW * LINES.indexOf(line) + ROW / 2;
+    const overlay = () => view.container.querySelector(".workspace-root-overlay")?.textContent ?? null;
+    /** The wrapper that shows the dashed mark of a target, as `rootId:path`,
+     *  or null while nothing is a target. */
+    const marked = () => {
+      const el = view.container.querySelector<HTMLElement>(".tree-item-wrapper.drop-into")
+        ?.querySelector<HTMLElement>(".tree-item");
+      return el ? `${el.dataset.rootId}:${el.dataset.path}` : null;
+    };
+    /** Press a row, wait for the drag to pick it up, and stop the pointer on
+     *  a line: the mark is read there, while hovering, before any drop. */
+    async function dragTo(from: string, hoverLine: string, fromLine = from, fromRoot = "r1") {
+      fireEvent.pointerDown(row(from, fromRoot), { ...pointer, buttons: 1, clientY: center(fromLine) });
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: center(fromLine) - 8 });
+      await waitFor(() => expect(overlay()).toBe(from.split("/").pop()));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: center(hoverLine) });
+      await settle();
+    }
+    function drop(line: string) {
+      fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: center(line) });
+    }
+    return { onMove, container: view.container, row, overlay, marked, dragTo, drop };
+  }
+
+  it("the folder dragged over itself shows no mark of a target", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs", "docs");
+    expect(t.marked()).toBeNull();
+    t.drop("docs");
+    await settle();
+  });
+
+  it("the folder dragged over a folder inside it shows no mark of a target, at any depth", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs", "docs/sub");
+    expect(t.marked()).toBeNull();
+    t.drop("docs/sub");
+    await settle();
+  });
+
+  it("a folder with a name that starts like the dragged one is a target", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs", "docs-old");
+    expect(t.marked()).toBe("r1:docs-old");
+    t.drop("docs-old");
+    await settle();
+  });
+
+  it("the same relative path in another open folder is a target too", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs", "second/docs");
+    expect(t.marked()).toBe("r2:docs");
+    t.drop("second/docs");
+    await settle();
+  });
+
+  it("a folder dragged over the folder that already holds it stays as today: marked", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs/sub", "docs/in.md");
+    expect(t.marked()).toBe("r1:docs");
+    t.drop("docs/in.md");
+    await settle();
+  });
+
+  it("a file dragged over its own folder stays as today: marked, and the drop is dispatched", async () => {
+    const t = mountDrag();
+    await t.dragTo("docs/in.md", "docs", "docs/in.md");
+    expect(t.marked()).toBe("r1:docs");
+    t.drop("docs");
+    await settle();
+    expect(t.onMove).toHaveBeenCalledTimes(1);
+    expect(t.onMove.mock.calls[0]!.slice(1)).toEqual(["docs", "r1", "r1"]);
+  });
+});
+
+describe("the empty tree says why the filter shows nothing (MRK-415)", () => {
+  afterEach(cleanup);
+
+  function renderFilter(roots: WorkspaceRoot[], props: Record<string, unknown> = {}) {
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={roots} selectedPath={null} selectedRootId={null} onSelect={() => {}} {...props} />
+      </AppProvider>
+    ));
+    const input = view.container.querySelector(".file-tree-search") as HTMLInputElement;
+    return {
+      container: view.container,
+      empty: () => view.container.querySelector<HTMLElement>(".file-tree-empty")?.textContent ?? null,
+      type: (value: string) => {
+        fireEvent.input(input, { target: { value } });
+        flush();
+      },
+    };
+  }
+
+  it("a filter that matches nothing says the filter is the one that found nothing", () => {
+    const t = renderFilter([makeRoot("r1", "vault", [file("README.md")])], { showAllFiles: true });
+    t.type("zzz");
+    expect(t.empty()).toBe("No file matches the filter");
+  });
+
+  it("a filter whose matches the tree options hide says the options are the reason", () => {
+    // The `.png` matches the text but "Show All Files" is off, and "Show All
+    // Folders" hides the only folder that leads to it: nothing shows, yet
+    // files do match — the options are what hides them.
+    const t = renderFilter([
+      makeRoot("r1", "vault", [dir("media", [file("sample.png", "media/sample.png")], "media")]),
+    ]);
+    t.type("sample.png");
+    expect(t.empty()).toBe("The files that match are hidden by the tree options");
+  });
+
+  it("with no text in the filter, the empty tree says the text of today", () => {
+    const t = renderFilter([makeRoot("r1", "empty", [])]);
+    expect(t.empty()).toBe("No supported files found");
+    t.type("md");
+    t.type("");
+    expect(t.empty()).toBe("No supported files found");
+  });
+
+  it("the text stays in the one place it is read from: no new live region", () => {
+    const t = renderFilter([makeRoot("r1", "vault", [file("README.md")])], { showAllFiles: true });
+    t.type("zzz");
+    expect(t.container.querySelectorAll(".file-tree-empty")).toHaveLength(1);
+    expect(t.empty()).toBe("No file matches the filter");
   });
 });

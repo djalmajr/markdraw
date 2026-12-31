@@ -229,6 +229,8 @@
   "tree_delete_folder_title": "Eliminar carpeta",
   "tree_delete_description": "¿Mover \"{name}\" a la papelera?",
   "tree_no_files_found": "No se encontraron archivos compatibles",
+  "tree_filter_no_match": "Ningún archivo coincide con el filtro",
+  "tree_filter_hidden_by_options": "Los archivos que coinciden están ocultos por las opciones del árbol",
   "tree_show_hidden": "Mostrar ocultos",
   "tree_show_all_dirs": "Mostrar todas las carpetas",
   "tree_show_all_files": "Mostrar todos los archivos",

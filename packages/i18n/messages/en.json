@@ -229,6 +229,8 @@
   "tree_delete_folder_title": "Delete folder",
   "tree_delete_description": "Move \"{name}\" to Trash?",
   "tree_no_files_found": "No supported files found",
+  "tree_filter_no_match": "No file matches the filter",
+  "tree_filter_hidden_by_options": "The files that match are hidden by the tree options",
   "tree_show_hidden": "Show Hidden",
   "tree_show_all_dirs": "Show All Folders",
   "tree_show_all_files": "Show All Files",
