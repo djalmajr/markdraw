@@ -2359,7 +2359,8 @@ mod tests {
         assert!(watched.asked.contains(&fresh.join("sub")), "nested folder was not watched");
     }
 
-    #[cfg(unix)]
+    // The disk of a Mac takes no such name.
+    #[cfg(target_os = "linux")]
     #[test]
     fn non_utf8_folder_names_are_not_followed_or_mangled() {
         use std::ffi::OsStr;
