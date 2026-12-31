@@ -46,7 +46,7 @@ import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitiz
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
-import { measureWideContent, rememberPlace, wrapDrawingsForScroll } from "../lib/wide-content.ts";
+import { keepScroll, measureWideContent, rememberPlace, wrapDrawingsForScroll } from "../lib/wide-content.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -1960,6 +1960,7 @@ export function Preview(props: PreviewProps) {
     labelIncludes(container);
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
+    if (!isNewDocument) keepScroll(container, prevScrollTop);
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
@@ -1972,6 +1973,7 @@ export function Preview(props: PreviewProps) {
         () => highlight(container),
         async () => {
           preview.article.replaceChildren(...Array.from(container.childNodes));
+          keepScroll(preview.article, 0);
           afterSwap(preview.article, true);
         },
         () => nextPaintFrame(),

@@ -136,6 +136,8 @@ interface Place {
 
 const places = new WeakMap<Element, Place>();
 const widths = new WeakMap<Element, number>();
+/** Where the pane was before the document got a new text. */
+const kept = new WeakMap<Element, number>();
 
 const paneOf = (article: Element) => article.closest<HTMLElement>(".content");
 
@@ -159,6 +161,15 @@ export function rememberPlace(article: HTMLElement): void {
   else places.delete(article);
 }
 
+/** To run when the document gets a new text, which has no marks yet: nothing in it says
+ *  where the person was. The pane stays where it was, also when the text without the
+ *  marks is shorter and the pane has to go up until they are back. */
+export function keepScroll(article: HTMLElement, scrollTop: number): void {
+  // A second text can come before the layout of the first one.
+  kept.set(article, scrollTop && Math.max(scrollTop, kept.get(article) ?? 0));
+  places.delete(article);
+}
+
 /** Runs after a layout. The text that the person reads stays where it is: the web page
  *  of Linux and of the Mac does not do it by itself. */
 export function measureWideContent(article: HTMLElement): void {
@@ -167,6 +178,11 @@ export function measureWideContent(article: HTMLElement): void {
   if (width === 0) return;
   const pane = paneOf(article);
   const known = places.get(article);
+  const wanted = kept.get(article);
+  kept.delete(article);
+  // At the end, and not in a place where somebody took it since.
+  const isCut = pane && wanted !== undefined && wanted > pane.scrollTop
+    && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
   const isNewWidth = widths.get(article) !== width;
   // The one from before the new width, when nobody scrolled since.
   const place = pane && (isNewWidth && known && known.scrollTop === pane.scrollTop && article.contains(known.el)
@@ -182,8 +198,11 @@ export function measureWideContent(article: HTMLElement): void {
   markWideContent(article);
   for (const [el, left] of marked) if (left !== 0) el.scrollLeft = left;
   widths.set(article, width);
-  if (!pane || !place) return;
-  const moved = place.el.getBoundingClientRect().top - place.top;
-  if (Math.abs(moved) >= 1) pane.scrollTop += moved;
+  if (!pane) return;
+  if (isCut) pane.scrollTop = wanted;
+  else if (place && wanted === undefined) {
+    const moved = place.el.getBoundingClientRect().top - place.top;
+    if (Math.abs(moved) >= 1) pane.scrollTop += moved;
+  }
   rememberPlace(article);
 }

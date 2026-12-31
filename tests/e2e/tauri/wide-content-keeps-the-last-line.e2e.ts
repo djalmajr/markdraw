@@ -63,7 +63,7 @@ const inPreview = async (tauri: TauriFixtures["tauri"], read: string): Promise<n
 const lastLineTop = (tauri: TauriFixtures["tauri"]) => inPreview(tauri, "line.getBoundingClientRect().top");
 
 describe("wide content", () => {
-  test("typing at the end of the document leaves the last line where it was", async ({ screen, tauri, wsRoot }) => {
+  test("typing leaves the text where it was, at the end of the document and in the middle", async ({ screen, tauri, wsRoot }) => {
     void wsRoot;
     await screen.getByRole("navigation").getByText(FILE, { exact: true }).tap();
     await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
@@ -84,5 +84,20 @@ describe("wide content", () => {
     expect(await inPreview(tauri, "article.querySelectorAll('#wide-box[data-wide], #rtl-box[data-wide]').length")).toBe(2);
     expect(await inPreview(tauri, "article.querySelector('#rtl-box').scrollLeft")).toBe(0);
     expect(Math.abs(await settled(() => lastLineTop(tauri)) - before)).toBeLessThanOrEqual(2);
+
+    // The same in the middle, where the text without the marks does not move the pane.
+    // Without "Sync scroll": the preview would follow the editor to the end.
+    await screen.getByRole("button", "Sync scroll").tap();
+    await expect.poll(() => tauri.evalJs("localStorage.getItem('markdraw-editor-sync-scroll')")).toBe("false");
+    await tauri.evalJs("document.querySelector('.cm-content').focus()");
+    await tauri.press("Control+End");
+    await expect.poll(() => tauri.evalJs("document.querySelector('.cm-content').textContent.includes('The endx')"), { timeout: 10_000 }).toBe(true);
+    await settled(() => inPreview(tauri, "(pane.scrollTop = 300)"));
+    const middle = "[...article.querySelectorAll('p')].find((el) => el.textContent === 'Line 20 of ordinary text.').getBoundingClientRect().top";
+    const inMiddle = await settled(() => inPreview(tauri, middle));
+    await typeInEditor(tauri, "y");
+    await expect.poll(async () => Boolean(await tauri.evalJs("[...document.querySelectorAll('article.doc-body')].some((el) => el.textContent.includes('The endxy'))")), { timeout: 10_000 }).toBe(true);
+    expect(await inPreview(tauri, "article.querySelectorAll('#wide-box[data-wide]').length")).toBe(1);
+    expect(Math.abs(await settled(() => inPreview(tauri, middle)) - inMiddle)).toBeLessThanOrEqual(2);
   });
 });
