@@ -40,9 +40,9 @@
 // rejects it (FIFO — with the queue intact at most one step is pending; with
 // the queue removed several are, which is what one-open-at-a-time catches).
 // Attribution is by path: every drop's path is unique per drop
-// (folder-/docs-<id>/, pic-<id>), so a readTree call names its drop, an
+// (at-/docs-/pics-<id>/), so a readTree call names its drop, an
 // addRoot call names it (the path itself for a folder, the unique parent dir
-// for a file) and an openFile entry names it (file-<id>.md). Outcome
+// for the others) and an openFile entry names it (file-<id>.md). Outcome
 // recording happens where production observes it: "root"/"file" when the
 // search settles the addRoot/load step successfully (the real code's only
 // success signal is that promise resolving), "toast" only through the real
@@ -85,14 +85,15 @@ type Act =
 
 /** Unique per drop, so every fake call attributes to exactly one drop. */
 function pathOf(kind: DropKind, id: number): string {
-  if (kind === "folder") return `/ws/folder-${id}`;
+  if (kind === "folder") return `/ws/at-${id}/folder-${id}`;
   if (kind === "file") return `/ws/docs-${id}/file-${id}.md`;
-  return `/ws/pic-${id}.png`;
+  return `/ws/pics-${id}/pic-${id}.png`;
 }
 
-/** The parent dir a file drop opens as root — unique per drop. */
-function parentOf(kind: DropKind, id: number): string {
-  return kind === "file" ? `/ws/docs-${id}` : "";
+/** The parent dir of a drop — unique per drop of every kind, so an open of the
+ *  parent of a path that must not open is seen, and names its drop. */
+function parentOf(path: string): string {
+  return path.slice(0, path.lastIndexOf("/"));
 }
 
 interface DropRec {
@@ -173,7 +174,7 @@ function recByPath(app: DndApp, path: string): DropRec {
 }
 
 function recByAddRootTarget(app: DndApp, target: string): DropRec {
-  const rec = app.recs.find((r) => r.path === target || (r.kind === "file" && r.parent === target));
+  const rec = app.recs.find((r) => r.path === target || r.parent === target);
   if (rec === undefined) throw new Error(`no drop for addRoot target ${target}`);
   return rec;
 }
@@ -210,8 +211,10 @@ const dndHost = host<DndApp, Act, null, Snap>({
       counters: { rooted: 0, fileLoaded: 0, toasted: 0, droppedWhileInFlight: 0, openedAfterToast: 0 },
     };
     // The state fake mirrors what open() reads: showHiddenEntries for the
-    // probe, rootName/pushRecentFile on the file branch.
+    // probe, showAllFiles (off, so the picture is refused) and
+    // rootName/pushRecentFile on the file branch.
     const state = {
+      showAllFiles: () => false,
       showHiddenEntries: () => false,
       rootName: () => "root",
       pushRecentFile: (args: { entry: { name: string }; rootPath: string }) => {
@@ -255,7 +258,7 @@ const dndHost = host<DndApp, Act, null, Snap>({
           id,
           kind: a.kind,
           path: pathOf(a.kind, id),
-          parent: parentOf(a.kind, id),
+          parent: parentOf(pathOf(a.kind, id)),
           started: false,
           startSeq: -1,
           openSettled: false,
