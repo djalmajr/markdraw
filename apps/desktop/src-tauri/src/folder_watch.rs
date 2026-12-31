@@ -2212,7 +2212,7 @@ mod tests {
                     let opts = ReadDirOptions {
                         include_hidden_entries: hidden,
                         respect_gitignore: respect,
-                        opened: &opened.iter().map(|s| s.strip_prefix(&root_s).unwrap().trim_start_matches('/').to_string()).collect::<Vec<_>>(),
+                        opened: &opened.iter().map(|path| relative_within(&root, Path::new(path)).unwrap()).collect::<Vec<_>>(),
                     };
                     let entries = read_dir_recursive(&root, &root, &opts).unwrap();
                     let mut expected = vec![root.clone()];
