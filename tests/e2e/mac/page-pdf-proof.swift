@@ -370,7 +370,7 @@ final class Runner {
             try? text.write(to: logURL, atomically: true, encoding: .utf8)
             return
         }
-        defer { handle.close() }
+        defer { try? handle.close() }
         handle.seekToEndOfFile()
         if let data = (text + "\n").data(using: .utf8) { handle.write(data) }
     }
@@ -491,13 +491,13 @@ final class Runner {
         // process of its own (`--only`), which the workflow ends after its limit.
         let info = NSPrintInfo()
         info.jobDisposition = .save
-        info.jobSavingURL = outURL
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = outURL
         info.paperSize = NSSize(width: 612, height: 792)
         let operation = webView.printOperation(with: info)
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
         operation.printInfo.jobDisposition = .save
-        operation.printInfo.jobSavingURL = outURL
+        operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = outURL
         // The view of a web view has no size of its own until it is given one.
         operation.view?.frame = webView.bounds
         var runOK: Bool?
