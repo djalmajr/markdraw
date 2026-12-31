@@ -139,6 +139,18 @@ describe("the find bars with the app split (MRK-73)", () => {
     expect([open("editor", 0), open("editor", 1)]).toEqual([false, true]);
   });
 
+  it.each([0, 1])("Ctrl+F in the preview of pane %i, the one in use, opens its bar alone", async (index) => {
+    const { manager } = await mountTwo();
+    manager.setActivePane(index);
+    flush();
+    findButton("preview", index).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "f", ctrlKey: true });
+    flush();
+    await settled();
+    expect([open("preview", 0), open("preview", 1)]).toEqual([index === 0, index === 1]);
+    expect([open("editor", 0), open("editor", 1)]).toEqual([false, false]);
+  });
+
   it("Ctrl+F on an open bar closes that bar, whoever is the pane in use", async () => {
     await mountTwo();
     findButton("editor", 1).click();
