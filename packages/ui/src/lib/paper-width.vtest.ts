@@ -336,24 +336,22 @@ describe("measurePaperWidths", () => {
     }
   });
 
-  it("refuses a table with more than 100 columns, a colspan beyond it, or more than 20,000 cells", () => {
-    const wide = Array.from({ length: 101 }, () => "<td>x</td>").join("");
-    const { doc } = article(`<div class="table-wrapper"><table id="many"><tbody><tr>${wide}</tr></tbody></table></div>`);
-    const colspan = Array.from({ length: 300 }, () => '<tr><td colspan="1000">x</td></tr>').join("");
-    doc.insertAdjacentHTML("beforeend", `<div class="table-wrapper"><table id="span"><tbody>${colspan}</tbody></table></div>`);
-    const long = "<tr><td>x</td></tr>".repeat(20_001);
-    doc.insertAdjacentHTML("beforeend", `<div class="table-wrapper"><table id="cells"><tbody>${long}</tbody></table></div>`);
-    const high = `<tr>${'<td rowspan="65000">x</td>'.repeat(99)}</tr>${"<tr></tr>".repeat(3000)}`;
-    doc.insertAdjacentHTML("beforeend", `<div class="table-wrapper"><table id="high"><tbody>${high}</tbody></table></div>`);
+  // Each one in a page of its own: the parser of the tests takes a second for the largest.
+  it.each([
+    ["more than 100 columns", () => `<tr>${"<td>x</td>".repeat(101)}</tr>`],
+    ["a colspan beyond them", () => '<tr><td colspan="1000">x</td></tr>'.repeat(300)],
+    ["more than 20,000 cells", () => `<tr>${"<td>x</td>".repeat(100)}</tr>`.repeat(201)],
+    ["cells that go down over many rows", () => `<tr>${'<td rowspan="65000">x</td>'.repeat(99)}</tr>${"<tr></tr>".repeat(3000)}`],
+  ])("refuses a table with %s", (_what, rows) => {
+    const { doc } = article(`<div class="table-wrapper"><table><tbody>${rows()}</tbody></table></div>`);
     fontSize(10);
-    for (const table of doc.querySelectorAll("table")) box(table.querySelector("td")!, 0, 20);
+    const cell = doc.querySelector<HTMLElement>("td")!;
+    box(cell, 0, 20);
 
     measurePaperWidths([doc]);
 
-    for (const id of ["many", "span", "cells", "high"]) {
-      expect(doc.querySelector(`#${id}`)!.hasAttribute("data-paper-measured")).toBe(false);
-      expect(doc.querySelector<HTMLElement>(`#${id} td`)!.style.getPropertyValue("--paper-word")).toBe("");
-    }
+    expect(doc.querySelector("table")!.hasAttribute("data-paper-measured")).toBe(false);
+    expect(cell.style.getPropertyValue("--paper-word")).toBe("");
     expect(doc.querySelector("style[data-paper-measuring]")).toBeNull();
   });
 
