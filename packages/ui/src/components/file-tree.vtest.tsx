@@ -3521,6 +3521,24 @@ describe("FileTree paste refused puts the cut back (MRK-413)", () => {
     expect(t.cutPending("b.md")).toBe(false);
   });
 
+  it("a refused entry of a folder that is closed in the tree goes back too, as a cut stays when its folder closes", async () => {
+    const t = mount(refused);
+    fireEvent.click(t.row("notes").querySelector(".tree-chevron")!);
+    flush();
+    await openMenu(() => t.more("notes/n.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    fireEvent.click(t.row("notes").querySelector(".tree-chevron")!);
+    flush();
+    expect(t.row("notes/n.md")).toBeNull();
+    expect(t.moveClipboard()?.entry.path).toBe("notes/n.md");
+    t.mark("dest");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    expect(t.moveClipboard()).toBeNull();
+    await waitFor(() => expect(t.moveClipboard()?.entry.path).toBe("notes/n.md"));
+  });
+
   it("an entry that left the tree while the move ran does not come back to the clipboard", async () => {
     let fail!: (error: unknown) => void;
     const t = mount(() => new Promise<void>((_resolve, reject) => {

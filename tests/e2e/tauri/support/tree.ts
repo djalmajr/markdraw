@@ -157,6 +157,7 @@ export async function dragRow(tauri: Tauri, from: string, to: string, options: {
       await waitFor(() => takes(row(good)), 'take the drop on ' + good);
     }
     const [tx, ty] = centre(target);
+    if (!document.elementsFromPoint(tx, ty).some((el) => target.contains(el))) throw new Error('the pointer does not reach ' + ${JSON.stringify(to)});
     fire(document, 'pointermove', tx, ty, 1);
     if (good === null) await waitFor(() => takes(target), 'take the drop on ' + ${JSON.stringify(to)});
     else await waitFor(() => document.querySelector('.tree-item-wrapper.drop-into') === null, 'lose its highlight on ' + ${JSON.stringify(to)});

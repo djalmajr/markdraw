@@ -94,8 +94,10 @@ export function runTreePaste(
   const handler = clip.mode === "cut" ? onMove : onCopy;
   void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, targetRootId)).catch(() => {
     // Refused: the entry goes back only while nothing newer took its place,
-    // and while the tree still has it (it can go, or its folder can close,
-    // while the disk works). With no row to mark, nobody would see the cut.
+    // and while the open folder still has it: it can go, or that workspace can
+    // close, while the disk works, and then there is nothing left to paste. An
+    // entry inside a folder that is closed in the tree goes back too, as a cut
+    // stays when the person closes its folder.
     if (app.moveClipboard()) return;
     if (app.findEntryByPath(clip.entry.path, clip.rootId)?.kind === clip.entry.kind) app.setMoveClipboard(clip);
   });
