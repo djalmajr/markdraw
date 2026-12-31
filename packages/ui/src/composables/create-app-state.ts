@@ -2145,6 +2145,8 @@ export function createAppState(config: AppStateConfig) {
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
     // A name field asked for in this folder has nowhere to open any more.
     if (creatingAt()?.rootId === rootId) setCreatingAt(null);
+    // What was cut or copied here has no row any more, so no mark says it.
+    if (moveClipboard()?.rootId === rootId) setMoveClipboard(null);
     forgetSearches(openDocuments(), rootId);
     for (const pane of paneManager.panes()) {
       const documentRoot = documentRootId(pane);

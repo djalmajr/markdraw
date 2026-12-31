@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 afterEach(cleanup);
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
-import { computeVisiblePaths, createAppState, type AppState, type MoveClipboard } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, createAppState, findEntryInTree, type AppState, type MoveClipboard } from "../composables/create-app-state.ts";
 import {
   createFileTreeExpansion,
   type FileTreeExpansion,
@@ -3327,7 +3327,10 @@ describe("FileTree paste refused puts the cut back (MRK-413)", () => {
 
   function mount(onMove: (entry: FSEntry, dir: string, rootId: string, targetRootId?: string) => Promise<void>) {
     const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
+    const gone = new Set<string>();
     const stub = {
+      findEntryByPath: (path: string, rootId: string) =>
+        gone.has(path) ? null : findEntryInTree(ROOTS.find((root) => root.id === rootId)?.entries ?? [], path),
       editingPath: () => null,
       setEditingPath: () => {},
       creatingAt: () => null,
@@ -3361,6 +3364,8 @@ describe("FileTree paste refused puts the cut back (MRK-413)", () => {
       move,
       onCopy,
       row,
+      /** The entries that left the tree while the disk worked. */
+      gone,
       moveClipboard,
       cutPending: (path: string) => !!row(path) && row(path).classList.contains("cut-pending"),
       nav: view.container.querySelector("nav") as HTMLElement,
@@ -3509,8 +3514,29 @@ describe("FileTree paste refused puts the cut back (MRK-413)", () => {
     press("v", { ctrlKey: true });
     expect(t.move).toHaveBeenCalledTimes(1);
     finish();
-    await waitFor(() => expect(t.moveClipboard()).toBeNull());
+    // The end of the move lands in a microtask: read the clipboard after it.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(t.moveClipboard()).toBeNull();
     expect(t.cutPending("b.md")).toBe(false);
+  });
+
+  it("an entry that left the tree while the move ran does not come back to the clipboard", async () => {
+    let fail!: (error: unknown) => void;
+    const t = mount(() => new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    }));
+    await openMenu(() => t.more("b.md"));
+    choose.mouse("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(t.nav));
+    t.mark("notes");
+    press("v", { ctrlKey: true });
+    expect(t.move).toHaveBeenCalledTimes(1);
+    t.gone.add("b.md");
+    fail(new Error("no such file"));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush();
+    expect(t.moveClipboard()).toBeNull();
   });
 
   it("a newer Cut or Copy made while the move ran stays on the clipboard: the refused one does not take its place", async () => {

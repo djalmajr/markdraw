@@ -80,7 +80,7 @@ export function pasteAllowedInto(clip: MoveClipboard, dir: string, targetRootId:
  *  When the person cut or copied something else while the move ran, that
  *  newer one stays: the refused entry does not take its place. */
 export function runTreePaste(
-  app: Pick<AppState, "moveClipboard" | "setMoveClipboard">,
+  app: Pick<AppState, "findEntryByPath" | "moveClipboard" | "setMoveClipboard">,
   clip: MoveClipboard,
   dir: string,
   targetRootId: string,
@@ -93,8 +93,11 @@ export function runTreePaste(
   app.setMoveClipboard(null);
   const handler = clip.mode === "cut" ? onMove : onCopy;
   void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, targetRootId)).catch(() => {
-    // Refused: the entry goes back only while nothing newer took its place.
-    if (!app.moveClipboard()) app.setMoveClipboard(clip);
+    // Refused: the entry goes back only while nothing newer took its place,
+    // and while the tree still has it (it can go, or its folder can close,
+    // while the disk works). With no row to mark, nobody would see the cut.
+    if (app.moveClipboard()) return;
+    if (app.findEntryByPath(clip.entry.path, clip.rootId)?.kind === clip.entry.kind) app.setMoveClipboard(clip);
   });
 }
 

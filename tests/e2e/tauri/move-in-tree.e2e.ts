@@ -429,32 +429,35 @@ describe("move-in-tree: a folder into itself", () => {
   );
 
   base(
-    "move-in-tree: dragging a folder onto itself or onto one inside it changes nothing on the disk",
+    "move-in-tree: a folder dragged onto itself or onto one inside it finds no target there, and nothing changes on the disk",
     { platforms: ["tauri"] },
     async ({ app, screen, tauri }) => {
       const root = newRoot();
       try {
         put(root, "pkg/inside.md", "# Inside pkg\n");
         put(root, "pkg/sub/x.md", "# Inside sub\n");
-        await openWorkspace(app, tauri, root, ["pkg"]);
+        put(root, "dest/keep.md", "# Keep\n");
+        await openWorkspace(app, tauri, root, ["dest", "pkg"]);
         await expandRow(tauri, "pkg");
 
-        await dragRow(tauri, "pkg", "pkg");
-        await dragRow(tauri, "pkg", "pkg/sub");
+        await dragRow(tauri, "pkg", "pkg", { noTargetAfter: "dest" });
+        await dragRow(tauri, "pkg", "pkg/sub", { noTargetAfter: "dest" });
 
         const unchanged = await settled(async () => ({
           inside: readFileSync(join(root, "pkg", "inside.md"), "utf8"),
           nested: readFileSync(join(root, "pkg", "sub", "x.md"), "utf8"),
           nestedCopy: existsSync(join(root, "pkg", "sub", "pkg")),
           selfCopy: existsSync(join(root, "pkg", "pkg")),
+          movedToTheGoodOne: existsSync(join(root, "dest", "pkg")),
         }));
         expect(unchanged).toEqual({
           inside: "# Inside pkg\n",
           nested: "# Inside sub\n",
           nestedCopy: false,
           selfCopy: false,
+          movedToTheGoodOne: false,
         });
-        expect(await settled(() => treeRows(tauri))).toEqual(["pkg", "pkg/inside.md", "pkg/sub"]);
+        expect(await settled(() => treeRows(tauri))).toEqual(["dest", "pkg", "pkg/inside.md", "pkg/sub"]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
