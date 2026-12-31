@@ -386,10 +386,12 @@ describe("export-pdf of a page on a Mac (MRK-390)", () => {
   /** The page answers as `html_preview.rs` makes it: ready, then where it is.
    *  The spy rides the prototype: the overlay push can replace the element,
    *  and the page has to answer whichever frame is the live one. */
-  function fakeFrame(frame: HTMLIFrameElement, answer?: unknown) {
+  function fakeFrame(frame: HTMLIFrameElement, answer?: unknown, at = /^[^:]+:\/\/[^/]*/.exec(frame.src)![0]) {
     const sent: unknown[] = [];
     vi.spyOn(Object.getPrototypeOf(frame) as object, "contentWindow", "get").mockReturnValue({
-      postMessage: (message: unknown, _to: string, [port]: [MessagePort]) => {
+      postMessage: (message: unknown, to: string, [port]: [MessagePort]) => {
+        // The browser gives it only to the origin that it is for.
+        if (to !== "*" && to !== at) return;
         sent.push(message);
         port.onmessage = (event) => {
           sent.push(event.data);
@@ -477,6 +479,16 @@ describe("export-pdf of a page on a Mac (MRK-390)", () => {
     paper.dialogs[0]!.done();
     await settle();
     expect(calls("print_webview")).toEqual([]);
+  }, TIMEOUT);
+
+  it("a site in the frame that answers as a page of the folder is not asked: the source is printed", async () => {
+    let sent: unknown[] = [];
+    await mountAsked("MacIntel", (f) => { sent = fakeFrame(f, new URL("other.html", f.src).href, "https://site.test"); });
+    await wait(600);
+    expect(sent).toEqual([]);
+    expect(paper.prepared).toEqual([]);
+    expect(calls("print_webview")).toHaveLength(1);
+    expect(toasts()).toContain("is printed as source text");
   }, TIMEOUT);
 
   it("a page of the web in the frame does not answer: its source is printed, with the notice", async () => {

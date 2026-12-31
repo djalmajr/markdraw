@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mac_quit:
-        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-389), not the matrix.
+        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-389, MRK-390), not the matrix.
         type: boolean
         default: false
       mac_quit_code:
@@ -162,6 +162,11 @@ jobs:
         shell: bash
         run: bun tests/e2e/mac/panes.ts apps/desktop/src-tauri/target/debug/markdraw
 
+      - name: Export of an .html page on the paper
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/page-pdf.ts apps/desktop/src-tauri/target/debug/markdraw
+
       - name: Keep the logs of a failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
@@ -172,6 +177,8 @@ jobs:
           path: |
             .tmp/mac-quit/**/*.log
             .tmp/mac-quit/**/*.png
+            .tmp/mac-page-pdf/**/*.log
+            .tmp/mac-page-pdf/**/*.png
 
   # Proves, on a Mac, that an .html page prints from a hidden web view of its
   # own (MRK-390, slice mac-page-pdf). By hand, for it needs no app:

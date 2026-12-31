@@ -2611,8 +2611,11 @@ export function createAppState(config: AppStateConfig) {
         // A page that keeps the answer is printed where the app put it.
         fell = setTimeout(settle, MIN_ANSWER_MS);
       };
-      // Nothing in the message is a secret, and the frame can be anywhere.
-      frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
+      // Nothing in the message is a secret, and the frame can be anywhere. With a paper,
+      // the answer names what is opened there: only a page of the same folder gets the
+      // question, for a site that a link opened in the frame could name a file of it.
+      const to = paper ? frame.src.replace(/^([^:]+:\/\/[^/?#]*).*$/s, "$1") : "*";
+      frame.contentWindow!.postMessage("markdraw-print", to, [port2]);
     });
   }
 
