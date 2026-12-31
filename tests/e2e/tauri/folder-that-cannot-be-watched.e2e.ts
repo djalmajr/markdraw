@@ -3,7 +3,7 @@
 // The orders of the lists and the folders that left are in the tests of lib.rs; the
 // rule of "once" is in apps/desktop/src/lib/watch-refused.test.ts.
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
@@ -66,7 +66,7 @@ describe("open-folder-first-run: a folder that the system does not let the app w
       await expect(nav.getByText("first.md")).toBeVisible();
       await expect.poll(() => told(tauri), { timeout: 10_000 }).toHaveLength(1);
       expect((await told(tauri))[0]).toContain(
-        `Changes that other programs make in “${basename(roots.partly)}” may not show by themselves. Use Refresh Workspace.`,
+        `Changes that other programs make in “closed” may not show by themselves. Use Refresh Workspace.`,
       );
 
       writeFileSync(join(roots.partly, "from-outside.md"), "# Outside\n");

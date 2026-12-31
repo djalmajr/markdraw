@@ -6,8 +6,10 @@ import {
   fileAddress,
   hasDotComponent,
   mimeForPath,
+  playsAddressOfApp,
   readConfinedBytes,
   routeMediaAsset,
+  routeMediaPlayback,
   splitUnderRoots,
   type MediaAssetDeps,
 } from "./media-asset.ts";
@@ -280,5 +282,87 @@ describe("createBlobAddresses", () => {
     const addresses = createBlobAddresses();
     await expect(addresses.get("1", () => Promise.reject(new Error("gone")))).rejects.toThrow("gone");
     expect(await addresses.get("1", load)).toBe("blob:0");
+  });
+});
+
+describe("routeMediaPlayback", () => {
+  const platform = Object.getOwnPropertyDescriptor(navigator, "platform");
+  const asLinux = () => Object.defineProperty(navigator, "platform", { value: "Linux x86_64", configurable: true, writable: true });
+  const asMac = () => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true, writable: true });
+  afterEach(() => {
+    if (platform) Object.defineProperty(navigator, "platform", platform);
+    else delete (navigator as { platform?: string }).platform;
+  });
+
+  it("gives the address of the app where the player takes it and the path has no dot", () => {
+    asMac();
+    const { deps, calls, converted } = makeDeps();
+    const route = routeMediaPlayback("/ws", "clips/talk.mp4", deps);
+    expect(route).toEqual({
+      kind: "address", url: "asset://localhost/%2Fws%2Fclips%2Ftalk.mp4", name: "talk.mp4", path: "/ws/clips/talk.mp4",
+    });
+    expect(converted).toEqual(["/ws/clips/talk.mp4"]);
+    expect(calls).toEqual([]);
+  });
+
+  it("the bytes of every file that gets a player say what they are", () => {
+    // The extensions of `VIDEO_EXT` and `AUDIO_EXT` in packages/ui/src/lib/document-media.ts,
+    // which needs a page to load.
+    const kinds = {
+      video: "mp4 m4v webm ogv mov mpg mpeg mkv avi",
+      audio: "mp3 m4a wav ogg oga opus flac aac mpga weba",
+    };
+    for (const [kind, all] of Object.entries(kinds)) {
+      for (const ext of all.split(" ")) expect([ext, mimeForPath(`clips/a.${ext}`).split("/")[0]!]).toEqual([ext, kind]);
+    }
+  });
+
+  it("on Linux nothing is resolved to an address: every file waits for a press", () => {
+    asLinux();
+    expect(playsAddressOfApp()).toBe(false);
+    const { deps, converted } = makeDeps();
+    const route = routeMediaPlayback("/ws", "clips/talk.mp4", deps);
+    expect(route.kind).toBe("play");
+    expect(converted).toEqual([]);
+    if (route.kind !== "play") return;
+    expect(route).toMatchObject({ name: "talk.mp4", path: "/ws/clips/talk.mp4" });
+  });
+
+  it("a path with a dot waits for a press on any platform", () => {
+    asMac();
+    const { deps, calls } = makeDeps();
+    const route = routeMediaPlayback("/ws", ".hidden/talk.webm", deps);
+    expect(route.kind).toBe("play");
+    expect(calls).toEqual([]);
+    if (route.kind !== "play") return;
+    expect(route.name).toBe("talk.webm");
+  });
+
+  it("the press reads through the confined command, typed by extension", async () => {
+    asLinux();
+    const { deps, calls } = makeDeps(new Uint8Array([4, 5, 6]));
+    const route = routeMediaPlayback("/ws", "sound/Theme.mp3", deps);
+    if (route.kind !== "play") throw new Error("expected a play route");
+    const blob = await route.load();
+    expect(blob.type).toBe("audio/mpeg");
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([4, 5, 6]);
+    expect(calls).toEqual([{ command: "read_file_bytes_confined", args: { root: "/ws", relativePath: "sound/Theme.mp3" } }]);
+  });
+
+  it("a failed read hands the refusal (with its code) to the press, and the next press asks again", async () => {
+    asLinux();
+    let failing = true;
+    const deps: MediaAssetDeps = {
+      convertFileSrc: (p) => `asset://${p}`,
+      invoke: (async () => {
+        if (failing) throw { code: "too_large" };
+        return new Uint8Array([1]);
+      }) as MediaAssetDeps["invoke"],
+    };
+    const route = routeMediaPlayback("/ws", "big.mp4", deps);
+    if (route.kind !== "play") throw new Error("expected a play route");
+    await expect(route.load()).rejects.toEqual({ code: "too_large" });
+    failing = false;
+    expect((await route.load()).type).toBe("video/mp4");
   });
 });

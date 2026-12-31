@@ -44,6 +44,7 @@ import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
 import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
+import { createMediaScope, type ResolveMedia } from "../lib/document-media.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import type { ImageSize, ImageSizes } from "../composables/create-pane-store.ts";
@@ -494,7 +495,8 @@ const imageKeys = new WeakMap<HTMLImageElement, string>();
 /** Before the addresses of the document become the ones that load. */
 function giveImageSizes(container: HTMLElement, sizes: Map<string, ImageSize> | undefined): void {
   const seen = new Map<string, number>();
-  for (const img of container.querySelectorAll("img")) {
+  // The poster of a player (document-media.ts) is not an image of the document.
+  for (const img of container.querySelectorAll<HTMLImageElement>("img:not(.doc-media-print)")) {
     const address = img.getAttribute("src") ?? "";
     const nth = seen.get(address) ?? 0;
     seen.set(address, nth + 1);
@@ -982,6 +984,15 @@ interface PreviewProps {
    * left untouched. Only platforms with filesystem access (desktop) need this.
    */
   resolveImageSrc?: (src: string) => string | Promise<string | null> | null;
+  /**
+   * Resolve the `src` of an `<audio>`/`<video>` (and of a `<source>` inside
+   * them) into what can play it: an address of the app, or a file to read only
+   * when the person presses the button (see `lib/document-media.ts`). Answers
+   * at once. Should return `null` for already-absolute URLs so the original
+   * src is left untouched. Desktop-only, like `resolveImageSrc`; a `poster`
+   * goes by `resolveImageSrc`, not by this one.
+   */
+  resolveMediaSrc?: ResolveMedia;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
   /** What the find bar looks for, kept by the pane. */
@@ -1275,10 +1286,16 @@ export function Preview(props: PreviewProps) {
     }
   }
 
+  // The media of this document: one scope per `Preview`. Only it stashes,
+  // settles and ends its slots, and when this preview goes, everything it
+  // holds goes with it — the parked articles and the reads on their way too.
+  const mediaScope = createMediaScope();
+
   onCleanup(clearPendingScrollTarget);
   onCleanup(stopTrackingAnchor);
   onCleanup(retainMermaidFrame());
   onCleanup(() => {
+    mediaScope.dispose();
     ++renderGen;
     krokiController?.abort();
     unregisterMermaidFlush();
@@ -1773,8 +1790,12 @@ export function Preview(props: PreviewProps) {
   createEffect(cacheTabs, (tabs) => {
     const reusable = new Set(tabs?.filter((tab) => !tab.diskChange).map((tab) => tab.id));
     let removed = false;
-    for (const id of parkedPreviews.keys()) {
-      if (!reusable.has(id)) removed = parkedPreviews.delete(id) || removed;
+    for (const [id, parked] of parkedPreviews) {
+      if (!reusable.has(id)) {
+        mediaScope.releaseArticle(parked.article);
+        parkedPreviews.delete(id);
+        removed = true;
+      }
     }
     if (removed) scheduleMermaidStylePrune(renderGen);
   });
@@ -1797,7 +1818,10 @@ export function Preview(props: PreviewProps) {
     if (activated) pendingRestoreTabId = tabId;
     else if (pendingRestoreTabId !== tabId) pendingRestoreTabId = null;
 
-    if (themeChanged) parkedPreviews.clear();
+    if (themeChanged) {
+      for (const parked of parkedPreviews.values()) mediaScope.releaseArticle(parked.article);
+      parkedPreviews.clear();
+    }
 
     const gen = ++renderGen;
     krokiController?.abort();
@@ -1820,8 +1844,13 @@ export function Preview(props: PreviewProps) {
       if (!themeChanged && renderedPreview && leavingId && reusable(leavingId)) {
         parkedPreviews.set(leavingId, renderedPreview);
         if (parkedPreviews.size >= RECENT_PREVIEW_LIMIT) {
-          parkedPreviews.delete(parkedPreviews.keys().next().value!);
+          const evicted = parkedPreviews.entries().next().value!;
+          mediaScope.releaseArticle(evicted[1].article);
+          parkedPreviews.delete(evicted[0]);
         }
+      } else if (renderedPreview) {
+        // Not parked: this article is gone for good.
+        mediaScope.releaseArticle(renderedPreview.article);
       }
       replaceArticle(cached?.article ?? document.createElement("article"));
       setSizeMenuImg(null);
@@ -1836,6 +1865,7 @@ export function Preview(props: PreviewProps) {
       // Transparent is not empty: the old text could still be read, found,
       // clicked and scrolled.
       articleRef.replaceChildren();
+      mediaScope.settle();
       cleanupToc?.();
       cleanupToc = undefined;
       tocNode = undefined;
@@ -1909,6 +1939,7 @@ export function Preview(props: PreviewProps) {
 
     // Shared post-swap logic: TOC handling, collapse toggles, reveal, fragment scroll
     function afterSwap(container: HTMLElement, scrollToTop: boolean) {
+      mediaScope.settle();
       const scrollContainer = articleRef!.closest<HTMLElement>(".content");
       const hasPendingJump = !!untrack(() => props.pendingFragment ?? props.pendingHeadingText);
       const currentTabId = untrack(() => props.currentTabId) ?? null;
@@ -2009,15 +2040,25 @@ export function Preview(props: PreviewProps) {
     const container = isNewDocument ? document.createElement("div") : preview.article;
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
+    mediaScope.stash(container);
     keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
     labelIncludes(container);
-    if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
+    const resolveMediaSrc = untrack(() => props.resolveMediaSrc);
+    if (isMediaOff() && !resolveMediaSrc) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     if (!isNewDocument) keepScroll(container, prevScrollTop);
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
+    if (resolveMediaSrc) {
+      mediaScope.setup(container, {
+        resolve: resolveMediaSrc,
+        resolvePoster: resolveImageSrc ?? undefined,
+        noticeText: mediaNoticeText(),
+        noticeClass: MEDIA_NOTICE_CLASS,
+      });
+    }
     giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 

@@ -6,10 +6,14 @@
  * can come after the person closed it. */
 
 export function untoldRefusals(refused: string[], told: Set<string>, open: Iterable<string>): string[] {
-  const stillOpen = new Set(open);
+  // A refusal can name any folder the tree reads, not only a root.
+  const roots = Array.from(open, (p) => p.replace(/\\/g, "/").replace(/\/+$/, ""));
+  const within = (path: string) =>
+    roots.some((root) => path === root || path.startsWith(`${root}/`));
   const fresh: string[] = [];
-  for (const path of refused) {
-    if (stillOpen.has(path) && !told.has(path) && !fresh.includes(path)) fresh.push(path);
+  for (const raw of refused) {
+    const path = raw.replace(/\\/g, "/");
+    if (within(path) && !told.has(path) && !fresh.includes(path)) fresh.push(path);
   }
   return fresh;
 }
