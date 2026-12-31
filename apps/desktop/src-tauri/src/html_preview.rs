@@ -349,22 +349,6 @@ fn effective_rel(rel: String, query: &str) -> String {
         .unwrap_or_else(|| "index.html".to_string())
 }
 
-/// The HTML page that a GET form to `/` came from, from its own origin's
-/// Referer. `am-entry` names the file of a self-rooted SPA served at `/`.
-fn submit_from(request: &Request<Vec<u8>>, token: &str, windows: bool) -> Option<String> {
-    let referer = request.headers().get("referer")?.to_str().ok()?;
-    let after = referer.strip_prefix(&format!("{}/", origin(token, windows)))?;
-    let (path, query) = after.split_once('?').unwrap_or((after, ""));
-    let from_path = || {
-        let path = path.split('#').next()?;
-        Some(clean_rel(&percent_decode_str(path).decode_utf8_lossy()))
-    };
-    let rel = query_param(query, "am-entry")
-        .map(|entry| clean_rel(&entry))
-        .or_else(from_path)?;
-    is_html(&rel).then_some(rel)
-}
-
 /// Serve one preview request, for the directory that its host names (`origin`).
 /// Registered on the Tauri builder; runs on Tauri's protocol thread (blocking
 /// file IO is fine — preview assets are small and local).
@@ -383,15 +367,7 @@ pub fn serve<R: Runtime>(
     // Path arrives percent-encoded; decode, then lexically strip `..`/`.`/root.
     let decoded = percent_decode_str(uri.path()).decode_utf8_lossy();
     let query = uri.query().unwrap_or("");
-    let clean = clean_rel(&decoded);
-    // A GET form to `/` or with no action submits to the root with its search in
-    // the address. The browser sends the page it came from as Referer: keep that
-    // file on the screen, as on a site whose first page is that file.
-    let rel = if clean.is_empty() && query_param(query, "am-entry").is_none() {
-        submit_from(&request, token, windows).unwrap_or_else(|| effective_rel(clean, query))
-    } else {
-        effective_rel(clean, query)
-    };
+    let rel = effective_rel(clean_rel(&decoded), query);
 
     // A rewritten CSS-module import (see rewrite_css_module_imports) asks for
     // the `.css` as a JS module exporting a constructable stylesheet.
@@ -568,6 +544,8 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// the person (`askToOpenLink` in html-preview.tsx). On the document, so that it comes after the listeners of the link and before the one
 /// that the opener plugin puts on the window. It also tells when the page is pressed,
 /// for its pane to be the active one: the app hears nothing of a press in a page.
+/// A form that sends its search to `/` says which page it is of (`effective_rel`): the
+/// folder has no first page of its own, and WebKit sends no `Referer` from here.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
 document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
@@ -578,7 +556,14 @@ var base=document.querySelector('base[target]');\
 var target=link.getAttribute('target')||(base&&base.getAttribute('target'));\
 if(target!=='_blank'&&!e.ctrlKey&&!e.shiftKey)return;\
 if(!/^(https?|mailto):/.test(link.href)||link.origin===location.origin)return;\
-e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')})})()\
+e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')});\
+document.addEventListener('submit',function(e){var form=e.target,by=e.submitter;\
+function own(name){return(by&&by.getAttribute('form'+name))||form.getAttribute(name)}\
+var to=new URL(own('action')||location.href,document.baseURI);\
+var at=new URLSearchParams(location.search).get('am-entry')||decodeURIComponent(location.pathname.slice(1));\
+if(e.defaultPrevented||!at||!/^get$/i.test(own('method')||'get')||to.host!==location.host||to.pathname!=='/')return;\
+var field=document.createElement('input');field.type='hidden';field.name='am-entry';field.value=at;\
+Node.prototype.appendChild.call(form,field);setTimeout(function(){field.remove()})})})()\
 </script>";
 
 fn is_html_space(byte: u8) -> bool {
@@ -1596,54 +1581,6 @@ mod tests {
             let at = origin(&token, windows);
             assert_eq!(session.ask(&format!("{at}/.assets/a.png"), "", windows).1, "dot-root-image");
             assert_eq!(session.ask(&format!("{at}/notes/.img/a.png"), "", windows).1, "dot-nested-image");
-        }
-    }
-
-    #[test]
-    fn a_get_form_to_slash_or_no_action_keeps_the_page_with_its_search() {
-        let session = Session::new();
-        let token = session.open("one");
-        let root = session.folders.path().join("one");
-        std::fs::write(root.join("page.html"), "<p>first page</p><form method='get' action='/'></form><form method='get'></form>").unwrap();
-        std::fs::write(root.join("other.html"), "<p>other page</p>").unwrap();
-        for windows in [false, true] {
-            let at = origin(&token, windows);
-            let referer = format!("{at}/page.html?v=0");
-            // `/?q=abc` and the empty action keep the page, with its search in the address.
-            for path in ["/?q=abc", "/page.html?q=abc"] {
-                let (status, body) = session.ask(&format!("{at}{path}"), &referer, windows);
-                assert_eq!(status, 200, "{path}");
-                assert!(body.contains("first page"), "{path}: {body}");
-            }
-            // `action="other.html"` goes to that file.
-            let (status, body) = session.ask(&format!("{at}/other.html?q=abc"), &referer, windows);
-            assert_eq!(status, 200);
-            assert!(body.contains("other page"), "{body}");
-            // A root request from outside this page is not given its file.
-            assert_eq!(session.ask(&format!("{at}/?q=abc"), "", windows).0, 404);
-        }
-    }
-
-    #[test]
-    fn a_get_form_in_a_self_rooted_page_keeps_that_page() {
-        let session = Session::new();
-        let dir = session.folders.path().join("spa");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("home.html"), "<script type='importmap'>{}</script><p>spa home</p>").unwrap();
-        let token = html_preview_register(
-            session.app.state(),
-            session.folders.path().to_string_lossy().into_owned(),
-            "spa/home.html".into(),
-        )
-        .unwrap()
-        .token;
-        for windows in [false, true] {
-            let at = origin(&token, windows);
-            let referer = format!("{at}/?am-entry=home.html&v=0");
-            let (status, body) = session.ask(&format!("{at}/?q=abc"), &referer, windows);
-            assert_eq!(status, 200);
-            assert!(body.contains("spa home"), "{body}");
-            assert_eq!(session.ask(&format!("{at}/?q=abc"), "", windows).0, 404);
         }
     }
 

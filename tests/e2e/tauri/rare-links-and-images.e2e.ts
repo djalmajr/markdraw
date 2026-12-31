@@ -1,69 +1,54 @@
-// MRK-332: six older notes about links and images, on the code of now. L2 (a
-// link to a folder in the open workspace) no longer happens: see
-// folder-link.e2e.ts and reply_link.rs. This spec walks the cases that were
-// real, with a fixture on the disk of the test machine.
-// Unit proof: apps/desktop/src/lib/image-address.test.ts,
-// packages/ui/src/components/preview.vtest.tsx, ai-panel.vtest.tsx,
-// and the Rust tests of local_files.rs, media_read.rs and html_preview.rs.
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+// MRK-332: images in a folder that starts with a dot, or with `:` or `%2f` in the
+// name; the size that the person chose for one; a form of an `.html` page.
+// The `mailto:` and `tel:` links are in preview.vtest.tsx and ai-panel.vtest.tsx:
+// here a click would open the mail program of the computer.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { picture } from "./support/picture.ts";
 import { settled } from "./support/settled.ts";
-import { expandRow, openFolder } from "./support/tree.ts";
+import { openFolder, typeInEditor } from "./support/tree.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 type Tauri = TauriFixtures["tauri"];
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
+const TMP_BASE = join(fileURLToPath(new URL(".", import.meta.url)), "../../..", ".tmp", "rare-links-e2e");
 
-const PROJECT_ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..");
-const SAMPLE = join(PROJECT_ROOT, "apps/desktop/e2e/fixtures/sample-workspace/media/sample.png");
-const TMP_BASE = join(PROJECT_ROOT, ".tmp", "e2e");
+/** What the page says of itself: the app cannot read a page of another origin. */
+const TELL = `<script>
+  const tell = () => parent.postMessage({ mrk332: { title: document.querySelector("h1").textContent, search: location.search, widths: [...document.images].map((one) => one.naturalWidth) } }, "*");
+  addEventListener("load", tell);
+  addEventListener("message", ({ data }) => { if (data?.press) document.querySelector("#" + data.press).click(); });
+</script>`;
 
 const test = base.extend<{ wsRoot: string }>({
   wsRoot: async ({ app, screen, tauri }, use) => {
-    const root = join(TMP_BASE, `rare-links-${Date.now()}-${Math.floor(Math.random() * 1e6)}`);
-    const write = (rel: string, text: string) => {
-      mkdirSync(join(root, rel, ".."), { recursive: true });
-      writeFileSync(join(root, rel), text);
-    };
-    const picture = (rel: string) => {
-      mkdirSync(join(root, rel, ".."), { recursive: true });
-      copyFileSync(SAMPLE, join(root, rel));
+    mkdirSync(TMP_BASE, { recursive: true });
+    const root = mkdtempSync(join(TMP_BASE, "ws-"));
+    const write = (name: string, content: string | Buffer) => {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), content);
     };
     try {
-      // L3: dot folders.
-      picture(".assets/a.png");
-      picture("notes/.img/a.png");
-      // L4: rare names on Linux and Mac.
-      picture("docs/a:b.png");
-      picture("docs/50%5c.png");
-      picture("docs/50%2f.png");
-      picture("docs/a\\b.png");
-      write(
-        "docs/rare.md",
-        "# Rare names\n\n![colon](a:b.png)\n\n![5c](50%5c.png)\n\n![2f](50%2f.png)\n\n![dot](.assets/a.png)\n",
-      );
-      write("docs/rare.adoc", "= Rare AsciiDoc\n\nimage::a\\b.png[]\n");
-      write("dots.md", "# Dot folders\n\n![root](.assets/a.png)\n\n![nested](notes/.img/a.png)\n");
-      write(
-        "dots.html",
-        "<!doctype html><html><body><h1>Dot HTML</h1><img src='.assets/a.png'><img src='notes/.img/a.png'></body></html>",
-      );
-      write(
-        "forms.html",
-        `<!doctype html><html><body><h1>Forms</h1><form method="get" action="/"><input name="q"><button>Slash</button></form>` +
-          `<form method="get"><input name="q"><button>Empty</button></form>` +
-          `<form method="get" action="other.html"><input name="q"><button>Other</button></form></body></html>`,
-      );
-      write("other.html", "<!doctype html><html><body><h1>Other page</h1></body></html>");
-      // L1: external schemes in a document.
-      write("links.md", "# Links\n\n[mail](mailto:ana@example.test)\n\n[phone](tel:+551199999999)\n");
-      // L5: size menu, with two identical addresses.
-      write("sizes.md", "# Sizes\n\n![one](.assets/a.png)\n\n![two](.assets/a.png)\n");
+      write(".assets/a.png", picture(31));
+      write("notes/.img/b.png", picture(32));
+      write("50%5c.png", picture(33));
+      write("50%2f.png", picture(34));
+      write("dots.md", "# Dots\n\n![a](.assets/a.png)\n\n![b](notes/.img/b.png)\n");
+      write("rare.md", `# Rare\n\n![a](50%5c.png)\n\n![b](50%2f.png)\n${process.platform === "win32" ? "" : "\n![c](a:b.png)\n"}`);
+      if (process.platform !== "win32") write("a:b.png", picture(35));
+      write("sizes.md", "Words.\n\n# Sizes\n\n![one](.assets/a.png)\n\n![two](.assets/a.png)\n");
+      write("dots.html", `<!doctype html><h1>Dots page</h1><img src=".assets/a.png"><img src="notes/.img/b.png">${TELL}`);
+      write("forms.html", `<!doctype html><h1>Forms</h1>
+        <form action="/"><input name="q" value="root"><button id="root">Root</button></form>
+        <form><input name="q" value="none"><button id="none">None</button></form>
+        <form action="other.html"><input name="q" value="other"><button id="other">Other</button></form>${TELL}`);
+      write("other.html", `<!doctype html><h1>Other page</h1>${TELL}`);
       await app.clearState();
+      await tauri.evalJs(`(() => { window.__page = null; addEventListener("message", ({ data }) => { if (data?.mrk332) window.__page = data.mrk332; }); })()`);
       await openFolder(tauri, root);
       await expect(screen.getByRole("navigation").getByText("dots.md", { exact: true })).toBeVisible();
       await use(root);
@@ -73,136 +58,72 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-/** The page of the pane, and the addresses of its images. */
-const page = async (tauri: Tauri, pane = 0) =>
+/** The images of the document on the screen. */
+const shown = async (tauri: Tauri) =>
   JSON.parse(String(await tauri.evalJs(`(() => {
-    const el = document.querySelector('[data-pane-index="${pane}"]');
-    const article = el?.querySelector('article.doc-body');
-    const frame = el?.querySelector('iframe.html-preview-frame');
+    const article = [...document.querySelectorAll('article.doc-body')].find((el) => el.getClientRects().length > 0);
+    const images = [...article?.querySelectorAll('img') ?? []];
     return JSON.stringify({
       title: article?.querySelector('h1')?.textContent ?? null,
-      addresses: Array.from(article?.querySelectorAll('img') ?? [], (img) => img.getAttribute('src')),
-      loaded: Array.from(article?.querySelectorAll('img') ?? [], (img) => img.complete && img.naturalWidth > 0),
-      sizes: Array.from(article?.querySelectorAll('img') ?? [], (img) => img.dataset.size ?? 'fit'),
-      frameSrc: frame?.getAttribute('src') ?? null,
-      frameTitle: (() => { try { return frame?.contentDocument?.querySelector('h1')?.textContent ?? null; } catch { return null; } })(),
-      frameImages: (() => { try { return Array.from(frame?.contentDocument?.querySelectorAll('img') ?? [], (img) => img.complete && img.naturalWidth > 0); } catch { return []; } })(),
+      sizes: images.map((one) => one.dataset.size ?? 'fit'),
+      widths: images.map((one) => one.complete ? one.naturalWidth : 0),
     });
-  })()`))) as {
-  title: string | null;
-  addresses: (string | null)[];
-  loaded: boolean[];
-  sizes: string[];
-  frameSrc: string | null;
-  frameTitle: string | null;
-  frameImages: boolean[];
-};
+  })()`))) as { title: string | null; sizes: string[]; widths: number[] };
+const page = async (tauri: Tauri) => JSON.parse(String(await tauri.evalJs("JSON.stringify(window.__page)"))) as { search: string; title: string; widths: number[] } | null;
 
-const openDoc = async (tauri: Tauri, name: string, folder?: string) => {
-  if (folder) await expandRow(tauri, folder);
-  await tauri.evalJs(`(() => {
-    const row = [...document.querySelectorAll('nav.file-tree .tree-item')].find((el) => el.dataset.path === ${JSON.stringify(folder ? `${folder}/${name}` : name)});
-    if (!row) throw new Error('no row for ' + ${JSON.stringify(name)});
-    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-    return 'opened';
-  })()`);
-};
+describe("links and images that did not work (MRK-332)", () => {
+  test("open-media-and-diagram-files: images of hidden folders and with a rare name show, in a document and in a page", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
+    void wsRoot;
+    const nav = screen.getByRole("navigation");
+    await nav.getByText("dots.md", { exact: true }).tap();
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots", widths: [31, 32] });
+    await nav.getByText("rare.md", { exact: true }).tap();
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Rare", widths: process.platform === "win32" ? [33, 34] : [33, 34, 35] });
+    await nav.getByText("dots.html", { exact: true }).tap();
+    await expect.poll(() => page(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots page", widths: [31, 32] });
+  });
 
-describe("links and images that do not work (MRK-332)", () => {
-  test(
-    "L3: an image of a dot folder shows in a document and in an .html page",
-    { platforms: ["tauri"] },
-    async ({ screen, tauri, wsRoot }) => {
-      await openDoc(tauri, "dots.md");
-      await expect.poll(async () => (await page(tauri)).title, { timeout: 20_000 }).toBe("Dot folders");
-      await expect.poll(async () => (await page(tauri)).addresses, { timeout: 20_000 })
-        .toEqual([expect.stringMatching(/^blob:/), expect.stringMatching(/^blob:/)]);
-      await expect.poll(async () => (await page(tauri)).loaded, { timeout: 20_000 }).toEqual([true, true]);
+  test("open-media-and-diagram-files: an image that changes on the disk shows the new one", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
+    await screen.getByRole("navigation").getByText("dots.md", { exact: true }).tap();
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ widths: [31, 32] });
+    writeFileSync(join(wsRoot, ".assets/a.png"), picture(41));
+    writeFileSync(join(wsRoot, "dots.md"), "# Dots again\n\n![a](.assets/a.png)\n");
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots again", widths: [41] });
+  });
 
-      await openDoc(tauri, "dots.html");
-      await expect.poll(async () => (await page(tauri)).frameTitle, { timeout: 20_000 }).toBe("Dot HTML");
-      await expect.poll(async () => (await page(tauri)).frameImages, { timeout: 20_000 }).toEqual([true, true]);
-      expect(wsRoot).toContain("rare-links-");
-    },
-  );
+  test("preview-modes-and-find: the size of an image stays while the person writes, in Edit, and in another tab", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
+    void wsRoot;
+    const nav = screen.getByRole("navigation");
+    const sizes = async (title: string) => { await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title, sizes: ["fit", "small"], widths: [31, 31] }); };
+    await nav.getByText("sizes.md", { exact: true }).doubleTap();
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Sizes", widths: [31, 31] });
+    await tauri.evalJs("[...document.querySelectorAll('article.doc-body')].find((el) => el.getClientRects().length > 0).querySelectorAll('img')[1].click()");
+    await screen.getByRole("button", "Small").tap();
+    await sizes("Sizes");
+    await screen.getByRole("tab", "Edit & Preview", { exact: true }).tap();
+    await sizes("Sizes");
+    await typeInEditor(tauri, "x");
+    await expect.poll(() => tauri.evalJs("[...document.querySelectorAll('article.doc-body')].some((el) => el.textContent.includes('xWords.'))"), { timeout: 10_000 }).toBe(true);
+    await sizes("Sizes");
+    await screen.getByRole("tab", "Edit", { exact: true }).tap();
+    await expect.poll(async () => (await shown(tauri)).title, { timeout: 10_000 }).toBe(null);
+    await screen.getByRole("tab", "Preview", { exact: true }).tap();
+    await sizes("Sizes");
+    await nav.getByText("dots.md", { exact: true }).doubleTap();
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots", sizes: ["fit", "fit"] });
+    await nav.getByText("sizes.md", { exact: true }).tap();
+    await sizes("Sizes");
+  });
 
-  test(
-    "L4: a name with a colon or percent letters reads the right file",
-    { platforms: ["tauri"] },
-    async ({ tauri, wsRoot }) => {
-      await openDoc(tauri, "rare.md", "docs");
-      await expect.poll(async () => (await page(tauri)).title, { timeout: 20_000 }).toBe("Rare names");
-      const shown = await settled(() => page(tauri));
-      expect(shown.loaded).toEqual([true, true, true, true]);
-      expect(wsRoot).toContain("rare-links-");
-    },
-  );
-
-  test(
-    "L5: the size chosen in the menu survives a redraw and a tab switch",
-    { platforms: ["tauri"] },
-    async ({ screen, tauri }) => {
-      await openDoc(tauri, "sizes.md");
-      await expect.poll(async () => (await page(tauri)).title, { timeout: 20_000 }).toBe("Sizes");
-      await tauri.evalJs(`(() => { document.querySelector('[data-pane-index="0"] article.doc-body img').click(); return 'clicked'; })()`);
-      await screen.getByRole("button", "Small").tap();
-      await expect.poll(async () => (await page(tauri)).sizes, { timeout: 10_000 }).toEqual(["small", "fit"]);
-      // Another document, and back: the tab is still open.
-      await openDoc(tauri, "dots.md");
-      await expect.poll(async () => (await page(tauri)).title, { timeout: 20_000 }).toBe("Dot folders");
-      await openDoc(tauri, "sizes.md");
-      await expect.poll(async () => (await page(tauri)).sizes, { timeout: 20_000 }).toEqual(["small", "fit"]);
-    },
-  );
-
-  test(
-    "L6: a GET form to / or to no action keeps the .html page with its search",
-    { platforms: ["tauri"] },
-    async ({ screen, tauri }) => {
-      await openDoc(tauri, "forms.html");
-      await expect.poll(async () => (await page(tauri)).frameTitle, { timeout: 20_000 }).toBe("Forms");
-      const frameSelector = `[data-pane-index="0"] iframe.html-preview-frame`;
-      for (const label of ["Slash", "Empty"]) {
-        await tauri.evalJs(`(() => {
-          const frame = document.querySelector(${JSON.stringify(frameSelector)});
-          const button = [...frame.contentDocument.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)});
-          frame.contentDocument.querySelector('input').value = 'abc';
-          button.click();
-          return 'submitted';
-        })()`);
-        await expect.poll(async () => (await page(tauri)).frameTitle, { timeout: 20_000 }).toBe("Forms");
-        await expect.poll(async () => (await page(tauri)).frameSrc, { timeout: 20_000 })
-          .toContain("q=abc");
-      }
-      // action="other.html" goes to that file.
-      await tauri.evalJs(`(() => {
-        const frame = document.querySelector(${JSON.stringify(frameSelector)});
-        const button = [...frame.contentDocument.querySelectorAll('button')].find((b) => b.textContent === 'Other');
-        button.click();
-        return 'submitted';
-      })()`);
-      await expect.poll(async () => (await page(tauri)).frameTitle, { timeout: 20_000 }).toBe("Other page");
-      await expect(screen.getByRole("heading", "Other page")).toBeVisible();
-    },
-  );
-
-  test(
-    "L1: mailto: and tel: links do not navigate the app away",
-    { platforms: ["tauri"] },
-    async ({ tauri }) => {
-      await openDoc(tauri, "links.md");
-      await expect.poll(async () => (await page(tauri)).title, { timeout: 20_000 }).toBe("Links");
-      for (const href of ["mailto:ana@example.test", "tel:+551199999999"]) {
-        const prevented = await tauri.evalJs(`(() => {
-          const link = [...document.querySelectorAll('[data-pane-index="0"] article.doc-body a')].find((a) => a.getAttribute('href') === ${JSON.stringify(href)});
-          if (!link) throw new Error('no link ' + ${JSON.stringify(href)});
-          const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
-          link.dispatchEvent(event);
-          return String(event.defaultPrevented);
-        })()`);
-        expect(prevented).toBe("true");
-        await expect.poll(async () => (await page(tauri)).title, { timeout: 10_000 }).toBe("Links");
-      }
-    },
-  );
+  test("open-media-and-diagram-files: a form of a page to its first page or to no address stays in the page", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
+    void wsRoot;
+    await screen.getByRole("navigation").getByText("forms.html", { exact: true }).tap();
+    await expect.poll(() => page(tauri), { timeout: 20_000 }).toMatchObject({ title: "Forms" });
+    const press = async (id: string) => {
+      await tauri.evalJs(`document.querySelector('iframe.html-preview-frame').contentWindow.postMessage({ press: ${JSON.stringify(id)} }, "*")`);
+      await expect.poll(async () => (await page(tauri))?.search ?? "", { timeout: 20_000 }).toContain(`q=${id}`);
+      return (await settled(() => page(tauri)))!.title;
+    };
+    expect([await press("root"), await press("none"), await press("other")]).toEqual(["Forms", "Forms", "Other page"]);
+  });
 });

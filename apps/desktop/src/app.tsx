@@ -1772,7 +1772,7 @@ export function App() {
   async function refreshWatchedFiles(eventPaths: readonly string[], source: "focused" | "recursive") {
     const isChanged = pathMatcher(eventPaths).matches;
     drawingFiles.changedOnDisk(isChanged);
-    imageBlobs.dropWhere(isChanged);
+    void imageBlobs.renewWhere(isChanged);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
