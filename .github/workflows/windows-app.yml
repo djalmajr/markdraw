@@ -222,6 +222,11 @@ jobs:
         shell: bash
         run: bun tests/e2e/session-end/windows.ts apps/desktop/src-tauri/target/debug/markdraw.exe
 
+      - name: Play a video, and open a file in its program
+        if: always()
+        shell: bash
+        run: bun tests/e2e/native/media-and-program.ts apps/desktop/src-tauri/target/debug/markdraw.exe
+
       - name: Keep the logs of a failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
