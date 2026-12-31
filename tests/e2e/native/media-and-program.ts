@@ -28,11 +28,18 @@ const press = (app: App, selector: string, text: string) =>
  *  the press waits for the tab of the file. */
 async function show(app: App, file: string): Promise<void> {
   await press(app, "nav *", file);
+  // Twice in a row: while the file opens, the mode can still change.
+  let still = false;
   await until(`${file} on the screen`, 20_000, async () => {
     if (!await app.read(`return (document.querySelector(".tab-bar-item-active .tab-bar-item-name")?.textContent ?? "").includes(${JSON.stringify(file)});`)) return false;
-    if (await app.read(`return [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Preview" && tab.getAttribute("aria-selected") === "true");`)) return true;
-    await press(app, '[role="tab"]', "Preview");
-    await Bun.sleep(500);
+    if (await app.read(`return [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Preview" && tab.getAttribute("aria-selected") === "true") && ![...document.querySelectorAll(".cm-content")].some((el) => el.getClientRects().length > 0);`)) {
+      if (still) return true;
+      still = true;
+    } else {
+      still = false;
+      await press(app, '[role="tab"]', "Preview");
+    }
+    await Bun.sleep(700);
     return false;
   });
 }
@@ -67,7 +74,8 @@ const reg = (...args: string[]) => {
   const { exitCode, stderr } = Bun.spawnSync(["reg", ...args]);
   if (exitCode !== 0) throw new Error(`reg ${args[0]}: ${stderr}`);
 };
-const TYPE = "HKCU\\Software\\Classes\\.mdprobe";
+/** One of the types that the app opens, and that no program of the runner has. */
+const TYPE = "HKCU\\Software\\Classes\\.odt";
 const KIND = "HKCU\\Software\\Classes\\markdraw.probe";
 
 async function inProgram(app: App, root: string): Promise<string> {
@@ -95,7 +103,7 @@ const program = resolve(process.argv[2] ?? "");
 if (!["darwin", "win32"].includes(process.platform) || process.env.CI !== "true") throw new Error("This check opens a program of the system: only on the GitHub runner, on macOS and Windows.");
 if (!process.argv[2] || !existsSync(program)) throw new Error(`No program at ${program}`);
 const root = realpathSync(mkdtempSync(join(tmpdir(), "markdraw-native-")));
-const letter = mac ? "a carta é.rtf" : "a carta é.mdprobe";
+const letter = mac ? "a carta é.rtf" : "a carta é.odt";
 let app: App | undefined;
 let failed = 0;
 try {
