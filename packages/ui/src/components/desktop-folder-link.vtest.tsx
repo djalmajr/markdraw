@@ -496,4 +496,23 @@ describe("an image of a dot folder (L3)", () => {
     expect(all(".doc-body img").map((img) => img.getAttribute("src"))).toEqual(["blob:markdraw/dot-image"]);
     expect(confined).toEqual([{ root: ONE, relativePath: ".assets/a.png" }]);
   }, TIMEOUT);
+
+  it("cannot be read any more when its folder closes", async () => {
+    const gone = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    images = [".assets/a.png"];
+    await mount([ONE, TWO], [{ path: "README.md" }]);
+    await settle(400);
+    expect(all(".doc-body img").map((img) => img.getAttribute("src"))).toEqual(["blob:markdraw/dot-image"]);
+    const close = async (folder: string) => {
+      const block = all(".workspace-root-block").find((one) => one.querySelector(".workspace-root-name")!.textContent === folder.split("/").pop())!;
+      fireEvent.click(all("button", block).find((one) => /Workspace actions/.test(one.getAttribute("aria-label") ?? ""))!, { detail: 0 });
+      await settle(400);
+      fireEvent.click(all('[role="menuitem"]').find((one) => one.textContent!.includes("Close Workspace"))!, { detail: 1 });
+      await settle(400);
+    };
+    await close(TWO);
+    expect(gone.mock.calls).toEqual([]);
+    await close(ONE);
+    expect(gone.mock.calls).toEqual([["blob:markdraw/dot-image"]]);
+  }, TIMEOUT);
 });

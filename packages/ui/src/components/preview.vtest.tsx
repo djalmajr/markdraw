@@ -79,6 +79,7 @@ afterEach(() => mermaidCache.clear());
 import { DiagramViewer } from "./diagram-viewer.tsx";
 import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
 import { PaneView } from "./pane-view.tsx";
+import type { ImageSizes } from "../composables/create-pane-store.ts";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
@@ -111,6 +112,7 @@ interface BaseProps {
 function withDefaults(p: BaseProps = {}) {
   return {
     html: p.html ?? "",
+    imageSizes: p.imageSizes,
     frontmatter: p.frontmatter ?? null,
     loading: p.loading ?? false,
     searchOpen: p.searchOpen ?? false,
@@ -1792,10 +1794,10 @@ describe("Preview — a document stays inside the preview", () => {
 });
 
 describe("Preview — the size chosen in the menu of an image (L5)", () => {
-  const setup = async (html: string, tabId: string) => {
+  const setup = async (html: string, tabId: string, imageSizes: ImageSizes = new Map()) => {
     const [source, setSource] = createSignal(html);
     const [tab, setTab] = createSignal(tabId);
-    const { container, unmount } = render(() => <Preview {...withDefaults({ html: source(), currentTabId: tab() })} />);
+    const { container, unmount } = render(() => <Preview {...withDefaults({ html: source(), currentTabId: tab(), imageSizes })} />);
     await waitFor(() => expect(container.querySelector("article img")).not.toBeNull());
     const imgs = () => [...container.querySelectorAll<HTMLImageElement>("article img")];
     const send = (el: Element) => {
@@ -1845,12 +1847,13 @@ describe("Preview — the size chosen in the menu of an image (L5)", () => {
 
   it("stays when the preview goes away and comes back, as in the mode Edit", async () => {
     switchLocale("en");
-    const first = await setup('<img src="a.png"><img src="b.png">', "tab-d");
+    const ofPane: ImageSizes = new Map();
+    const first = await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane);
     await first.pick(1, "Small");
     first.unmount();
-    expect((await setup('<img src="a.png"><img src="b.png">', "tab-d")).sizes()).toEqual(["fit", "small"]);
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-d", ofPane)).sizes()).toEqual(["fit", "small"]);
     cleanup();
-    expect((await setup('<img src="a.png"><img src="b.png">', "tab-e")).sizes()).toEqual(["fit", "fit"]);
+    expect((await setup('<img src="a.png"><img src="b.png">', "tab-e", ofPane)).sizes()).toEqual(["fit", "fit"]);
   });
 
   it("two images with the same address keep each its own size, through a reorder", async () => {

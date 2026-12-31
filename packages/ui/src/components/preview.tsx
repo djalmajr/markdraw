@@ -46,6 +46,7 @@ import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, link
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
+import type { ImageSize, ImageSizes } from "../composables/create-pane-store.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -484,22 +485,18 @@ function rewriteImageSources(
   }
 }
 
-type ImageSize = "small" | "fit" | "wide" | "original";
-
-/** The sizes that the person chose, for each tab: an image is its address in the
- *  document, and which one of those with that address. Not in the document. */
-const imageSizes = new Map<string, Map<string, ImageSize>>();
+/** Which image of the document each one is, for `ImageSizes`. */
 const imageKeys = new WeakMap<HTMLImageElement, string>();
 
 /** Before the addresses of the document become the ones that load. */
-function giveImageSizes(container: HTMLElement, tabId: string): void {
+function giveImageSizes(container: HTMLElement, sizes: Map<string, ImageSize> | undefined): void {
   const seen = new Map<string, number>();
   for (const img of container.querySelectorAll("img")) {
     const address = img.getAttribute("src") ?? "";
     const nth = seen.get(address) ?? 0;
     seen.set(address, nth + 1);
     imageKeys.set(img, `${nth} ${address}`);
-    showImageSize(img, imageSizes.get(tabId)?.get(imageKeys.get(img)!));
+    showImageSize(img, sizes?.get(imageKeys.get(img)!));
   }
 }
 
@@ -1008,6 +1005,8 @@ interface PreviewProps {
   currentFilePath: string | null;
   /** The tab bound to this pane, so a restore never lands in another tab. */
   currentTabId?: string | null;
+  /** Of the pane: they outlive this preview, which goes away in the mode Edit. */
+  imageSizes?: ImageSizes;
   /** Tab-store selection version; a rename only changes currentTabId. */
   tabActivationVersion?: number;
   cacheTabs?: readonly Pick<TabState, "id" | "diskChange">[];
@@ -1113,8 +1112,9 @@ export function Preview(props: PreviewProps) {
     const key = imageKeys.get(img);
     const tabId = untrack(() => props.currentTabId);
     if (key === undefined || !tabId) return;
-    if (!imageSizes.has(tabId)) imageSizes.set(tabId, new Map());
-    imageSizes.get(tabId)!.set(key, size);
+    const { imageSizes } = props;
+    if (!imageSizes?.has(tabId)) imageSizes?.set(tabId, new Map());
+    imageSizes?.get(tabId)!.set(key, size);
   }
   function openImageZoom() {
     const img = sizeMenuImg();
@@ -2088,7 +2088,7 @@ export function Preview(props: PreviewProps) {
     wrapImagesForScroll(container);
     wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
-    giveImageSizes(container, untrack(() => props.currentTabId) ?? "");
+    giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 
     if (isNewDocument) {

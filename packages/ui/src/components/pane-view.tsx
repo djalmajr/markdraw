@@ -645,6 +645,7 @@ export function PaneView(props: PaneViewProps) {
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
           search={pane().previewSearch}
+          imageSizes={pane().imageSizes}
           searchOpen={s.previewSearchOpen()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}
