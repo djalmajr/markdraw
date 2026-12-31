@@ -126,6 +126,9 @@ for lib in "${wayland[@]}" "$gles"; do
 done
 cmp -s "$here/$hook" "$packed/apprun-hooks/$hook" && grep -qF "$hook" "$packed/AppRun" \
   || fail "repacked AppImage does not run $hook"
+# Without this one the app turns audio and video off (media_guard.rs).
+[[ -n "$(find "$packed/usr/lib" -name libgstautodetect.so -print -quit)" ]] \
+  || fail "repacked AppImage has no GStreamer plugins"
 if ! compgen -G "$tmp/squashfs-root/usr/bin/*" > /dev/null; then
   echo "error: repacked AppImage has no usr/bin payload" >&2
   exit 1

@@ -63,6 +63,7 @@ function makeAppDir(appdir: string) {
     copyProgram(join(appdir, program));
   }
   for (const lib of WAYLAND) write(join(appdir, "usr/lib", lib), `ours: ${lib}`);
+  write(join(appdir, "usr/lib/gstreamer-1.0/libgstautodetect.so"), "a plugin");
 }
 
 describe.skipIf(!linux)("the script that prepares the package", () => {
@@ -199,6 +200,7 @@ printf '%s' "$all" > "$2"
     ["a libwayland in front", "touch usr/lib/libwayland-egl.so.1", "in front of the system's"],
     ["a libGLESv2 in front", "touch usr/lib/libGLESv2.so.2", "in front of the system's"],
     ["a spare missing", "rm -r usr/markdraw-fallback/libGLESv2.so.2", "has no spare libGLESv2.so.2"],
+    ["no media", "rm usr/lib/gstreamer-1.0/libgstautodetect.so", "has no GStreamer plugins"],
     ["an AppRun without the hook", "sed -i /fallback/d AppRun", "does not run appimage-fallback-libs.sh"],
   ];
   test.each(badPackages)("a packed file with %s is not signed", (_name, repack, message) => {

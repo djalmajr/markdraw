@@ -117,6 +117,9 @@
       "icons/tray-icon@2x.png"
     ],
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
         "recommends": [
           "gstreamer1.0-plugins-good"
