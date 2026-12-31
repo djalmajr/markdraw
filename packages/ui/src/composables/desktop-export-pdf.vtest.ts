@@ -7,16 +7,19 @@ import { createComponent, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
+import { toast } from "@ui-sdk/solid/toast";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 
 const ROOT = "/work/one";
 /** The first import transforms the whole app. */
 const TIMEOUT = 60_000;
+const realSetTimeout = setTimeout;
 const TREE: FSEntry[] = [
   { kind: "directory", name: "docs", path: "docs", children: [{ kind: "file", name: "paper.pdf", path: "docs/paper.pdf" }] },
   { kind: "file", name: "other.pdf", path: "other.pdf" },
   { kind: "file", name: "notes.md", path: "notes.md" },
+  { kind: "file", name: "page.html", path: "page.html" },
   { kind: "file", name: "photo.png", path: "photo.png" },
 ];
 
@@ -36,6 +39,19 @@ let nativeText: string | undefined;
 let clickNative: () => void;
 let unmount: (() => void) | undefined;
 
+/** The paper window of a Mac (`print_page.rs`): what it was asked, and the answer
+ *  of each command, which the case gives when it wants the export to move. */
+interface Paper {
+  prepared: { address: string; waitMs: number }[];
+  cancels: number;
+  dialogs: { done: () => void; fail: (error: unknown) => void }[];
+  answer: null | ((word: "loaded" | "missing" | Error) => void);
+  /** What `cancel` waits for, when a case makes it slow. */
+  slowCancel?: Promise<void>;
+}
+const freshPaper = (): Paper => ({ prepared: [], cancels: 0, dialogs: [], answer: null });
+let paper: Paper;
+
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
@@ -43,25 +59,48 @@ beforeEach(() => {
   picked = null;
   copied = async () => {};
   nativeText = undefined;
+  paper = freshPaper();
   const callbacks: ((event: unknown) => void)[] = [];
-  invoke.mockImplementation(async (command, args) => {
-    const options = args?.options as { id?: string; text?: string } | undefined;
-    switch (command) {
+  // The invoke of the app may arrive as (command, payload) or as one request
+  // object: both shapes answer the same way here.
+  invoke.mockImplementation(async (...callArgs: unknown[]) => {
+    const [first, second] = callArgs as [unknown, unknown];
+    const cmd = typeof first === "string" ? first : String((first as { cmd?: string })?.cmd ?? "");
+    const payload = (typeof first === "string" ? second : (first as { payload?: unknown })?.payload) as
+      | Record<string, unknown>
+      | undefined;
+    const options = payload?.options as { id?: string; text?: string } | undefined;
+    switch (cmd) {
       case "read_dir": return TREE;
       case "read_file": return "# notes";
       case "save_file_dialog": return picked;
       case "save_file_copy": return copied();
+      case "html_preview_register": return { token: "r0", entryRel: payload?.rel, ownRoot: false };
+      case "page_print_prepare": {
+        paper.prepared.push({ address: String(payload?.address), waitMs: Number(payload?.waitMs) });
+        return new Promise((resolve, reject) => {
+          paper.answer = (word) => (word instanceof Error ? reject(word) : resolve(word));
+        });
+      }
+      case "page_print_run":
+        return new Promise((resolve, reject) => {
+          paper.dialogs.push({ done: () => resolve(undefined), fail: (error) => reject(error) });
+        });
+      case "page_print_cancel":
+        paper.cancels += 1;
+        return paper.slowCancel;
       case "plugin:menu|new":
         if (options?.id === "export-pdf") {
           nativeText = options.text;
-          const handler = args.handler as { onmessage: (id: string) => void };
+          const handler = payload?.handler as { onmessage: (id: string) => void };
           clickNative = () => handler.onmessage("export-pdf");
         }
         return [options?.id === "export-pdf" ? 77 : 1, options?.id ?? "x"];
       case "plugin:menu|set_text":
-        if (args.rid === 77) nativeText = args.text as string;
+        if (payload?.rid === 77) nativeText = payload.text as string;
         return;
       case "plugin:app|version": return "0.0.0";
+      case "window_capabilities": return { minimize: true, maximize: true };
       case "get_startup_args":
       case "ai_mcp_list_servers":
       case "mcp_discover":
@@ -102,6 +141,9 @@ afterEach(async () => {
     vi.useRealTimers();
     invoke.mockReset();
     vi.restoreAllMocks();
+    // The store of the notices outlives the app: an old warning of another case
+    // would answer for a new one of the next.
+    toast.dismiss();
   }
 });
 
@@ -116,7 +158,10 @@ async function wait(ms: number) {
   await settle();
 }
 
-const calls = (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+const calls = (command: string) =>
+  invoke.mock.calls
+    .filter(([first]) => (typeof first === "string" ? first === command : (first as { cmd?: string })?.cmd === command))
+    .map(([first, second]) => (typeof first === "string" ? second : (first as { payload?: unknown })?.payload));
 const paneAt = (pane: number) => document.querySelector<HTMLElement>(`[data-pane-index="${pane}"]`)!;
 const toasts = () => Array.from(document.querySelectorAll('[role="alert"], [role="status"]'), (el) => el.textContent).join("\n");
 
@@ -331,5 +376,259 @@ describe("export-pdf: what goes to the paper of a split", () => {
   it("a document or an image beside it goes as before", async () => {
     await mount([["photo.png"], ["notes.md"]], 1);
     expect(await onPaper()).toEqual([0, 1]);
+  }, TIMEOUT);
+});
+
+describe("export-pdf of a page on a Mac (MRK-390)", () => {
+  const frameOf = () => document.querySelector<HTMLIFrameElement>("iframe.html-preview-frame")!;
+  /** The notices of this case: what the toast of now says, not the region around it. */
+  const toasts = () => Array.from(document.querySelectorAll("[data-slot='toast']"), (el) => el.textContent).join("\n");
+  /** The page answers as `html_preview.rs` makes it: ready, then where it is.
+   *  The spy rides the prototype: the overlay push can replace the element,
+   *  and the page has to answer whichever frame is the live one. */
+  function fakeFrame(frame: HTMLIFrameElement, answer?: unknown, at = /^[^:]+:\/\/[^/]*/.exec(frame.src)![0]) {
+    const sent: unknown[] = [];
+    vi.spyOn(Object.getPrototypeOf(frame) as object, "contentWindow", "get").mockReturnValue({
+      postMessage: (message: unknown, to: string, [port]: [MessagePort]) => {
+        // The browser gives it only to the origin that it is for.
+        if (to !== "*" && to !== at) return;
+        sent.push(message);
+        port.onmessage = (event) => {
+          sent.push(event.data);
+          if (event.data === "where") port.postMessage(answer === undefined ? frame.src : answer);
+        };
+        port.postMessage("ready");
+      },
+    } as unknown as Window);
+    return sent;
+  }
+  /** The messages of a port do not come with the clock of the test. */
+  async function messages() {
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => realSetTimeout(r, 2));
+      await settle();
+    }
+  }
+  /** Mounts, fakes the page in the frame, asks for the export, and lets the
+   *  page load: the export waits for it, and only then asks the frame. */
+  async function mountAsked(platform: string, page: (frame: HTMLIFrameElement) => unknown) {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    // A notice of an earlier case lives as long as its own warning: let it end,
+    // and take whatever it left on the screen, before this case can answer for it.
+    await mount([["page.html", "notes.md"]]);
+    // The live buffer arrives after the first paint and is pushed to the frame
+    // with a debounce: the frame only settles into its final address after that.
+    await wait(400);
+    const frame = frameOf();
+    page(frame);
+    picked = "/home/me/page.pdf";
+    await WAYS["the menu of the toolbar"]();
+    await settle(1000);
+    fireEvent.load(frameOf());
+    // The export looks at the page again every 50ms.
+    await wait(100);
+    await messages();
+    return frame;
+  }
+
+  it("the page prints by the paper window, and the export is not over before the dialog ends", async () => {
+    let sent: unknown[] = [];
+    await mountAsked("MacIntel", (f) => { sent = fakeFrame(f); });
+    // The frame is asked where it is, and never told to print itself.
+    expect(sent).toEqual(["markdraw-print", "where"]);
+    expect(paper.prepared.map((each) => each.address)).toEqual([frameOf().src]);
+    expect(paper.prepared[0]!.waitMs).toBeGreaterThan(0);
+    paper.answer!("loaded");
+    await settle();
+    expect(paper.dialogs).toHaveLength(1);
+    expect(calls("print_webview")).toEqual([]);
+    // A second request does not begin with the dialog on the screen.
+    await WAYS["the menu of the toolbar"]();
+    expect(paper.prepared).toHaveLength(1);
+    expect(paper.dialogs).toHaveLength(1);
+    paper.dialogs[0]!.done();
+    await settle();
+    // The paper is given up once, even after a print: the system answers a
+    // cancel that comes too late with nothing.
+    expect(paper.cancels).toBe(1);
+    expect(toasts()).not.toContain("printed as source text");
+    expect(toasts()).not.toContain("is not complete");
+  }, TIMEOUT);
+
+  it("the page that a link led the frame to is the one the paper opens, part of the address with it", async () => {
+    await mountAsked("MacIntel", (f) => fakeFrame(f, "markdraw-preview://r0/other/page.html#part"));
+    expect(paper.prepared.map((each) => each.address)).toEqual(["markdraw-preview://r0/other/page.html#part"]);
+    paper.answer!("loaded");
+    await settle();
+    paper.dialogs[0]!.done();
+    await settle();
+    expect(calls("print_webview")).toEqual([]);
+    expect(toasts()).not.toContain("printed as source text");
+    expect(toasts()).not.toContain("is not complete");
+  }, TIMEOUT);
+
+  it.each([
+    ["another scheme", "https://evil.test/page.html"],
+    ["another folder", "markdraw-preview://other/page.html"],
+    ["no address at all", "not an address"],
+  ])("a page that answers %s: the address of the frame is the one opened", async (_name, answer) => {
+    await mountAsked("MacIntel", (f) => fakeFrame(f, answer));
+    expect(paper.prepared.map((each) => each.address)).toEqual([frameOf().src]);
+    paper.answer!("loaded");
+    await settle();
+    paper.dialogs[0]!.done();
+    await settle();
+    expect(calls("print_webview")).toEqual([]);
+  }, TIMEOUT);
+
+  it("a site in the frame that answers as a page of the folder is not asked: the source is printed", async () => {
+    let sent: unknown[] = [];
+    await mountAsked("MacIntel", (f) => { sent = fakeFrame(f, new URL("other.html", f.src).href, "https://site.test"); });
+    await wait(600);
+    expect(sent).toEqual([]);
+    expect(paper.prepared).toEqual([]);
+    expect(calls("print_webview")).toHaveLength(1);
+    expect(toasts()).toContain("is printed as source text");
+  }, TIMEOUT);
+
+  it("a page of the web in the frame does not answer: its source is printed, with the notice", async () => {
+    const sent: unknown[] = [];
+    await mountAsked("MacIntel", (f) => {
+      vi.spyOn(Object.getPrototypeOf(f) as object, "contentWindow", "get").mockReturnValue({
+        postMessage: (message: unknown) => { sent.push(message); },
+      } as unknown as Window);
+    });
+    await wait(600);
+    expect(sent).toEqual(["markdraw-print"]);
+    expect(paper.prepared).toEqual([]);
+    expect(calls("print_webview")).toHaveLength(1);
+    expect(toasts()).toContain("is printed as source text");
+  }, TIMEOUT);
+
+  it("a paper that answers that an image is missing says it, and the dialog comes anyway", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    paper.answer!("missing");
+    await wait(100);
+    await messages();
+    await wait(20);
+    expect(toasts()).toContain("could not be loaded: images");
+    expect(paper.dialogs).toHaveLength(1);
+    paper.dialogs[0]!.done();
+    await settle();
+    expect(calls("print_webview")).toEqual([]);
+  }, TIMEOUT);
+
+  it("the page made again while the paper prepares: cancel, and the paper is asked again", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    expect(paper.prepared).toHaveLength(1);
+    fireEvent.load(frameOf());
+    await wait(60);
+    expect(paper.cancels).toBe(1);
+    expect(paper.dialogs).toEqual([]);
+    await messages();
+    expect(paper.prepared).toHaveLength(2);
+    paper.answer!("loaded");
+    await settle();
+    paper.dialogs[0]!.done();
+    await settle();
+    // The cancelled paper and the printed one: each is given up once.
+    expect(paper.cancels).toBe(2);
+    expect(calls("print_webview")).toEqual([]);
+    expect(toasts()).not.toContain("printed as source text");
+    expect(toasts()).not.toContain("Nothing was exported");
+  }, TIMEOUT);
+
+  it("a slow cancel ends before the paper is asked again: late, it would close the new one", async () => {
+    let end!: () => void;
+    await mountAsked("MacIntel", fakeFrame);
+    paper.slowCancel = new Promise((done) => { end = done; });
+    fireEvent.load(frameOf());
+    await wait(60);
+    await messages();
+    await wait(600);
+    expect([paper.cancels, paper.prepared.length]).toEqual([1, 1]);
+    end();
+    await wait(60);
+    await messages();
+    expect([paper.cancels, paper.prepared.length]).toEqual([1, 2]);
+    paper.answer!("loaded");
+    await settle();
+    paper.dialogs[0]!.done();
+    await settle();
+  }, TIMEOUT);
+
+  it("another document comes while the notice of what is missing is drawn: nothing is printed", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    paper.answer!("missing");
+    await vi.waitFor(() => expect(toasts()).toContain("could not be loaded: images"), { interval: 1 });
+    await click(paneAt(0).querySelectorAll<HTMLElement>(".tab-bar-item")[1]!);
+    await wait(100);
+    await messages();
+    expect(paper.dialogs).toEqual([]);
+    expect(calls("print_webview")).toEqual([]);
+    expect(toasts()).toContain("Nothing was exported");
+    expect(paper.cancels).toBe(1);
+  }, TIMEOUT);
+
+  it("another document comes to the pane while the paper prepares: cancel, nothing is printed, and the person is told", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    expect(paper.prepared).toHaveLength(1);
+    await click(paneAt(0).querySelectorAll<HTMLElement>(".tab-bar-item")[1]!);
+    await wait(60);
+    await messages();
+    await wait(20);
+    expect(paper.cancels).toBe(1);
+    expect(paper.dialogs).toEqual([]);
+    expect(calls("print_webview")).toEqual([]);
+    expect(toasts()).toContain("Nothing was exported");
+  }, TIMEOUT);
+
+  it("a paper that did not open: the source is printed, with the notice, and it is given up", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    paper.answer!(new Error("the paper did not open"));
+    await wait(100);
+    await messages();
+    await wait(20);
+    expect(paper.dialogs).toEqual([]);
+    expect(calls("print_webview")).toHaveLength(1);
+    expect(toasts()).toContain("is printed as source text");
+    expect(paper.cancels).toBe(1);
+  }, TIMEOUT);
+
+  it("a paper that cannot print: the source is printed, with the notice", async () => {
+    await mountAsked("MacIntel", fakeFrame);
+    paper.answer!("loaded");
+    await settle();
+    paper.dialogs[0]!.fail(new Error("this macOS cannot print the page"));
+    await wait(100);
+    await messages();
+    await wait(20);
+    expect(calls("print_webview")).toHaveLength(1);
+    expect(toasts()).toContain("is printed as source text");
+  }, TIMEOUT);
+
+  it("on Linux the page still prints itself: no paper command is ever asked", async () => {
+    const sent: unknown[] = [];
+    await mountAsked("Linux x86_64", (f) => {
+      vi.spyOn(Object.getPrototypeOf(f) as object, "contentWindow", "get").mockReturnValue({
+        postMessage: (message: unknown, _to: string, [port]: [MessagePort]) => {
+          sent.push(message);
+          port.onmessage = (event) => {
+            sent.push(event.data);
+            if (event.data === "images") port.postMessage("loaded");
+          };
+          port.postMessage("ready");
+        },
+      } as unknown as Window);
+    });
+    await wait(60);
+    await messages();
+    await wait(20);
+    expect(sent).toEqual(["markdraw-print", "images", "print"]);
+    expect(paper.prepared).toEqual([]);
+    expect(paper.dialogs).toEqual([]);
+    expect(calls("print_webview")).toEqual([]);
+    expect(toasts()).not.toContain("printed as source text");
+    expect(toasts()).not.toContain("is not complete");
   }, TIMEOUT);
 });

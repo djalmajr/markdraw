@@ -42,7 +42,7 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use tauri::http::{Request, Response};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, Url};
 
 /// The custom URI scheme. App-namespaced to avoid collisions; the frontend adds
 /// the file to the address that `origin` makes with it.
@@ -151,6 +151,49 @@ impl HtmlPreviewState {
     fn is_key(&self, file: &Path) -> bool {
         let is_key = |key| crate::safe_write::is_same_file(file, key);
         self.key_file.get().is_some_and(|key| is_key(key))
+    }
+
+    /// Whether `address` is a page this app serves RIGHT NOW, and its canonical
+    /// origin. Every part is checked, because a stranger can hand an address
+    /// out and the print of a stranger's page prints a stranger's page: the
+    /// scheme is the registered one (the engine writes it in lower case, and on
+    /// Windows the name sits inside the host), the host is exactly one token
+    /// registered in this session, and there is no user, no password and no
+    /// port to smuggle anything in. The whole origin, the way `origin` writes
+    /// it, comes back.
+    pub fn registered(&self, address: &str, windows: bool) -> Option<String> {
+        let url = Url::parse(address).ok()?;
+        // On Windows the page is served as a plain `http` host; elsewhere the
+        // custom scheme carries the token itself.
+        if url.scheme() != if windows { "http" } else { SCHEME } {
+            return None;
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+            return None;
+        }
+        let host = url.host_str()?;
+        // The address as the page really has it (`origin`'s own form): on
+        // Windows the scheme is a label inside the host, and a second label
+        // in there is somebody else's host; elsewhere the host is the token
+        // alone — a host with dots fails the lookup below all the same.
+        let token = match windows {
+            true => host
+                .strip_prefix(SCHEME)?
+                .strip_prefix('.')?
+                .strip_suffix(WINDOWS_HOST_END)?,
+            false => host,
+        };
+        if token.is_empty() || token.contains('.') {
+            return None;
+        }
+        // The token must be one of a folder registered in this session: a
+        // well-formed stranger prints nothing.
+        self.inner
+            .lock()
+            .unwrap()
+            .by_token
+            .contains_key(token)
+            .then(|| origin(token, windows))
     }
 
     fn token(&self, dir: &Path) -> Result<String, String> {
@@ -530,6 +573,11 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// the time. What did not come by then is stopped with the rest. Videos, frames and
 /// fonts are not waited for.
 ///
+/// A link inside the page can have led the frame to another page, and what prints
+/// is what is on the screen: asked (`where`), the page answers with the address it
+/// is at, part included. The app believes it only as an address of its own scheme
+/// and host, and it is what a paper window of its own opens (macOS, `print_page.rs`).
+///
 /// An image that was stopped stays broken, so after the paper each one that was asked
 /// for waits for the screen again, with the address that it has by then. The one that
 /// counts is what was on its way right before the stop: an image that came can have got
@@ -542,7 +590,8 @@ document.currentScript.remove();\
 window.addEventListener('message',function(e){\
 if(e.source!==app||app===window||e.data!=='markdraw-print'||!e.ports[0])return;\
 e.stopImmediatePropagation();var port=e.ports[0];\
-port.onmessage=function(e){if(e.data==='images')images(port);else{\
+port.onmessage=function(e){var word=e.data;if(word==='images')images(port);else if(word==='where'){\
+port.postMessage(String(location.href))}else{\
 var all=asked.splice(0).map(function(image){return{image:image,cut:busy(image)}});\
 stop();print();all.forEach(back)}};\
 port.postMessage('ready')},true);\
@@ -1090,6 +1139,73 @@ mod tests {
         assert_eq!(query_param("v=1", "am-entry"), None);
     }
 
+    /// The address `print_page` may print: `page_access` asks it, and a wrong
+    /// answer here puts a stranger's page on the paper.
+    #[test]
+    fn registered_wants_a_serving_token_and_nothing_smuggled() {
+        let state = HtmlPreviewState::default();
+        state
+            .inner
+            .lock()
+            .unwrap()
+            .by_token
+            .insert("0a1b".to_string(), PathBuf::from("/srv"));
+        // A page of a registered folder, on each system, in the form the page
+        // really has it (`origin`'s own).
+        assert_eq!(
+            state.registered("markdraw-preview://0a1b/page.html?v=1", false),
+            Some("markdraw-preview://0a1b".to_string())
+        );
+        assert_eq!(
+            state.registered(
+                "http://markdraw-preview.0a1b.preview.localhost/page.html",
+                true
+            ),
+            Some("http://markdraw-preview.0a1b.preview.localhost".to_string())
+        );
+        // Mutation: accepting any well-formed token printed a page the app
+        // never registered — a stranger's address, served as a 404.
+        assert_eq!(
+            state.registered("markdraw-preview://dead/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.dead.preview.localhost/", true),
+            None
+        );
+        // Smuggled parts of an address: no port, no user, no other scheme.
+        assert_eq!(
+            state.registered("markdraw-preview://0a1b:81/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("markdraw-preview://u@0a1b/page.html", false),
+            None
+        );
+        assert_eq!(
+            state.registered("https://markdraw-preview.0a1b.preview.localhost/", true),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.preview.localhost:81/", true),
+            None
+        );
+        // The host of the wrong system, and hosts that only look the part.
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.preview.localhost/", false),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.0a1b.x.preview.localhost/", true),
+            None
+        );
+        assert_eq!(
+            state.registered("http://markdraw-preview.preview.localhost/", true),
+            None
+        );
+        assert_eq!(state.registered("not an address", false), None);
+    }
+
     #[test]
     fn effective_rel_prefers_path_then_entry_then_index() {
         // A real path wins even when an am-entry is present.
@@ -1320,6 +1436,25 @@ mod tests {
             assert!(ours < out.find("own()").unwrap(), "{out}");
             assert_eq!(out.matches("own()").count(), 1);
         }
+    }
+
+    /// The paper window of a Mac opens the page that is on the screen: asked
+    /// `where`, the listener answers with its own address, and only that and
+    /// `images` keep the page from printing.
+    #[test]
+    fn the_print_listener_answers_where_with_its_own_address() {
+        let out = inject_preview_chrome("<!doctype html><p>x</p>");
+        let handler = &out[out.find("port.onmessage").expect("no handler")..];
+        // Mutation: routing `where` to the print branch leaves the paper without
+        // an address of the screen; answering it after the print is answering a
+        // page that already stopped.
+        assert!(handler.contains("word==='images')images(port)"), "{handler}");
+        assert!(handler.contains("word==='where'"), "{handler}");
+        assert!(handler.contains("port.postMessage(String(location.href))"), "{handler}");
+        assert!(
+            handler.find("port.postMessage(String(location.href))") < handler.find("stop();print()"),
+            "the answer comes after a print: {handler}"
+        );
     }
 
     #[test]

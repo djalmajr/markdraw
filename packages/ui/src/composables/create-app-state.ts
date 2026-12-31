@@ -230,9 +230,21 @@ interface AppStateConfig {
   convertMarkdown: (opts: ConvertOptions) => Promise<ConvertResult>;
   getStoredTheme: () => ThemeMode;
   printPage?: () => void | Promise<void>;
-  /** `window.print()` inside a frame prints that frame. Without it, a `.html`
-   *  file in the preview is printed as its source. */
+  /** A `.html` file in the preview goes to the paper by its frame: the frame
+   *  prints itself, or the host prints the page again with `pagePaper`. Without
+   *  it, the file is printed as its source. */
   printsFrames?: boolean;
+  /** The host prints the page of a `.html` file in a window of its own, where
+   *  the frame cannot: `prepare` opens the address and says what its pictures
+   *  did, `run` opens the dialog of the system and ends when the dialog ends,
+   *  `cancel` gives up a paper that will not be printed. The desktop app gives
+   *  it on a Mac, whose WebKit gives `window.print()` to a delegate that wry
+   *  does not have (`print_page.rs`). */
+  pagePaper?: {
+    prepare(address: string, waitMs: number): Promise<"loaded" | "missing">;
+    run(): Promise<void>;
+    cancel(): Promise<void>;
+  };
   /** Asks the person for a place and copies the file there. A host that shows PDFs
    *  gives it, and then a PDF is copied where another document is printed. */
   saveFileCopy?: (file: FileToCopy) => Promise<void>;
@@ -2472,19 +2484,28 @@ export function createAppState(config: AppStateConfig) {
 
   /** The page of a `.html` file, which prints itself. */
   interface PrintingPage {
-    /** Lets load the images that wait for the screen, and waits for all of them. */
+    /** Lets load the images that wait for the screen, and waits for all of them.
+     *  With a `pagePaper`: the paper opens the page again, and this waits for it. */
     images(deadline: number, stopped: () => boolean): Promise<"loaded" | "missing" | "left">;
-    /** False: the page is not there any more. */
-    print(): boolean;
+    /** False: the page is not there any more. With a `pagePaper`: the answer of
+     *  the dialog, and it may take: the export is not over before the dialog is. */
+    print(): boolean | Promise<boolean>;
+    /** With a `pagePaper`: this paper was prepared and will not be printed. It
+     *  is given up here, once, whoever leaves and whatever came before. */
+    release?(): Promise<void>;
   }
 
-  /** Asks the page of a `.html` file to print itself: only the frame can start
+  /** The page of a `.html` file, which prints itself: only the frame can start
    *  it, and what listens there is ours (`html_preview.rs`). Null when nobody
    *  answers, as in a page of the web that a link opened in the frame.
    *
    *  The page can change what our script does there, so nothing that it says is
    *  believed: the time is counted here, and the worst that an answer can do is
-   *  to take the notice of the images away, or to put it there. */
+   *  to take the notice of the images away, or to put it there. With a
+   *  `pagePaper`, the page is also asked where it is now: a link inside it can
+   *  have led the frame to another page, and what is printed is what is on the
+   *  screen. An answer of another scheme or host than the frame's is not the
+   *  page the app loaded, and the frame's own address is used. */
   function printFrame(frame: HTMLIFrameElement): Promise<PrintingPage | null> {
     return new Promise((resolve) => {
       const { port1, port2 } = new MessageChannel();
@@ -2497,36 +2518,104 @@ export function createAppState(config: AppStateConfig) {
       let reloaded = false;
       const isGone = () => reloaded || !frame.isConnected;
       let hear: ((answer: unknown) => void) | undefined;
-      const page: PrintingPage = {
-        images: (deadline, stopped) => new Promise((done) => {
-          const end = (result: "loaded" | "missing" | "left") => {
-            clearTimeout(limit);
-            clearInterval(look);
-            hear = undefined;
-            done(result);
+      const paper = config.pagePaper;
+      // What the paper opens: the frame's address, or the one the page answered.
+      let address = frame.src;
+      // One `cancel` for this paper. Whoever comes after waits for its end: one that
+      // came late would close the paper of the next round.
+      let givenUp: Promise<void> | undefined;
+      const giveUp = () => (givenUp ??= paper!.cancel().catch(() => {}));
+      const page: PrintingPage = paper
+        ? {
+            images: (deadline, stopped) => new Promise((done, failed) => {
+              let ended = false;
+              const stop = () => {
+                ended = true;
+                clearInterval(look);
+                clearTimeout(safety);
+              };
+              // The paper of a page that is gone, or of a document that is not
+              // this one any more, is nobody's: it is given up before the answer.
+              const look = setInterval(() => {
+                if (!ended && (isGone() || stopped())) { stop(); void giveUp(); done("left"); }
+              }, 50);
+              const waiting = Math.max(MIN_ANSWER_MS, deadline - performance.now());
+              // `prepare` answers by its own cap plus a grace: one that is lost
+              // on the way is a paper that did not open.
+              const safety = setTimeout(() => { stop(); void giveUp(); failed(new Error("the paper never answered")); }, waiting + 1_500);
+              paper.prepare(address, waiting).then(
+                (word) => { if (!ended) { stop(); done(word); } },
+                () => { if (!ended) { stop(); void giveUp(); failed(new Error("the paper did not open")); } },
+              );
+            }),
+            // The dialog of the system is the print: it answers when the dialog
+            // ends, printed or cancelled, and with it the export. A cancelled
+            // dialog is this same ending: the person gets nothing else.
+            print: async () => {
+              try {
+                await paper.run();
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            // Given up once, whoever leaves and whatever came before: after a
+            // print it is this same call, and the paper is already gone.
+            release: giveUp,
+          }
+        : {
+            images: (deadline, stopped) => new Promise((done) => {
+              const end = (result: "loaded" | "missing" | "left") => {
+                clearTimeout(limit);
+                clearInterval(look);
+                hear = undefined;
+                done(result);
+              };
+              const limit = setTimeout(() => end("missing"), Math.max(MIN_ANSWER_MS, deadline - performance.now()));
+              const look = setInterval(() => { if (isGone() || stopped()) end("left"); }, 50);
+              hear = (answer) => { if (answer === "loaded" || answer === "missing") end(answer); };
+              port1.postMessage("images");
+            }),
+            print: () => {
+              if (isGone()) return false;
+              port1.onmessage = null;
+              port1.postMessage("print");
+              return true;
+            },
           };
-          const limit = setTimeout(() => end("missing"), Math.max(MIN_ANSWER_MS, deadline - performance.now()));
-          const look = setInterval(() => { if (isGone() || stopped()) end("left"); }, 50);
-          hear = (answer) => { if (answer === "loaded" || answer === "missing") end(answer); };
-          port1.postMessage("images");
-        }),
-        print: () => {
-          if (isGone()) return false;
-          port1.onmessage = null;
-          port1.postMessage("print");
-          return true;
-        },
-      };
       // It prints only when it is told to: with the answer in hand, the source is
       // never printed too.
       port1.onmessage = () => {
         clearTimeout(timer);
         frame.addEventListener("load", () => { reloaded = true; }, { once: true });
-        port1.onmessage = ({ data }) => hear?.(data);
-        resolve(page);
+        let fell: ReturnType<typeof setTimeout> | undefined;
+        const settle = () => {
+          clearTimeout(fell);
+          port1.onmessage = ({ data }) => hear?.(data);
+          resolve(page);
+        };
+        if (!paper) { settle(); return; }
+        // The paper is of what is on the screen, and the frame may not be where
+        // the app put it: the page answers where it is, with the part of the
+        // address it shows. What it says counts only as an address of the same
+        // scheme and host as the frame's: else the frame's own is used.
+        port1.onmessage = ({ data }) => {
+          try {
+            const at = new URL(String(data));
+            const from = new URL(frame.src);
+            if (at.protocol === from.protocol && at.host === from.host) address = at.href;
+          } catch { /* the page answers an address that is nobody's */ }
+          settle();
+        };
+        port1.postMessage("where");
+        // A page that keeps the answer is printed where the app put it.
+        fell = setTimeout(settle, MIN_ANSWER_MS);
       };
-      // Nothing in the message is a secret, and the frame can be anywhere.
-      frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
+      // Nothing in the message is a secret, and the frame can be anywhere. With a paper,
+      // the answer names what is opened there: only a page of the same folder gets the
+      // question, for a site that a link opened in the frame could name a file of it.
+      const to = paper ? frame.src.replace(/^([^:]+:\/\/[^/?#]*).*$/s, "$1") : "*";
+      frame.contentWindow!.postMessage("markdraw-print", to, [port2]);
     });
   }
 
@@ -2558,6 +2647,7 @@ export function createAppState(config: AppStateConfig) {
       closeWaitingToast?.();
       closeWaitingToast = undefined;
     };
+    let page: PrintingPage | null = null;
     try {
       // Read now: the pane can show another file before the dialog is answered.
       const pdf = pdfToCopy();
@@ -2586,17 +2676,26 @@ export function createAppState(config: AppStateConfig) {
         showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
       const deadline = performance.now() + EXPORT_WAIT_MS;
       let missing: Set<Pending>;
-      let page: PrintingPage | null;
       // Again when the page is made again meanwhile: with a text typed during the
       // wait, or with an address that is held back now, when there is no page.
       for (;;) {
+        // A paper from a round that was not printed is given up before another
+        // is asked: one cancel for each paper that goes to no printer.
+        await page?.release?.();
         page = null;
         missing = await untilReady(onPaper, gone, deadline);
         if (gone()) break;
         for (const what of await failedOnPaper(onPaper())) missing.add(what);
         const frame = frameOf();
         page = frame ? await printFrame(frame) : null;
-        const images = await page?.images(deadline, gone);
+        let images: "loaded" | "missing" | "left" | null = null;
+        try {
+          images = (await page?.images(deadline, gone)) ?? null;
+        } catch {
+          // The paper did not come: the source is printed, as for a page that
+          // does not answer. What the paper left behind is given up below.
+          page = null;
+        }
         // A page that makes itself again without a pause does not hold the paper.
         if (images === "left" && !gone() && performance.now() < deadline) continue;
         if (images && images !== "loaded") missing.add("images");
@@ -2619,13 +2718,22 @@ export function createAppState(config: AppStateConfig) {
         await showExportToast({ title: m.export_missing_title({ name }), description: m.export_missing_description({ what }), variant: "warning", duration: 15_000 });
         // A page that prints itself holds the screen: the notice is drawn first.
         if (showsPage(asked)) await new Promise((resolve) => setTimeout(resolve, 50));
+        if (gone()) {
+          await tellLeft();
+          return;
+        }
       }
       let source: string | null = null;
       if (showsPage(asked)) {
-        if (page?.print()) return;
-        // It was made again, or ended loading, while the notice was drawn.
-        const frame = page && frameOf();
-        if (frame && (await printFrame(frame))?.print()) return;
+        // With a `pagePaper` this waits for the dialog: the export is not over
+        // while it is on the screen, and no second one begins behind it.
+        if (await page?.print()) return;
+        // It was made again, or ended loading, while the notice was drawn. With a
+        // paper, the one that failed is gone with it, and the source goes as the
+        // one of a page that does not answer.
+        const frame = page && !config.pagePaper ? frameOf() : null;
+        const again = frame ? await printFrame(frame) : null;
+        if (again && await again.print()) return;
         if (gone()) {
           await tellLeft();
           return;
@@ -2644,6 +2752,8 @@ export function createAppState(config: AppStateConfig) {
       // the style sheet, which do not depend on when the paper is drawn.
       await config.printPage?.();
     } finally {
+      // Every way out that did not print: the prepared paper is given up, once.
+      await page?.release?.();
       waited();
       exportingPdf = false;
     }
