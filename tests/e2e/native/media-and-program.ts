@@ -57,7 +57,9 @@ async function inDocument(app: App): Promise<string> {
   const must = CLIPS.indexOf(MUST);
   await until(`${MUST} to play in the document`, 20_000, async () => { const all = await seen(); return all[must]!.time > 0.2 && all[must]!.width > 0; })
     .catch(async (error) => { throw new Error(`${(error as Error).message}; ${JSON.stringify(await seen())}`); });
-  return (await seen()).map((each, i) => `${CLIPS[i]} ${each.time > 0.2 ? "plays" : `does not (${each.error})`}`).join(", ");
+  // The other one is told as it is: it gets the time to start, or to say its error.
+  await until("the other clip", 10_000, async () => (await seen()).every((each) => each.time > 0.2 || each.error)).catch(() => {});
+  return (await seen()).map((each, i) => `${CLIPS[i]} ${each.time > 0.2 ? "plays" : `does not (${each.error || "no error, and it never moved"})`}`).join(", ");
 }
 
 async function inPage(app: App): Promise<string> {
