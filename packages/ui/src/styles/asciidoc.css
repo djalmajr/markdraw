@@ -1026,6 +1026,9 @@
   .doc-body .imageblock { page-break-inside: avoid; }
   .doc-body .mermaid { page-break-inside: avoid; }
 
+  /* The rounded corners of an admonition must not cut a wide formula on paper. */
+  .doc-body .admonitionblock { overflow: visible; }
+
   .doc-body a.anchor { display: none; }
 
   /* Only show href for external links */

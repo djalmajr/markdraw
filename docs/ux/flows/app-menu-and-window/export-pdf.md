@@ -15,6 +15,7 @@ coverage:
   - `tests/e2e/tauri/export-open-pdf.e2e.ts`
   - `tests/e2e/tauri/export-whole-document.e2e.ts`
   - `packages/ui/src/styles/print.vtest.ts`
+  - `packages/ui/src/lib/paper-width.vtest.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/core/src/command-palette.ts
@@ -23,6 +24,8 @@ files:
   - packages/ui/src/components/html-preview.tsx
   - packages/ui/src/components/preview.tsx
   - packages/ui/src/styles/index.css
+  - packages/ui/src/styles/asciidoc.css
+  - packages/ui/src/lib/paper-width.ts
   - apps/desktop/src/app.tsx
   - apps/desktop/src-tauri/src/lib.rs
   - apps/desktop/src-tauri/src/html_preview.rs
@@ -61,10 +64,16 @@ Compartilhar um documento pronto como PDF.
 
 A ação não tem um atalho de teclado.
 
-O que é mais largo que a folha se ajusta a ela, sem barra de rolagem: uma tabela sai como com "Wrap tables" ligado, com colunas iguais; uma fórmula quebra depois dos seus operadores; uma imagem em tamanho original e um diagrama encolhem; links e valores longos das propriedades quebram.
+O que é mais largo que a folha se ajusta a ela, sem barra de rolagem:
+
+- **Fórmula:** quebra depois dos seus operadores. Uma parte que não tem onde quebrar, como uma fração ou uma matriz, fica menor só ela; o texto do documento mantém o tamanho.
+- **Tabela:** cada coluna recebe o que precisa, e uma palavra curta não quebra. Quando nem as palavras mais longas cabem juntas, as colunas pequenas ficam inteiras e as grandes dividem o resto da folha. Uma fórmula numa célula cabe na coluna dela. Uma tabela com mais de 100 colunas ou 20.000 células sai com colunas iguais.
+- **Imagem em tamanho original e diagrama:** encolhem, também um desenho do Kroki cujo SVG não tem `viewBox`.
+- **Links e valores longos das propriedades:** quebram.
+
+Com a tela dividida, cada documento se ajusta ao seu painel.
 
 ## O que ainda não sai inteiro
-- **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe para ela caber, até cerca de dois terços do tamanho do texto. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. Com a tela dividida, o que passar do próprio painel fica escondido pelo outro. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
 - **Uma caixa com rolagem própria**, escrita em HTML no documento ou dentro de um arquivo `.html`: sai só a parte visível.
 - **O que não ficou pronto em 5 segundos**: uma imagem sai em branco, e um diagrama da rede (PlantUML e outros do Kroki) sai como "Rendering diagram...". O aviso diz o que faltou.
 
