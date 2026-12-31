@@ -183,7 +183,7 @@ function timelineSvg(id: string) {
 function flowchartSvg(id: string) {
   return `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" viewBox="0 0 168 163">
     <style>#${id} .node rect,#${id} .node circle,#${id} .node ellipse,#${id} .node polygon,#${id} .node path{fill:#fff4dd;stroke:hsl(40.5882352941, 60%, 83.3333333333%);stroke-width:1px;}
-#${id} [data-look="neo"].node rect,#${id} [data-look="neo"].cluster rect,#${id} [data-look="neo"].node polygon{stroke:url(#${id}-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}</style>
+#${id} [data-look="neo"].mdraw-node rect,#${id} [data-look="neo"].cluster rect,#${id} [data-look="neo"].node polygon{stroke:url(#${id}-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}</style>
     <marker id="${id}_flowchart-v2-pointEnd-margin" class="marker flowchart-v2" viewBox="0 0 11.5 14" refX="11.5" refY="7" markerUnits="userSpaceOnUse" markerWidth="10.5" markerHeight="14" orient="auto"><path class="arrowMarkerPath" d="M 0 0 L 11.5 7 L 0 14 z"/></marker>
     <g class="node default" data-look="neo"><rect class="basic label-container" x="-76" y="-24" width="152" height="48"/></g>
     <path class="flowchart-link" marker-end="url(#${id}_flowchart-v2-pointEnd-margin)" d="M84,56L84,102"/>
@@ -381,7 +381,7 @@ describe("Preview — Mermaid sob demanda", () => {
       place(block, 10, 50);
       await waitFor(() => expect(block.textContent).toContain("drawn"));
       const styles = Array.from(scroller.querySelectorAll("style"), (style) => style.textContent ?? "");
-      expect(styles.filter((css) => css.includes(".n"))).toHaveLength(sheets);
+      expect(styles.filter((css) => css.includes(".mdraw-n"))).toHaveLength(sheets);
     } finally {
       scroller.remove();
     }
@@ -1228,9 +1228,9 @@ describe("Preview — Mermaid no iframe e exportação", () => {
         expect(svg.id).not.toBe(originalId);
         expect(filter.id).not.toBe(`${originalId}-drop-shadow`);
         const css = svg.querySelector("style")?.textContent;
-        expect(css).toContain(`.${className}:where(#${svg.id}) .section--1 rect`);
+        expect(css).toContain(`.${className}:where(#${svg.id}) .mdraw-section--1 rect`);
         expect(css).toContain(`filter:url(#${filter.id})`);
-        expect(css).toContain(`.${className}:where(#${svg.id}) .section--1 text`);
+        expect(css).toContain(`.${className}:where(#${svg.id}) .mdraw-section--1 text`);
         expect(css).toContain(`content: "url(#${originalId}-drop-shadow)"`);
         expect(mermaidCache.classNameFor(mermaidCacheKey(source, "default"))).toBe(className);
       } finally {
@@ -1258,7 +1258,7 @@ describe("Preview — Mermaid no iframe e exportação", () => {
       const sharedStyles = scroller.querySelectorAll("style[data-mermaid-css]");
       expect(sharedStyles).toHaveLength(1);
       const className = sharedStyles[0]!.getAttribute("data-mermaid-css")!;
-      expect(sharedStyles[0]!.textContent).toContain(`.${className} .node rect`);
+      expect(sharedStyles[0]!.textContent).toContain(`.${className} .mdraw-node rect`);
       expect(sharedStyles[0]!.textContent).not.toContain("url(");
       for (const [index, svg] of Array.from(scroller.querySelectorAll("article .mermaid svg")).entries()) {
         const originalId = index === 0 ? ctl.ids[0]! : "cached-flowchart";
@@ -1269,10 +1269,10 @@ describe("Preview — Mermaid no iframe e exportação", () => {
         expect(svg.id).not.toBe(originalId);
         expect(gradient.id).not.toBe(`${originalId}-gradient`);
         expect(marker.id).not.toBe(`${originalId}_flowchart-v2-pointEnd-margin`);
-        expect(css).toContain(`.${className}:where(#${svg.id}) [data-look="neo"].node rect`);
+        expect(css).toContain(`.${className}:where(#${svg.id}) [data-look="neo"].mdraw-node rect`);
         expect(css).toContain(`stroke:url(#${gradient.id})`);
         expect(css).not.toContain("fill:#fff4dd");
-        expect(svg.querySelector(".flowchart-link")?.getAttribute("marker-end")).toBe(`url(#${marker.id})`);
+        expect(svg.querySelector(".mdraw-flowchart-link")?.getAttribute("marker-end")).toBe(`url(#${marker.id})`);
       }
     } finally {
       scroller.remove();

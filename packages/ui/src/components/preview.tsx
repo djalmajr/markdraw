@@ -38,7 +38,7 @@ import { closestInApp } from "../lib/app-elements.ts";
 import { mermaidCache, mermaidCacheKey } from "../lib/mermaid-cache.ts";
 import { ensureMermaidWarm, renderInFrame, retainMermaidFrame, withMermaidLock } from "../lib/mermaid-frame.ts";
 import { createMermaidLazyRenderer, type MermaidLazyRenderer } from "../lib/mermaid-lazy.ts";
-import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepareMermaidSvg, renameMermaidInlineCss, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
+import { formulaClasses, MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prefixSvgClasses, prepareMermaidSvg, renameMermaidInlineCss, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
@@ -82,6 +82,9 @@ function uniqueMermaidIds(svg: string, updateStyleText = true): string {
   // querySelectorAll visits descendants only: the cached SVG's own id must
   // be renamed too, or two insertions of the same SVG share a DOM id.
   const elements = [root, ...Array.from(root.querySelectorAll("*"))];
+  // Also in a browser where the style stays in the SVG.
+  const kept = formulaClasses(root);
+  prefixSvgClasses(root, kept);
   for (const el of elements) {
     const id = el.getAttribute("id");
     if (!id) continue;
@@ -116,7 +119,7 @@ function uniqueMermaidIds(svg: string, updateStyleText = true): string {
     }
     if (updateStyleText && el.localName === "style") {
       const css = el.textContent ?? "";
-      el.textContent = renameMermaidInlineCss(css, ids) ?? replaceReferences(css);
+      el.textContent = renameMermaidInlineCss(css, ids, kept) ?? replaceReferences(css);
     }
   }
   return serialize();

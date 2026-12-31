@@ -4,6 +4,12 @@ const SCOPE_CLASS_PLACEHOLDER = "__mermaid_css_scope__";
 const CSS_FRAGMENT_URL = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?<![\w-])url\(\s*(?:(["'])#([^"'\\\r\n]+)\1|#([^\s()"'\\]+))\s*\)/gi;
 const GROUP_RULE_OPENING = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[^{"'\\])*\{/s;
 export const MERMAID_CSS_CLASS_PREFIX = "mermaid-css-";
+/** Every class of a drawing gets this in its SVG and in its CSS, so none has the name
+ *  of one of the app (`hidden`, `fixed`). */
+const DRAWING_CLASS_PREFIX = "mdraw-";
+/** What names a class in a selector: a class, or an attribute that compares whole names or
+ *  their start. The others are here to be skipped: a text, and an escaped character. */
+const CLASS_IN_SELECTOR = /(\[\s*class\s*[~^|]?=\s*)(["'])((?:\\[^]|(?!\2)[^\\])*)\2|(["'])(?:\\[^]|(?!\4)[^\\])*\4|\.((?:\\[\da-f]{1,6}\s?|\\[^]|[\w\u0080-\uffff-])+)|\\[^]/gi;
 
 function hashCss(text: string): string {
   let hash = 0x811c9dc5;
@@ -16,6 +22,36 @@ function hashCss(text: string): string {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function prefixClass(name: string, kept: ReadonlySet<string>): string {
+  return kept.has(name) || name.startsWith(DRAWING_CLASS_PREFIX) || name.startsWith(MERMAID_CSS_CLASS_PREFIX)
+    ? name
+    : `${DRAWING_CLASS_PREFIX}${name}`;
+}
+
+function prefixClasses(names: string, kept: ReadonlySet<string>): string {
+  return names.replace(/\S+/g, (name) => prefixClass(name, kept));
+}
+
+function prefixSelector(selector: string, kept: ReadonlySet<string>): string {
+  return selector.replace(CLASS_IN_SELECTOR, (all, attribute?: string, quote?: string, names?: string, _text?: string, name?: string) => {
+    if (attribute) return `${attribute}${quote}${prefixClasses(names!, kept)}${quote}`;
+    return name ? `.${prefixClass(name, kept)}` : all;
+  });
+}
+
+/** The classes of the formulas in the labels: their style is the one of the page. */
+export function formulaClasses(root: Element): Set<string> {
+  return new Set(Array.from(root.querySelectorAll(".katex, .katex *"), (el) => Array.from(el.classList)).flat());
+}
+
+/** A name that has the prefix already stays as it is. */
+export function prefixSvgClasses(root: Element, kept: ReadonlySet<string>): void {
+  for (const el of [root, ...Array.from(root.querySelectorAll("[class]"))]) {
+    const names = el.getAttribute("class");
+    if (names) el.setAttribute("class", prefixClasses(names, kept));
+  }
 }
 
 function withCssRules<T>(css: string, visit: (rules: CSSRuleList) => T): T | null {
@@ -31,11 +67,15 @@ function withCssRules<T>(css: string, visit: (rules: CSSRuleList) => T): T | nul
   }
 }
 
-function rewriteRuleSelector(rule: CSSStyleRule, replaceIds: (selector: string) => string): void {
-  // Attribute selectors can contain fragment-looking literals.
-  rule.selectorText = rule.selectorText.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/)
-    .map((part, index) => index % 2 ? part : replaceIds(part))
+/** Attribute selectors can contain fragment-looking literals. */
+function replaceOutsideQuotes(selector: string, replace: (part: string) => string): string {
+  return selector.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/)
+    .map((part, index) => index % 2 ? part : replace(part))
     .join("");
+}
+
+function rewriteRuleSelector(rule: CSSStyleRule, replaceIds: (selector: string) => string): void {
+  rule.selectorText = replaceIds(rule.selectorText);
 }
 
 function rewriteCssRule(rule: CSSRule, replaceIds: (selector: string) => string): string {
@@ -101,12 +141,17 @@ function splitCssRules(
   return { shared: shared.join("\n"), local: local.join("\n") };
 }
 
-export function renameMermaidInlineCss(css: string, ids: ReadonlyMap<string, string>): string | null {
+export function renameMermaidInlineCss(
+  css: string,
+  ids: ReadonlyMap<string, string>,
+  kept: ReadonlySet<string>,
+): string | null {
   const scoped = rewriteCssSelectors(css, (selector) =>
-    selector.replace(/#([\w-]+)/g, (token, id: string) => {
-      const renamed = ids.get(id);
-      return renamed ? `#${renamed}` : token;
-    }),
+    prefixSelector(replaceOutsideQuotes(selector, (part) =>
+      part.replace(/#([\w-]+)/g, (token, id: string) => {
+        const renamed = ids.get(id);
+        return renamed ? `#${renamed}` : token;
+      })), kept),
   );
   return scoped?.replace(CSS_FRAGMENT_URL, (token, _quote, quotedId, bareId) => {
     const id: string | undefined = quotedId ?? bareId;
@@ -150,15 +195,20 @@ export function prepareMermaidSvg(svg: string): {
   const ids = new Set([id, ...Array.from(root.querySelectorAll("[id]"), (element) => element.id)]);
   const idPattern = new RegExp(`#${escapeRegExp(id)}(?![\\w-])`, "g");
   const scopeClass = `.${SCOPE_CLASS_PLACEHOLDER}`;
+  const kept = formulaClasses(root);
+  const withScope = (scope: (selector: string) => string) =>
+    (selector: string) => replaceOutsideQuotes(prefixSelector(selector, kept), scope);
   const parts = withCssRules(rawCss, (rules) =>
     splitCssRules(
       rules,
       ids,
-      (selector) => selector.replace(idPattern, scopeClass),
-      (selector) => selector.replace(idPattern, (scope) => `${scopeClass}:where(${scope})`),
+      withScope((selector) => selector.replace(idPattern, scopeClass)),
+      withScope((selector) => selector.replace(idPattern, (scope) => `${scopeClass}:where(${scope})`)),
     ),
   );
   if (!parts?.shared) return null;
+
+  prefixSvgClasses(root, kept);
 
   const className = `${MERMAID_CSS_CLASS_PREFIX}${hashCss(parts.shared)}`;
   // This part goes to the page without the sanitizer, which takes out of the
