@@ -310,3 +310,49 @@ describe("Toolbar — Window menu label", () => {
     expect(onCloseBehaviorChange).toHaveBeenCalledWith("tray");
   });
 });
+
+describe("Toolbar — Save (MRK-73)", () => {
+  async function saveItemOf(baseElement: HTMLElement): Promise<HTMLElement> {
+    const menu = baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!;
+    fireEvent.click(menu);
+    flush();
+    return vi.waitFor(() => {
+      const found = [...baseElement.querySelectorAll('[role="menuitem"]')].find(
+        (b) => (b.textContent ?? "").trim().startsWith("Save"),
+      );
+      expect(found, "the menu has a Save item").toBeTruthy();
+      return found as HTMLElement;
+    });
+  }
+
+  it("the menu has Save, with the key shown, and it saves", async () => {
+    const onSave = vi.fn();
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onSave={onSave} canSave />);
+    const item = await saveItemOf(baseElement);
+    expect(item.querySelector("kbd"), "the item shows the key").not.toBeNull();
+    expect(item.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.click(item);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("Save is off when there is nothing to save, as the key does nothing then", async () => {
+    const onSave = vi.fn();
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onSave={onSave} canSave={false} />);
+    const item = await saveItemOf(baseElement);
+    expect(item.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(item);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("no Save item where the host has no command to answer", async () => {
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onOpenSettings={() => {}} />);
+    fireEvent.click(baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!);
+    flush();
+    await vi.waitFor(() => expect(baseElement.textContent).toContain("Settings"));
+    expect(
+      [...baseElement.querySelectorAll('[role="menuitem"]')].some(
+        (b) => (b.textContent ?? "").trim().startsWith("Save"),
+      ),
+    ).toBe(false);
+  });
+});

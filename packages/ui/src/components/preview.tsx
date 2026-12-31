@@ -995,6 +995,10 @@ interface PreviewProps {
   resolveMediaSrc?: ResolveMedia;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
+  /** Whether the Ctrl+F pressed now is of THIS preview: its panel holds the
+   *  focus, or the focus is on no panel and this is the pane in use (MRK-73).
+   *  Absent: one pane alone always answers. */
+  ownsFind?: () => boolean;
   /** What the find bar looks for, kept by the pane. */
   search?: SearchState;
   /** Fired after a mouseup over a non-collapsed DOM selection anchored inside
@@ -1343,6 +1347,7 @@ export function Preview(props: PreviewProps) {
       if ((e.ctrlKey || e.metaKey) && e.key === "f") {
         const activeElement = document.activeElement as HTMLElement | null;
         if (closestInApp(activeElement, ".editor-panel")) return;
+        if (props.ownsFind && !props.ownsFind()) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         props.onSearchOpenChange(!props.searchOpen);

@@ -2262,15 +2262,16 @@ export function App() {
     void traySync.sync(showTrayIcon);
   });
 
-  // The words of the export in the native menu, which are set once it is there.
+  // The words of the export in the native menu, which are set once it is there;
+  // Save follows the active document, off when the key would do nothing (MRK-73).
   const [exportMenuItem, setExportMenuItem] = createSignal<Awaited<ReturnType<typeof setupAppMenu>> | null>(null);
   createEffect(
     () => ({
-      item: exportMenuItem(),
+      items: exportMenuItem(),
       text: (useLocale(), state.exportSavesCopy() ? m.save_failed_copy() : m.menu_export_pdf()),
     }),
-    ({ item, text }) => {
-      item?.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
+    ({ items, text }) => {
+      items?.exportItem.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
     },
   );
 
@@ -2328,11 +2329,12 @@ export function App() {
       onToggleToc: gated(() => toggleTocPanel(state)),
       onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
       onFind: gated(() => state.triggerPreviewFind()),
+      onSave: gated(saveActiveDocument),
       // Not gated: `quit` itself never opens a question over another dialog.
       onQuit: () => { void leaving.quit(); },
     })
-      .then((exportItem) => {
-        setExportMenuItem(exportItem);
+      .then((items) => {
+        setExportMenuItem(items);
         return hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined;
       })
       .catch((e) => console.error("Failed to set up app menu:", e));
@@ -3500,7 +3502,10 @@ export function App() {
     if (!anchorEl?.closest(".doc-body")) return false;
     const text = sel.toString();
     if (!text.trim()) return false;
-    state.addPreviewSelectionToContext(text);
+    // The text can be of the pane that is not in use (MRK-410).
+    const index = Number(anchorEl.closest<HTMLElement>("[data-pane-index]")?.dataset.paneIndex ?? Number.NaN);
+    const pane = state.paneManager.panes()[index];
+    state.addPreviewSelectionToContext(text, pane && state.selectionDocOf(pane));
     return true;
   }
 
@@ -4001,6 +4006,32 @@ export function App() {
     void folder.handleEditorSave();
   }
 
+  /** Whether Save has something to do now (MRK-73): the same target the key
+   *  answers to, with something to write — the change of a drawing, a scratch
+   *  document that can pick a place, or an edit of a file whose buffer speaks
+   *  for it. Off otherwise, as the key is mute then. */
+  const canSaveActiveDocument = createMemo(() => {
+    const pane = state.paneManager.activePane();
+    const tab = pane.tabs.getActiveTab();
+    if (!tab) return false;
+    if (fileKind(tab.fileName) === "excalidraw") return true;
+    if (tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)) return true;
+    const entry = pane.selectedFile();
+    if (!entry?.path || entry.path !== tab.filePath || tab.needsLoad) return false;
+    return pane.editorContent() !== pane.savedContent();
+  });
+  createEffect(
+    () => ({
+      items: exportMenuItem(),
+      enabled: canSaveActiveDocument(),
+      text: (useLocale(), m.command_save()),
+    }),
+    ({ items, enabled, text }) => {
+      items?.saveItem.setEnabled(enabled).catch((e) => console.error("Failed to change the app menu:", e));
+      items?.saveItem.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
+    },
+  );
+
   /** The button, the key and the command: opens the second pane, or closes it. The
    *  document it was showing comes to pane 1 when that one shows none (MRK-277).
    *  False when there is nothing to do. */
@@ -4471,6 +4502,8 @@ export function App() {
       onAiSkillsMenuOpen={refreshDiscoveredSkills}
       onSelectAiModel={selectAiModel}
       onOpenSettings={() => setSettingsOpen(true)}
+      onSave={() => saveActiveDocument()}
+      canSave={canSaveActiveDocument()}
       settingsOpen={settingsOpen()}
       settingsSectionRequest={settingsSectionRequest()}
       onSettingsSectionShown={() => setSettingsSectionRequest(undefined)}

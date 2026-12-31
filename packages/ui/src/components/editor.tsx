@@ -237,6 +237,7 @@ export function Editor(props: EditorProps) {
   const [currentMatchIndex, setCurrentMatchIndex] = createSignal(0);
 
   let containerRef: HTMLDivElement | undefined;
+  let scopeRef: HTMLDivElement | undefined;
   let view: EditorView | undefined;
   let lastFindTrigger = untrack(() => props.findTrigger);
   let lastRedoTrigger = untrack(() => props.redoTrigger);
@@ -730,7 +731,10 @@ export function Editor(props: EditorProps) {
       if (e.defaultPrevented || e.isComposing) return;
 
       const active = document.activeElement as HTMLElement | null;
-      const inEditorPanel = !!closestInApp(active, ".editor-panel");
+      // The keys are of THIS pane's editor, not of any pane that has one
+      // (MRK-73): the panel of this component, and the bar it shows.
+      const ownPanel = scopeRef ? closestInApp(scopeRef, ".editor-panel") : null;
+      const inEditorPanel = view?.hasFocus === true || (!!ownPanel && !!active && ownPanel.contains(active));
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && (view?.hasFocus || inEditorPanel)) {
         e.preventDefault();
@@ -755,7 +759,8 @@ export function Editor(props: EditorProps) {
 
     window.addEventListener("keydown", onWindowKeyDown);
     const stopEscape = onEscapeLeft((e) => {
-      if (!props.searchOpen || !closestInApp(document.activeElement, ".editor-panel")) return;
+      const ownPanel = scopeRef ? closestInApp(scopeRef, ".editor-panel") : null;
+      if (!props.searchOpen || !ownPanel || !ownPanel.contains(document.activeElement)) return;
       e.preventDefault();
       closeFind();
     });
@@ -1018,7 +1023,7 @@ export function Editor(props: EditorProps) {
   );
 
   return (
-    <div class="editor-search-scope">
+    <div class="editor-search-scope" ref={scopeRef}>
       <SearchOverlay
         class="search-overlay-editor"
         currentIndex={currentMatchIndex()}

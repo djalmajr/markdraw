@@ -5,11 +5,15 @@ import type { Platform } from "@markdraw/core/keyboard-shortcuts.ts";
 /** Every item the menu creates, by its accelerator or its predefined name. */
 const accelerators: string[] = [];
 const predefined: string[] = [];
+/** The regular items, whole, for the assertions about a single one. */
+const items: { id?: string; text: string; accelerator?: string }[] = [];
 mock.module("@tauri-apps/api/menu", () => ({
   Menu: { new: async () => ({ setAsAppMenu: async () => {} }) },
   MenuItem: {
-    new: async (item: { accelerator?: string }) => {
+    new: async (item: { id?: string; text: string; accelerator?: string }) => {
       if (item.accelerator) accelerators.push(item.accelerator);
+      items.push(item);
+      return { setText: async () => {}, setEnabled: async () => {} };
     },
   },
   PredefinedMenuItem: { new: async ({ item }: { item: string }) => void predefined.push(item) },
@@ -44,6 +48,7 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, "platform");
   accelerators.length = 0;
   predefined.length = 0;
+  items.length = 0;
 });
 
 describe("the keys of the native menu", () => {
@@ -55,6 +60,7 @@ describe("the keys of the native menu", () => {
       await setupAppMenu({
         onOpenFolder: nothing,
         exportPdfState: { handleExportPdf: async () => {} },
+        onSave: nothing,
         onCheckForUpdates: nothing,
         onCloseTab: nothing,
         onEditorMode: nothing,
@@ -82,4 +88,28 @@ describe("the keys of the native menu", () => {
       }
     },
   );
+
+  it("the File menu has Save, with the key of the command and the words of the locale (MRK-73)", async () => {
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
+    const nothing = () => {};
+    const items_ = await setupAppMenu({
+      onOpenFolder: nothing,
+      exportPdfState: { handleExportPdf: async () => {} },
+      onSave: nothing,
+      onCheckForUpdates: nothing,
+      onCloseTab: nothing,
+      onEditorMode: nothing,
+      onToggleSidebar: nothing,
+      onToggleToc: nothing,
+      onThemeChange: nothing,
+      onFind: nothing,
+      onQuit: nothing,
+    });
+    const save = items.find((item) => item.id === "save");
+    expect(save, "the menu has a Save item").toBeDefined();
+    expect(save!.text).toBe("Save");
+    expect(save!.accelerator).toBe("CmdOrCtrl+S");
+    // The host turns the item off and on with the document in use.
+    expect(await items_.saveItem.setEnabled(false)).toBeUndefined();
+  });
 });

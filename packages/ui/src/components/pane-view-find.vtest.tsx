@@ -256,8 +256,11 @@ describe("the search of a pane comes back with it (MRK-78, MRK-117)", () => {
 
   it("each pane and each bar has its own term", async () => {
     const view = mount([{ doc: NOTES, mode: "split" }, { doc: OTHER, mode: "split" }]);
-    view.state.setEditorSearchOpen(true);
-    view.state.setPreviewSearchOpen(true);
+    // MRK-73: the bars open per pane; each pane's own bar takes the term typed on it.
+    for (const pane of view.panes) {
+      pane.editorSearch.setOpen(true);
+      pane.previewSearch.setOpen(true);
+    }
     flush();
     type("editor", "one");
     type("preview", "two");
@@ -494,16 +497,19 @@ describe("Escape closes the bar of the preview from anywhere in the pane (MRK-77
   it("a split: only the pane with the focus answers", async () => {
     const view = mount([{ doc: NOTES, mode: "preview" }, { doc: OTHER, mode: "edit" }]);
     await search(view, "preview", "needle");
+    // MRK-73: the bar is of its pane; what answers is the bar's own visibility,
+    // read of the pane that has it, not of whichever pane is in use.
+    const openOf = () => !bar("preview", 0).classList.contains("search-overlay-hidden");
     escape(paneAt(1).querySelector(".cm-content")!);
-    expect(isOpen(view)).toBe(true);
+    expect(openOf()).toBe(true);
     fireEvent.mouseDown(paneAt(1));
     flush();
     escape();
-    expect(isOpen(view)).toBe(true);
+    expect(openOf()).toBe(true);
     fireEvent.mouseDown(paneAt(0));
     flush();
     escape();
-    expect(isOpen(view)).toBe(false);
+    expect(openOf()).toBe(false);
   });
 
   it.each([
