@@ -68,15 +68,21 @@ async function pdf(file: string): Promise<{ pages: number; text: string }> {
   return JSON.parse(out);
 }
 
-/** The windows that the app has, also the hidden ones, as the paper is: option 0 lists all. */
-async function appWindows(app: App): Promise<number> {
+/** The sizes of the windows that the process has, also the hidden ones: option 0 lists all. */
+async function sizes(app: App): Promise<string[]> {
   const script = `ObjC.import("CoreGraphics");
     const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0))) ?? [];
-    JSON.stringify(list.filter((w) => w.kCGWindowOwnerPID === ${app.pid} && w.kCGWindowLayer === 0).length);`;
+    JSON.stringify(list.filter((w) => w.kCGWindowOwnerPID === ${app.pid} && w.kCGWindowLayer === 0).map((w) => w.kCGWindowBounds.Width + "x" + w.kCGWindowBounds.Height).sort());`;
   const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "pipe" });
   const out = await new Response(child.stdout).text();
   if (await child.exited !== 0) throw new Error(`the window list failed: ${await new Response(child.stderr).text()}`);
   return JSON.parse(out);
+}
+
+/** The names of the windows that the app knows: the paper is `paper-<n>`. */
+async function names(app: App): Promise<string> {
+  await app.read(`window.__names = ""; window.__TAURI_INTERNALS__.invoke("plugin:window|get_all_windows").then((all) => { window.__names = JSON.stringify(all.map((each) => each.label ?? each)); }, (error) => { window.__names = "no answer: " + error; }); return true;`);
+  return String(await until("the names of the windows", 5_000, () => app.read(`return window.__names;`)));
 }
 
 /** Asks for the export by the menu of the toolbar, and reads the new PDF. */
@@ -136,7 +142,7 @@ async function pagePdf(app: App): Promise<string> {
   });
   await until("the page in the frame", 30_000, () => app.read(`return String(window.__said ?? []).includes("page");`));
 
-  const windows = await appWindows(app);
+  const start = await sizes(app);
   // The export by the action of the app: the page goes on the paper.
   const first = await exportPage(app);
   if (first.pages < 2) throw new Error(`the page of a table of three sheets came with ${first.pages} sheet(s)`);
@@ -146,6 +152,10 @@ async function pagePdf(app: App): Promise<string> {
   for (const not of ["ONLY ON SCREEN", "<!doctype", "<td>"]) {
     if (first.text.includes(not)) throw new Error(`the PDF has "${not}" it must not have`);
   }
+
+  await until("the first paper to close", 10_000, async () => (await names(app)) === '["main"]');
+  await Bun.sleep(1_000);
+  const afterFirst = await sizes(app);
 
   // The link, with the real mouse: a script's click never gets into the frame.
   await mouse(await inFrame(app, 0.3, 0.08));
@@ -157,8 +167,13 @@ async function pagePdf(app: App): Promise<string> {
   const again = await exportPage(app);
   if (!again.text.includes("SECOND PAGE TEXT")) throw new Error("the second export came without the page");
 
-  // Nothing of the paper is left, not even hidden.
-  await until(`the ${windows} window(s) of before`, 10_000, async () => (await appWindows(app)) <= windows);
+  // Nothing of the paper is left, not even hidden. macOS makes windows of its own for the
+  // first print and keeps them: from then on there is not one more for each paper.
+  await until("only the window of the app", 10_000, async () => (await names(app)) === '["main"]')
+    .catch(async (error) => { throw new Error(`${(error as Error).message}; the windows are ${await names(app)}`); });
+  await until("no window more than after the first paper", 10_000, async () => (await sizes(app)).length <= afterFirst.length)
+    .catch(async (error) => { throw new Error(`${(error as Error).message}; start ${start}; first ${afterFirst}; now ${await sizes(app)}`); });
+  console.log(`  windows: start ${start}; after the first paper ${afterFirst}; at the end ${await sizes(app)}`);
   // The app ends by itself, as always.
   await askToEnd(app.pid);
   const ms = await app.ends();
