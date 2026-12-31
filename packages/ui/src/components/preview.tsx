@@ -1993,7 +1993,8 @@ export function Preview(props: PreviewProps) {
         toc.remove();
       }
 
-      props.onTocChange(!!toc);
+      // The outline on the screen is of the pane that is active.
+      if (tocContainer) props.onTocChange(!!toc);
 
       // Set up collapse toggles and scroll tracking
       cleanupToc?.();

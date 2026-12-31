@@ -152,8 +152,8 @@ describe("bugbash MRK-130 #6 Outline follows the active tab", () => {
         .poll(async () => (await tabNames(tauri)).sort(), { timeout: 10_000 })
         .toEqual(["guide.adoc", "notes.md"]);
       await expectOutline(tauri, [
-        // "= Sample guide" is the AsciiDoc DOCUMENT title (level 0):
-        // Asciidoctor's TOC lists sections only, so it is not an entry.
+        // The main title too, as the preview shows it (MRK-266).
+        "Sample guide",
         "First section",
         "Second section",
       ]);
@@ -190,8 +190,8 @@ describe("bugbash MRK-130 #6 Outline follows the active tab", () => {
         .poll(async () => await tabNames(tauri), { timeout: 10_000 })
         .toEqual(["guide.adoc"]);
       await expectOutline(tauri, [
-        // "= Sample guide" is the AsciiDoc DOCUMENT title (level 0):
-        // Asciidoctor's TOC lists sections only, so it is not an entry.
+        // The main title too, as the preview shows it (MRK-266).
+        "Sample guide",
         "First section",
         "Second section",
       ]);
