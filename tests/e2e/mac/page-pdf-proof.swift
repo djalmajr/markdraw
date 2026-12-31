@@ -69,15 +69,18 @@ func makeOuterHTML() -> String {
 }
 
 func makeImagePNG() -> Data {
-    guard let context = CGBitmapContextCreate(
-        200, 200, 8, 0, CGColorSpaceCreateDeviceRGB(),
-        CGImageAlphaInfo.premultipliedLast.rawValue
-    ), let image = {
-        CGContextSetRGBFillColor(context, 214.0 / 255.0, 51.0 / 255.0, 108.0 / 255.0, 1.0)
-        CGContextFillRect(context, CGRect(x: 0, y: 0, width: 200, height: 200))
-        return context.makeImage()
-    }() else { return Data() }
+    guard let context = makeContext(width: 200, height: 200) else { return Data() }
+    context.setFillColor(red: 214.0 / 255.0, green: 51.0 / 255.0, blue: 108.0 / 255.0, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
+    guard let image = context.makeImage() else { return Data() }
     return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) ?? Data()
+}
+
+func makeContext(width: Int, height: Int) -> CGContext? {
+    return CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )
 }
 
 // A real font file from the running Mac, served by the scheme. Returns
@@ -164,11 +167,11 @@ final class ProofNavigationDelegate: NSObject, WKNavigationDelegate {
     var didFailCount = 0
     var decisions: [(url: String, decision: String, targetFrameNil: Bool)] = []
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         didFinishCount += 1
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation, withError error: Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         didFailCount += 1
     }
 
@@ -222,15 +225,12 @@ func renderPage(_ page: PDFPage) -> NSBitmapImageRep? {
     let bounds = page.bounds(for: .mediaBox)
     let width = max(1, Int(bounds.width * 0.5))
     let height = max(1, Int(bounds.height * 0.5))
-    guard let cgContext = CGBitmapContextCreate(
-        width, height, 8, 0, CGColorSpaceCreateDeviceRGB(),
-        CGImageAlphaInfo.premultipliedLast.rawValue
-    ), let context = NSGraphicsContext(cgContext: cgContext, flipped: true) else { return nil }
-    let previous = NSGraphicsContext.current
-    NSGraphicsContext.current = context
-    page.draw(with: .mediaBox, to: NSRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
-    if let previous { NSGraphicsContext.current = previous }
-    guard let image = cgContext.makeImage() else { return nil }
+    guard let context = makeContext(width: width, height: height) else { return nil }
+    context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    context.scaleBy(x: 0.5, y: 0.5)
+    page.draw(with: .mediaBox, to: context)
+    guard let image = context.makeImage() else { return nil }
     return NSBitmapImageRep(cgImage: image)
 }
 
@@ -269,7 +269,7 @@ func analyzePDF(data: Data, id: String, kind: String, method: String, durationMs
     for index in 0..<document.pageCount {
         guard let attributed = document.page(at: index)?.attributedString else { continue }
         attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length)) { attributes, _, _ in
-            if let font = attributes[.font] as? NSFont { fonts.insert(font.familyName) }
+            if let font = attributes[.font] as? NSFont { fonts.insert(font.familyName ?? font.fontName) }
         }
     }
     base["fonts"] = fonts.sorted()
@@ -279,13 +279,12 @@ func analyzePDF(data: Data, id: String, kind: String, method: String, durationMs
     for index in 0..<document.pageCount {
         guard let page = document.page(at: index), let rep = renderPage(page),
               let bitmap = rep.bitmapData else { continue }
-        let bounds = page.bounds(for: .mediaBox)
         var y = 0
         while y < rep.pixelsHigh {
             var x = 0
             while x < rep.pixelsWide {
                 let offset = y * rep.bytesPerRow + x * 4
-                if offset + 3 < bitmap.count {
+                if offset + 3 < rep.bytesPerRow * rep.pixelsHigh {
                     let pixel = [bitmap[offset], bitmap[offset + 1], bitmap[offset + 2], bitmap[offset + 3]]
                     if !backgroundFound && colorMatches(pixel: pixel, target: proofBackgroundRGB) { backgroundFound = true }
                     if !imageFound && colorMatches(pixel: pixel, target: proofImageRGB) { imageFound = true }
@@ -294,7 +293,6 @@ func analyzePDF(data: Data, id: String, kind: String, method: String, durationMs
             }
             y += 15
         }
-        _ = bounds
     }
     base["backgroundFound"] = backgroundFound
     base["imageFound"] = imageFound
@@ -620,11 +618,10 @@ final class Runner {
                 docWindow.close()
             }
             // C-specific check: the outer marker must not be on the paper.
-            if var mutable = result as? [String: Any], let data = try? Data(contentsOf: outURL), let document = PDFDocument(data: data) {
+            if let data = try? Data(contentsOf: outURL), let document = PDFDocument(data: data) {
                 var outerText = ""
                 for index in 0..<document.pageCount { outerText += "\n" + (document.page(at: index)?.string ?? "") }
-                mutable["outerMarkPresent"] = outerText.contains("OUTER-OUTSIDE-FRAME-MARKER-9999")
-                result = mutable
+                result["outerMarkPresent"] = outerText.contains("OUTER-OUTSIDE-FRAME-MARKER-9999")
             }
             attempts.append(result)
             emit(result)
