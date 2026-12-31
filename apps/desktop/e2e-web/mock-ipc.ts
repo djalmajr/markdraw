@@ -247,7 +247,10 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return "0.0.0-e2e-web";
       }
-      case "watch_dirs":
+      case "watch_dirs": {
+        servedOnce(cmd);
+        return [];
+      }
       case "watch_paths":
       case "stop_watching":
       case "stop_watching_dirs":
