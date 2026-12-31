@@ -280,9 +280,10 @@ const POLL_JS: &str = r#"String(window.__markdrawPaper||"")"#;
 /// `"missing"` is for an image that failed or for the limit. A page that
 /// rewrites its own document is ended by the limit.
 const PAPER_JS: &str = r#"(function(){
-var CAP=@CAP@,IDLE=300,done=0,imgs=[];
-function fail(){if(done)return;done=1;window.__markdrawPaper="missing"}
-function ok(){if(done)return;done=1;window.__markdrawPaper="loaded"}
+var CAP=@CAP@,IDLE=300,done=0,imgs=[],word="";
+Object.defineProperty(window,"__markdrawPaper",{get:function(){return word}});
+function fail(){if(done)return;done=1;word="missing"}
+function ok(){if(done)return;done=1;word="loaded"}
 function yes(x){return x}
 function walk(root){try{root.querySelectorAll("*").forEach(function(n){
 if(n.localName==="img"&&imgs.indexOf(n)<0&&(n.getAttribute("src")||n.getAttribute("srcset")||(n.parentNode&&n.parentNode.localName==="picture"))){
@@ -313,6 +314,15 @@ fn paper_js(wait: Duration) -> String {
     PAPER_JS.replace("@CAP@", &wait.as_millis().to_string())
 }
 
+/// The other systems answer an error, and open nothing (P1).
+fn only_on_a_mac() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        Ok(())
+    } else {
+        Err("no paper window on this system".to_string())
+    }
+}
+
 /// `page_print_prepare`: load `address` in a paper window of its own and say
 /// what its pictures did. The address is checked whole before any window
 /// exists (P2); the answer comes never later than the wait, capped (P3).
@@ -323,14 +333,11 @@ pub async fn page_print_prepare(
     address: String,
     wait_ms: f64,
 ) -> Result<String, String> {
+    only_on_a_mac()?;
     let origin = app
         .state::<HtmlPreviewState>()
         .registered(&address, cfg!(windows))
         .ok_or_else(|| "missing".to_string())?;
-    if !cfg!(target_os = "macos") {
-        // P1: the other systems answer the command and open nothing.
-        return Err("no paper window on this system".to_string());
-    }
     // `State::inner` hands out the state itself; `PrintPageState::inner` is the
     // lockable core of this module.
     let state = state.inner().inner();
@@ -481,9 +488,7 @@ pub async fn page_print_run(
     app: AppHandle,
     state: tauri::State<'_, PrintPageState>,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("no paper window on this system".to_string());
-    }
+    only_on_a_mac()?;
     // `State::inner` hands out the state itself; `PrintPageState::inner` is the
     // lockable core of this module.
     let state = state.inner().inner();
@@ -527,6 +532,7 @@ pub fn page_print_cancel(
     app: AppHandle,
     state: tauri::State<'_, PrintPageState>,
 ) -> Result<(), String> {
+    only_on_a_mac()?;
     let closing = {
         let mut inner = state.inner.lock().unwrap();
         match inner.phase {
@@ -641,9 +647,8 @@ mod mac {
     use super::SAVE_ENV;
     use crate::warning::warn;
     use core::ffi::c_void;
-    use objc2::ffi::class_addMethod;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+    use objc2::runtime::{AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{msg_send, sel, ClassType};
     use objc2_app_kit::{NSPrintInfo, NSWindow};
     use objc2_core_foundation::CGRect;
@@ -652,11 +657,6 @@ mod mac {
     use std::sync::mpsc::Sender;
     use std::sync::{Mutex, OnceLock};
     use tauri::{AppHandle, Manager, WebviewWindow};
-
-    /// The method of the delegate, in full, as `ShouldTerminate` in
-    /// `mac_quit.rs` writes its own: `void (id, SEL, id, BOOL, void*)`.
-    type DidRun =
-        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, Bool, *mut c_void);
 
     /// The delegate, kept for the life of the app. `Retained` is `!Sync` by
     /// type, not by nature: the object is built once, used read-only (AppKit
@@ -683,10 +683,13 @@ mod mac {
         // nowhere would be seen nowhere.
         let (wtx, wrx) = std::sync::mpsc::channel();
         main.with_webview(move |platform| {
-            let _ = wtx.send(platform.ns_window() as usize);
+            // SAFETY: the window of a live webview. Held until `attempt` takes it: it
+            // may close between the two turns of the main thread.
+            let window = unsafe { Retained::retain(platform.ns_window() as *mut NSWindow) };
+            let _ = wtx.send(window.map(|window| Retained::into_raw(window) as usize));
         })
         .map_err(|_| "the app is gone".to_string())?;
-        let parent = wrx.recv().map_err(|_| "the app is gone".to_string())?;
+        let parent = wrx.recv().ok().flatten().ok_or("the app is gone")?;
         // The e2e writes a file instead of answering a dialog that no person
         // is there to answer (P9). Debug builds only.
         #[cfg(debug_assertions)]
@@ -708,13 +711,13 @@ mod mac {
     /// # Safety
     ///
     /// Called from `with_webview`: `webview` is the WKWebView of a live
-    /// webview and `parent` the NSWindow of `main`, both alive while the
-    /// operation runs because the windows are.
+    /// webview, and `parent` the NSWindow of `main`, held by whoever sent it.
     unsafe fn attempt(
         webview: *mut c_void,
         parent: usize,
         save: Option<String>,
     ) -> Result<(), String> {
+        let parent = Retained::from_raw(parent as *mut NSWindow).ok_or("the app is gone")?;
         let wk: &WKWebView = &*(webview as *const WKWebView);
         if !wk.respondsToSelector(sel!(printOperationWithPrintInfo:)) {
             // P8: before macOS 11 there is nothing to print with. The same
@@ -762,7 +765,7 @@ mod mac {
         // The selector must be named: with none, AppKit sends
         // `printOperationDidRun:contextInfo:`, which the class lacks.
         operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
-            &*(parent as *const NSWindow),
+            &parent,
             Some(delegate),
             Some(sel!(printOperation:didRunOperation:contextInfo:)),
             std::ptr::null_mut(),
@@ -770,35 +773,28 @@ mod mac {
         Ok(())
     }
 
-    /// The delegate, once: one dynamic class, one method, kept alive for the
-    /// life of the app — `NSPrintOperation` holds its delegate without holding it.
+    /// The delegate, once, kept alive for the life of the app: `NSPrintOperation`
+    /// does not hold it. The builder writes the types of the method, which are not
+    /// the same on Intel and on Apple silicon (`BOOL`).
     fn make_delegate() -> Delegate {
-        let class = objc2::runtime::ClassBuilder::new(c"MarkdrawPaperDelegate", NSObject::class())
-            .expect("the delegate name is free")
-            .register();
-        // SAFETY: the way the runtime takes any method (`mac_quit.rs:57-77`):
-        // the encoding is of `void (id, SEL, id, BOOL, void*)`, the
-        // declaration of `DidRun`.
-        let imp = unsafe { std::mem::transmute::<DidRun, Imp>(did_run) };
-        let added = unsafe {
-            class_addMethod(
-                std::ptr::from_ref(class).cast_mut(),
+        let mut class = ClassBuilder::new(c"MarkdrawPaperDelegate", NSObject::class())
+            .expect("the delegate name is free");
+        // SAFETY: the types are of `void (id, SEL, NSPrintOperation *, BOOL, void *)`,
+        // the declaration that AppKit gives for this selector.
+        unsafe {
+            class.add_method(
                 sel!(printOperation:didRunOperation:contextInfo:),
-                imp,
-                c"v@:@c^v".as_ptr(),
-            )
-        };
-        if !added.as_bool() {
-            warn("the paper delegate has no didRun: the paper will not close".to_string());
+                did_run as extern "C-unwind" fn(_, _, _, _, _),
+            );
         }
         // SAFETY: a new object of a class made from NSObject.
-        Delegate(unsafe { msg_send![class, new] })
+        Delegate(unsafe { msg_send![class.register(), new] })
     }
 
     /// AppKit calls it on the main thread when the operation is over, printed
     /// or not: it wakes `run_blocking`, which closes the paper.
-    unsafe extern "C-unwind" fn did_run(
-        _this: *mut AnyObject,
+    extern "C-unwind" fn did_run(
+        _this: &AnyObject,
         _name: Sel,
         _operation: *mut AnyObject,
         _ran: Bool,
@@ -821,6 +817,32 @@ mod mac {
             warn(format!(
                 "the paper window may be in the Window menu: {error}"
             ));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The end of the operation, as AppKit says it, wakes who waits. In a debug
+        /// build `msg_send` compares the types of the method with the ones sent.
+        #[test]
+        fn the_delegate_hears_the_end_of_the_operation() {
+            let delegate = make_delegate();
+            for ran in [true, false] {
+                let (done, waiter) = std::sync::mpsc::channel();
+                *DONE.lock().unwrap() = Some(done);
+                // SAFETY: the method above, with its own types.
+                let _: () = unsafe {
+                    msg_send![
+                        &*delegate.0,
+                        printOperation: std::ptr::null_mut::<AnyObject>(),
+                        didRunOperation: ran,
+                        contextInfo: std::ptr::null_mut::<c_void>(),
+                    ]
+                };
+                assert_eq!(waiter.try_recv(), Ok(()), "ran: {ran}");
+            }
         }
     }
 }
@@ -968,6 +990,19 @@ mod tests {
         );
         assert!(js.contains(".fonts"), "{js}");
         assert!(js.contains("round()"), "{js}");
+    }
+
+    #[test]
+    fn only_a_mac_has_a_paper() {
+        assert_eq!(only_on_a_mac().is_ok(), cfg!(target_os = "macos"));
+    }
+
+    /// The page reads the word and cannot write it.
+    #[test]
+    fn the_word_of_the_page_has_no_way_to_be_set() {
+        let js = paper_js(Duration::from_secs(1));
+        assert!(js.contains(r#"Object.defineProperty(window,"__markdrawPaper",{get:function(){return word}})"#));
+        assert!(!js.contains("window.__markdrawPaper="));
     }
 
     #[test]
