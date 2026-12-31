@@ -77,7 +77,7 @@
   "external_open_hidden": "Markdraw no abre “{name}”: el archivo está oculto en el árbol.",
   "external_open_refused_many": "Markdraw no pudo abrir {count} archivos",
   "empty_select_file_title": "Selecciona un archivo",
-  "empty_select_file_hint": "Elige un archivo .adoc desde la barra lateral para previsualizarlo.",
+  "empty_select_file_hint": "Elige un documento en la barra lateral para verlo aquí.",
   "empty_recent_heading": "Recientes",
   "empty_recent_clear": "Limpiar",
   "empty_recent_pin": "Fijar {name}",

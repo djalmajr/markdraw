@@ -80,7 +80,11 @@ interface ToolbarProps {
    *  close-behaviour menu calls the `tray` choice "Keep the app running"
    *  instead of promising a tray it does not have. */
   showTrayIcon?: boolean;
-  tocVisible: boolean;
+  /** MRK-416: the right panel is open AND its tab in front is the Outline.
+   *  Not "the panel is visible": with the panel open on the chat or the
+   *  references the button is not pressed (the command would front the
+   *  Outline, not repeat what the screen shows). */
+  tocOutlineActive: boolean;
   onEditorModeChange: (mode: "edit" | "split" | "preview") => void;
   onCheckForUpdates?: () => void;
   /** Open the app Settings dialog. Wired to a menu item; if omitted
@@ -161,7 +165,7 @@ export function Toolbar(props: ToolbarProps) {
           <Toggle
             {...triggerProps}
             size="sm"
-            pressed={props.tocVisible}
+            pressed={props.tocOutlineActive}
             onChange={props.onToggleToc}
           >
             <IconPanelRight width={14} height={14} />

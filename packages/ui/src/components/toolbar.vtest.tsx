@@ -19,7 +19,7 @@ const BASE_PROPS = {
   showEditorTabs: true,
   sidebarVisible: true,
   themeMode: "system",
-  tocVisible: false,
+  tocOutlineActive: false,
   onEditorModeChange: () => {},
   onThemeChange: () => {},
   onToggleSidebar: () => {},
@@ -136,14 +136,25 @@ describe("Toolbar — TOC toggle", () => {
     expect(onToggleToc).toHaveBeenCalledTimes(1);
   });
 
-  it("tocVisible=true puts the toggle in the pressed state", () => {
-    const { baseElement } = render(() => (
-      <Toolbar {...BASE_PROPS} tocVisible={true} />
+  it("tocOutlineActive=true puts the toggle in the pressed state, false in not-pressed", () => {
+    // MRK-416: the host now feeds "the panel is open and the outline is in
+    // front" (was: the panel-visible flag, which stayed pressed while the
+    // chat or the references were on the screen).
+    const { baseElement, unmount } = render(() => (
+      <Toolbar {...BASE_PROPS} tocOutlineActive={true} />
     ));
     const btn = baseElement.querySelector(
       '[aria-label="Toggle table of contents"]',
     )!;
     expect(btn.getAttribute("data-pressed")).toBe("");
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    unmount();
+    const { baseElement: b2 } = render(() => (
+      <Toolbar {...BASE_PROPS} tocOutlineActive={false} />
+    ));
+    const btn2 = b2.querySelector('[aria-label="Toggle table of contents"]')!;
+    expect(btn2.hasAttribute("data-pressed")).toBe(false);
+    expect(btn2.getAttribute("aria-pressed")).toBe("false");
   });
 });
 
