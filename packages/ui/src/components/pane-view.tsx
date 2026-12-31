@@ -6,6 +6,7 @@ import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, UNSUPPORTED_CONTENT, visiblePath } from "@markdraw/core/utils.ts";
 import { htmlPageOutline } from "../lib/html-fragment.ts";
+import type { MediaRoute } from "../lib/document-media.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -104,6 +105,8 @@ export interface PaneViewProps {
   contentWrapper?: (content: JSX.Element) => JSX.Element;
   /** The pane is the one that shows the document, which can be the one without focus. */
   resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
+  /** What can play the audio and video of the document; see `lib/document-media.ts`. */
+  resolveMediaSrc?: (src: string, pane: PaneStore) => MediaRoute | null;
   /** Resolve a workspace-relative file path into an asset URL the webview
    *  can load (desktop via `convertFileSrc`). Used by the media viewer to
    *  display images/PDFs. Returns null when the host can't resolve it. */
@@ -694,6 +697,7 @@ export function PaneView(props: PaneViewProps) {
           html={pane().html()}
           frontmatter={pane().frontmatter()}
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
+          resolveMediaSrc={(src) => props.resolveMediaSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
           search={pane().previewSearch}
           imageSizes={pane().imageSizes}

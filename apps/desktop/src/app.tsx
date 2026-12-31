@@ -190,7 +190,8 @@ import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files
 import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imagePath } from "./lib/image-address.ts";
-import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
+import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
+import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
@@ -1761,7 +1762,10 @@ export function App() {
 
   const imageBlobs = createBlobAddresses();
   createEffect(() => [...rootPaths().values()], (open) => {
-    imageBlobs.dropWhere((path) => !open.some((root) => path.startsWith(`${root}/`)));
+    const outside = (path: string) => !open.some((root) => path.startsWith(`${root}/`));
+    imageBlobs.dropWhere(outside);
+    // The bytes of a video or a sound of a closed folder go back too.
+    documentMediaFiles.dropWhere(outside);
   });
 
   // File watcher (watches current file + includes for content changes).
@@ -1774,6 +1778,7 @@ export function App() {
     const isChanged = pathMatcher(eventPaths).matches;
     drawingFiles.changedOnDisk(isChanged);
     void imageBlobs.renewWhere(isChanged);
+    void documentMediaFiles.renewWhere(isChanged);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
@@ -2532,6 +2537,24 @@ export function App() {
     const route = routeMediaAsset(root, path);
     if (route.kind === "asset") return route.url;
     return imageBlobs.get(`${root}/${path}`, route.load);
+  }
+
+  /** The address of an audio or video that the document of `pane` shows. Web
+   *  addresses, `data:` and `blob:` stay as written. A dot component, and any
+   *  file on a Linux whose player will not take the address of the app, goes
+   *  as a `play` route: the button reads it through the confined command. */
+  function resolveMediaSrc(src: string, pane: PaneStore): MediaRoute | null {
+    const file = pane.selectedFile();
+    const rootId = documentRootId(pane) ?? "";
+    const root = rootPaths().get(rootId);
+    if (!file || !root) return null;
+    const path = imagePath(src, file.path);
+    if (path === null) return null;
+    const fragment = /#.*$/s.exec(src)?.[0] ?? "";
+    const leave = () => { void openInDefaultApp.open({ path, rootId }); };
+    const route = routeMediaPlayback(root, path);
+    if (route.kind === "address") return { ...route, openInDefaultApp: leave };
+    return { ...route, fragment, openInDefaultApp: leave };
   }
 
   /**
@@ -4549,6 +4572,7 @@ export function App() {
         }
       }}
       resolveImageSrc={resolveImageSrc}
+      resolveMediaSrc={resolveMediaSrc}
       resolveFileSrc={resolveFileSrc}
       resolveFileBlob={resolveFileBlob}
       htmlPreviewHost={htmlPreviewHost}

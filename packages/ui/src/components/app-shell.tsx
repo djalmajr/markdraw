@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { findInApp } from "../lib/app-elements.ts";
 import { DragDropProvider, DragOverlay } from "../lib/dnd/index.ts";
+import type { MediaRoute } from "../lib/document-media.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -256,6 +257,8 @@ interface AppShellProps {
    * paths to Tauri asset URLs so the webview can load files from disk.
    */
   resolveImageSrc?: (src: string, pane: PaneStore) => string | Promise<string | null> | null;
+  /** What can play the audio and video of the document; see `lib/document-media.ts`. */
+  resolveMediaSrc?: (src: string, pane: PaneStore) => MediaRoute | null;
   /** Resolve a workspace-relative file path into an asset URL for the
    *  builtin image/PDF viewer. Desktop maps it through Tauri's asset
    *  protocol. */
@@ -1241,6 +1244,7 @@ export function AppShell(props: AppShellProps) {
                         hasRoot={props.hasRoot}
                         contentWrapper={props.contentWrapper}
                         resolveImageSrc={props.resolveImageSrc}
+                        resolveMediaSrc={props.resolveMediaSrc}
                         resolveFileSrc={props.resolveFileSrc}
                         resolveFileBlob={props.resolveFileBlob}
                         renderExcalidraw={props.renderExcalidraw}
