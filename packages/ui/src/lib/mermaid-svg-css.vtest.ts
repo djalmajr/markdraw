@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MermaidStyleRegistry, prepareMermaidSvg, svgWithMermaidStyles } from "./mermaid-svg-css.ts";
+import { MermaidStyleRegistry, prefixCssText, prepareMermaidSvg, svgWithMermaidStyles } from "./mermaid-svg-css.ts";
 
 // happy-dom exposes a constructible CSSStyleSheet, but its
 // CSSStyleRule.selectorText has no setter, so the real CSSOM path throws.
@@ -308,5 +308,19 @@ describe("as classes do desenho", () => {
       .querySelector("style")!.textContent!;
     expect(local).toContain(`.${prepared.className}:where(#mermaid-1) .mdraw-hidden rect`);
     expect(local).not.toContain(".mdraw-mdraw-");
+  });
+});
+
+describe("prefixCssText", () => {
+  it("muda os nomes das classes e deixa os números e as regras com @ como estão", () => {
+    expect(prefixCssText([
+      "@keyframes pulse{0%{opacity:0}50.5%{opacity:.5}to{opacity:1}}",
+      "@layer theme.base{.hidden text{fill:blue}}",
+      "@media (min-width:.5px){.node.hidden>rect,.edge{stroke-width:1.5px}}",
+    ].join(""))).toBe([
+      "@keyframes pulse{0%{opacity:0}50.5%{opacity:.5}to{opacity:1}}",
+      "@layer theme.base{.mdraw-hidden text{fill:blue}}",
+      "@media (min-width:.5px){.mdraw-node.mdraw-hidden>rect,.mdraw-edge{stroke-width:1.5px}}",
+    ].join(""));
   });
 });
