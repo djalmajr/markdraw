@@ -9,6 +9,7 @@ import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 import { openFolder } from "./support/tree.ts";
+import { openWorkspaceMenu } from "./support/workspace-menu.ts";
 
 const base = baseTest as unknown as TestAPI<TestFixtures & TauriFixtures, WorkerFixtures>;
 const PROJECT_ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "../../..");
@@ -72,7 +73,7 @@ describe("tree rows near the screen", () => {
     { platforms: ["tauri"] },
     async ({ root, screen, tauri }) => {
       const nav = screen.getByRole("navigation");
-      await nav.getByRole("button", /Workspace actions/).tap();
+      await openWorkspaceMenu(screen, tauri);
       await screen.getByRole("menu").getByRole("menuitem", "Expand All").tap();
       // 1,241 rows in all.
       const list = "document.querySelector('nav.file-tree .file-tree-list')";
