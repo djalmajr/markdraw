@@ -77,7 +77,7 @@
   "external_open_hidden": "Markdraw does not open “{name}”: the file is hidden in the tree.",
   "external_open_refused_many": "Markdraw could not open {count} files",
   "empty_select_file_title": "Select a file",
-  "empty_select_file_hint": "Choose an .adoc file from the sidebar to preview it.",
+  "empty_select_file_hint": "Choose a document from the sidebar to preview it.",
   "empty_recent_heading": "Recent",
   "empty_recent_clear": "Clear",
   "empty_recent_pin": "Pin {name}",

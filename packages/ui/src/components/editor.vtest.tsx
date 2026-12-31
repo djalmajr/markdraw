@@ -1016,7 +1016,7 @@ const toolbarDefaults = {
   showEditorTabs: true,
   sidebarVisible: true,
   themeMode: "system",
-  tocVisible: false,
+  tocOutlineActive: false,
   onEditorModeChange: () => {},
   onThemeChange: () => {},
   onToggleSidebar: () => {},

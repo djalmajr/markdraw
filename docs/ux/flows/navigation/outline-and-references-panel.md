@@ -22,6 +22,8 @@ coverage:
   - `packages/core/src/outline-toc.test.ts`
   - `packages/ui/src/components/outline.vtest.tsx`
   - `tests/e2e/tauri/outline-titles.e2e.ts`
+  - `packages/ui/src/components/toc-panel-button.vtest.tsx`
+  - `tests/e2e/tauri/outline-button-expand-all.e2e.ts`
 files:
   - packages/ui/src/components/toc-panel.tsx
   - packages/ui/src/components/backlinks-list.tsx
@@ -36,10 +38,10 @@ files:
 Navegar pela estrutura do documento e ver quem aponta para ele.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. Na barra de ferramentas, **alternar o painel direito** ("Toggle table of contents") → a aba "Outline" aparece no painel.
+1. Na barra de ferramentas, **alternar o painel direito** ("Toggle table of contents") → a aba "Outline" aparece no painel. O botão fica pressionado só quando o painel está aberto com a aba "Outline" na frente; com o painel aberto no chat ou nas referências, ele não está (MRK-416).
 2. **Clicar num título do outline** → a prévia salta para esse título.
 3. **Clicar na aba "References"** → a lista "Backlinks" mostra os documentos que linkam para o atual; sem referências, aparece "No other documents reference this file.".
-4. No menu de níveis ("Show {n} Level"), **escolher outra profundidade** → a árvore de títulos se ajusta.
+4. No menu de níveis ("Show {n} Level"), **escolher outra profundidade** → a árvore de títulos se ajusta. No mesmo menu, **"Expand All" abre todos os títulos e leva o filtro ao nível 4**, o mais fundo do menu, com a marca indo para "Show 4 Level"; "Collapse All" recolhe sem mudar o nível (MRK-414).
 5. **Escrever num outro documento um link para este e salvar** → ao voltar, a aba "References" já o lista; tirar o link e salvar → ele sai da lista. O mesmo vale para um arquivo mudado por outro programa.
 6. **Rodar "Refresh Workspace" na paleta de comandos** → a aba "References" passa a seguir também os arquivos mudados sem que o sistema avisasse (uma pasta de rede, por exemplo); enquanto o app lê, a lista anterior continua na tela.
 7. Variação: com **duas pastas abertas que têm o mesmo caminho** (`notes.md`), abrir o de uma delas → a aba "References" mostra só os arquivos que apontam para esse arquivo; **clicar em um deles** → abre o da pasta certa. Um link que não acha o arquivo na própria pasta, mas acha em outra pasta aberta, conta como referência do arquivo dessa outra pasta, como o clique no link; um link com `../` conta na pasta aberta em que ele chega. Um `include::` conta só na própria pasta, a única de onde a prévia o lê.
