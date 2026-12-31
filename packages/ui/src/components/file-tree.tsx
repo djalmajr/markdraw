@@ -219,6 +219,9 @@ const openedRequests = new WeakSet<object>();
  *  the one that is there when the sidebar shows again did not just open. */
 let followed = "";
 
+/** What the drag library writes on what is dragged, besides its role. */
+const DRAG_ATTRIBUTES = ["aria-describedby", "aria-disabled", "aria-grabbed", "aria-pressed", "aria-roledescription", "tabindex"];
+
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   // MRK-122: the filter text, the focused row and the scroll place live in the
@@ -895,6 +898,13 @@ export function FileTree(props: FileTreeProps) {
       },
     });
 
+    // What the drag wrote on the header while the header was what is dragged
+    // stays there when a handle takes its place.
+    let headerEl: HTMLDivElement | undefined;
+    createEffect(canReorderRoots, (hasHandle) => {
+      if (hasHandle) for (const name of DRAG_ATTRIBUTES) headerEl?.removeAttribute(name);
+    });
+
     const isDropTarget = () => {
       // Root reorder hover, OR a sibling drop whose parent is this root's top
       // level (path "") — same dashed affordance as a folder sibling drop.
@@ -965,11 +975,14 @@ export function FileTree(props: FileTreeProps) {
               "draggable-root": canReorderRoots(),
             }]}
             // MRK-118: the header says open or closed, as the row of a folder
-            // does, and the tree's keys move on it (it is the workspace's row).
-            aria-expanded={isRootCollapsed() ? "false" : "true"}
+            // does. With more than one workspace it holds two buttons, which a
+            // screen reader does not find inside a button: the name says it.
+            role={canReorderRoots() ? "group" : "button"}
+            aria-expanded={canReorderRoots() ? undefined : isRootCollapsed() ? "false" : "true"}
             data-root-id={rootId}
             data-path=""
             ref={(el: HTMLDivElement) => {
+              headerEl = el;
               draggable.ref(el);
               droppable.ref(el);
             }}
@@ -1016,7 +1029,13 @@ export function FileTree(props: FileTreeProps) {
               <span class="tree-icon workspace-root-icon">
                 <IconFolderOpen width={14} height={14} />
               </span>
-              <span class="workspace-root-name">{propsRoot.root().name}</span>
+              <span
+                class="workspace-root-name"
+                role={canReorderRoots() ? "button" : undefined}
+                aria-expanded={canReorderRoots() ? (isRootCollapsed() ? "false" : "true") : undefined}
+              >
+                {propsRoot.root().name}
+              </span>
             </div>
             <div class="workspace-root-actions has-[[aria-expanded=true]]:!pointer-events-auto has-[[aria-expanded=true]]:!opacity-100">
               <DropdownMenuTrigger

@@ -4023,6 +4023,55 @@ describe("open or closed says so (MRK-118, MRK-144)", () => {
     expect(t.header("r1")!.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("with two open, the name of a root says open or closed as its arrow changes it (MRK-144)", () => {
+    const [roots, setRoots] = createSignal(["r1", "r2"].map((id) => makeRoot(id, id, [file("a.md", "a.md")])));
+    const t = mountBriefTree(roots, {
+      onReorderRoots: () => {},
+      onToggleRootCollapsed: (id: string) =>
+        setRoots((rs) => rs.map((r) => (r.id === id ? { ...r, collapsed: !r.collapsed } : r))),
+    });
+    const says = () => ["r1", "r2"].map((id) => t.header(id)!.querySelector(".workspace-root-name")!.getAttribute("aria-expanded"));
+    const press = () => {
+      fireEvent.click(t.header("r1")!.querySelector<HTMLElement>(".tree-chevron")!);
+      flush();
+      return says();
+    };
+    expect([says(), press(), press()]).toEqual([["true", "true"], ["false", "true"], ["true", "true"]]);
+  });
+
+  it("the header leaves the drag to its handle when a second root opens: nothing on it says it is dragged", async () => {
+    const roots = ["r1", "r2"].map((id) => makeRoot(id, id, [file("a.md", "a.md")]));
+    const [open, setOpen] = createSignal(roots.slice(0, 1));
+    const t = mountBriefTree(open, { onReorderRoots: () => {} });
+    const ofDrag = (el: Element) => el.getAttributeNames().filter((name) => /^(tabindex|aria-(?!expanded))/.test(name)).sort();
+    await waitFor(() => expect(ofDrag(t.header("r1")!)).toContain("aria-roledescription"));
+    setOpen(roots);
+    flush();
+    await waitFor(() => {
+      for (const id of ["r1", "r2"]) {
+        expect(ofDrag(t.header(id)!)).toEqual([]);
+        expect(ofDrag(t.header(id)!.querySelector(".workspace-root-drag-handle")!)).toContain("aria-roledescription");
+      }
+    });
+  });
+
+  it("each root has one button that says it is open, and with two it hides no other button (MRK-118)", () => {
+    const roots = ["r1", "r2"].map((id) => makeRoot(id, id, [file("a.md", "a.md")]));
+    const [open, setOpen] = createSignal(roots.slice(0, 1));
+    const t = mountBriefTree(open, { onReorderRoots: () => {} });
+    const says = (id: string) => [t.header(id)!, ...t.header(id)!.querySelectorAll("*")]
+      .filter((el) => el.getAttribute("role") === "button" && el.getAttribute("aria-expanded") === "true")
+      .map((el) => el.className.split(" ")[0]);
+    expect(says("r1")).toEqual(["workspace-root-header"]);
+    setOpen(roots);
+    flush();
+    for (const id of ["r1", "r2"]) {
+      expect(says(id)).toEqual(["workspace-root-name"]);
+      const actions = t.header(id)!.querySelector(".workspace-root-btn")!;
+      expect(actions.parentElement!.closest('[role="button"]')).toBeNull();
+    }
+  });
+
   it("the chevron is the pointer's copy: hidden from the reader, and no row adds a Tab stop (MRK-144)", () => {
     const t = mountBriefTree([makeRoot("r1", "vault", [dir("notes", [file("a.md", "notes/a.md")], "notes")])]);
     const row = t.container.querySelector<HTMLElement>('.tree-item[data-path="notes"]')!;
