@@ -28,7 +28,7 @@ afterEach(() => {
 
 const DEEP_MD = "# Alpha\n\n## Beta\n\n### Gamma\n\n#### Delta\n";
 
-function mountShell() {
+function mountShell(folder = true) {
   let state!: ReturnType<typeof createAppState>;
   const noop = () => {};
   const view = render(() => {
@@ -40,7 +40,7 @@ function mountShell() {
     });
     return (
       <AppShell
-        state={state} showToolbar hasRoot showEditorTabs showNavButtons={false} showSidebar={false}
+        state={state} showToolbar hasRoot={folder} showEditorTabs showNavButtons={false} showSidebar={false}
         toolbarFilePath={null} toolbarRootName="vault"
         onGoBack={noop} onGoForward={noop} onLoadFile={noop} onOpenFolder={noop}
       />
@@ -101,6 +101,14 @@ function mountShell() {
 }
 
 describe("S1 — the button says what is on the screen", () => {
+  it("is not pressed with no folder open: the panel is not on the screen", () => {
+    const { state, pressed } = mountShell(false);
+    state.openSpecial("toc");
+    flush();
+    expect(state.tocVisible()).toBe(true);
+    expect(pressed()).toBe("false");
+  });
+
   it("is not pressed with the panel open on the chat, and the click fronts the outline", async () => {
     // Fails on the baseline: pressed was `tocVisible` alone, and the app
     // boots with the panel visible on a chat tab.
@@ -108,9 +116,6 @@ describe("S1 — the button says what is on the screen", () => {
     expect(state.tocVisible()).toBe(true);
     expect(state.aiActiveTab().startsWith("chat:")).toBe(true);
     expect(pressed()).toBe("false");
-    expect(pressed()).toBe(
-      String(state.tocVisible() && state.aiActiveTab() === "toc"),
-    );
     // The click does what it did before (toggleTocPanel, MRK-80): it fronts
     // the outline; from there it closes the panel.
     fireEvent.click(button());
@@ -178,10 +183,14 @@ describe("S4/S5 — Expand All, Collapse All and the four levels", () => {
     await open("deep.md", DEEP_MD);
     state.openSpecial("toc");
     flush();
-    // The person hid the deep titles first.
+    // The person closed the branches and hid the deep titles first.
+    await openOverflow();
+    fireEvent.click(await menuItem(/Collapse All/));
     state.setTocLevels(1);
     flush();
     expect(levelsAttr()).toBe("1");
+    expect(collapsibles().length).toBeGreaterThan(0);
+    for (const li of collapsibles()) expect(li.classList.contains("toc-collapsed")).toBe(true);
 
     await openOverflow();
     fireEvent.click(await menuItem(/Expand All/));

@@ -1102,8 +1102,9 @@ export function AppShell(props: AppShellProps) {
             showTrayIcon={props.showTrayIcon}
             // MRK-416: pressed only when the outline is the tab in front —
             // an open panel showing the chat or the references is not the
-            // state this button says it puts on the screen.
-            tocOutlineActive={s.tocVisible() && s.aiActiveTab() === "toc"}
+            // state this button says it puts on the screen. With no folder
+            // open the panel is not on the screen at all.
+            tocOutlineActive={!!props.hasRoot && s.tocVisible() && s.aiActiveTab() === "toc"}
             onEditorModeChange={(m) => s.setEditorMode(m)}
             onExportPdf={props.showPdfExport !== false ? s.handleExportPdf : undefined}
             exportSavesCopy={s.exportSavesCopy()}

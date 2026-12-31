@@ -50,6 +50,14 @@ const levelsOf = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
     await tauri.evalJs(`document.querySelector('.toc-panel')?.getAttribute("data-toc-levels") ?? "missing"`),
   );
 
+/** The titles of the outline that are on the screen; the same words are also in
+ *  the document. */
+const outlineOnScreen = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
+  String(
+    await tauri.evalJs(`[...document.querySelectorAll('.toc-panel-tree #toc li > a')]
+      .filter((el) => el.getClientRects().length > 0).map((el) => el.textContent).join(" ")`),
+  );
+
 /** "true" when the overflow's "Show 4 Level" entry carries the check mark. */
 const markOnFour = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
   String(
@@ -88,14 +96,14 @@ describe("outline-button: the toggle reads the screen; Expand All opens every ti
       await openOverflow(tauri);
       await screen.getByRole("menuitem", /show 1 level/i).tap();
       await expect.poll(() => levelsOf(tauri), { timeout: 10_000 }).toBe("1");
-      await expect(screen.getByText("Delta")).toBeHidden();
+      await expect.poll(() => outlineOnScreen(tauri), { timeout: 10_000 }).toBe("Alpha");
 
       // S4: "Expand All" shows it again — the level goes to 4 and the menu's
       // mark moves there.
       await openOverflow(tauri);
       await screen.getByRole("menuitem", /expand all/i).tap();
       await expect.poll(() => levelsOf(tauri), { timeout: 10_000 }).toBe("4");
-      await expect(screen.getByText("Delta")).toBeVisible();
+      await expect.poll(() => outlineOnScreen(tauri), { timeout: 10_000 }).toBe("Alpha Beta Gamma Delta");
       await openOverflow(tauri);
       await expect.poll(() => markOnFour(tauri), { timeout: 10_000 }).toBe("true");
 

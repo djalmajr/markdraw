@@ -244,10 +244,10 @@ describe("EmptyState", () => {
 
 describe("EmptyState — the empty pane speaks of any document (MRK-50)", () => {
   it("says the hint without naming .adoc, in every language of the app", () => {
-    const cases: Array<[locale: string, expected: string | RegExp]> = [
+    const cases: Array<[locale: string, expected: string]> = [
       ["en", "Choose a document from the sidebar to preview it."],
       ["pt-BR", "Escolha um documento na barra lateral para ver aqui."],
-      ["es", /documento/],
+      ["es", "Elige un documento en la barra lateral para verlo aquí."],
     ];
     for (const [locale, expected] of cases) {
       switchLocale(locale);
