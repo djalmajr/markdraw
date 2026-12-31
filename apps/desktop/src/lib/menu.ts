@@ -11,6 +11,8 @@ import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 interface MenuDeps {
   onOpenFolder: () => void;
   exportPdfState: Pick<AppState, "handleExportPdf">;
+  /** Save the active document — the same command as ⌘S/Ctrl+S (MRK-73). */
+  onSave: () => void;
   onCheckForUpdates: () => void;
   onCloseTab?: () => void;
   onEditorMode: (mode: "edit" | "split" | "preview") => void;
@@ -37,9 +39,10 @@ function quitItem(platform: string): { text: string; accelerator?: string } {
  * Copy, Paste, etc.) are handled natively by the OS — they automatically
  * route to whichever text field is focused.
  *
- * Returns the item of the export, whose words follow the document in use.
+ * Returns the items whose words or state follow the document in use: the
+ * export, and Save, which is off when the key would do nothing.
  */
-export async function setupAppMenu(deps: MenuDeps): Promise<MenuItem> {
+export async function setupAppMenu(deps: MenuDeps): Promise<{ exportItem: MenuItem; saveItem: MenuItem }> {
   // On macOS the first Submenu becomes the "app menu" (shown as the app name
   // in the menu bar). "About" is not a valid PredefinedMenuItem type in the JS
   // API, so we use a regular MenuItem.
@@ -71,6 +74,16 @@ export async function setupAppMenu(deps: MenuDeps): Promise<MenuItem> {
     action: deps.exportPdfState.handleExportPdf,
   });
 
+  // Save follows the key: the item carries the text in the three languages the
+  // menu has words in today, and the host turns it off when saving has
+  // nothing to save (MRK-73).
+  const saveItem = await MenuItem.new({
+    id: "save",
+    text: m.command_save(),
+    accelerator: "CmdOrCtrl+S",
+    action: deps.onSave,
+  });
+
   const fileSubmenu = await Submenu.new({
     text: "File",
     items: [
@@ -80,6 +93,7 @@ export async function setupAppMenu(deps: MenuDeps): Promise<MenuItem> {
         accelerator: "CmdOrCtrl+O",
         action: deps.onOpenFolder,
       }),
+      saveItem,
       await PredefinedMenuItem.new({ item: "Separator" }),
       exportItem,
       await PredefinedMenuItem.new({ item: "Separator" }),
@@ -194,5 +208,5 @@ export async function setupAppMenu(deps: MenuDeps): Promise<MenuItem> {
   });
 
   await menu.setAsAppMenu();
-  return exportItem;
+  return { exportItem, saveItem };
 }

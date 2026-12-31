@@ -203,13 +203,14 @@ export function PaneView(props: PaneViewProps) {
     selectionAnchor?: (info: NonNullable<ReturnType<AppState["selectionPopover"]>>) => SelectionAnchor | null;
   };
   let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
-  const onSelectionPopover = (info: typeof shownSelection, from: "editor" | "preview") => {
+  const onSelectionPopover = (raw: typeof shownSelection, from: "editor" | "preview") => {
     const current = untrack(s.selectionPopover);
     // A pane no longer in use takes away only the button of its own text. The
     // manager knows which one is in use; `isActive` is false with one pane alone.
     const isInUse = untrack(() => s.paneManager.activePane() === pane());
-    if (info) {
+    if (raw) {
       if (!isInUse) return;
+      const info = { ...raw, doc: s.selectionDocOf(pane()) };
       shownSelection = info;
       // Another pane can have shown its own after this one.
       (pane() as PaneWithAnchor).selectionAnchor = (at) => at !== info ? null
@@ -519,16 +520,24 @@ export function PaneView(props: PaneViewProps) {
     },
   );
 
+  /** Whether the Ctrl+F pressed now is of this pane (MRK-73): the focus is on
+   *  its preview, or it is on no panel and this is the pane in use. */
+  const previewFindMine = () => {
+    const active = document.activeElement;
+    if (active && previewPanelRef?.contains(active)) return true;
+    return s.paneManager.activePane() === pane();
+  };
+
   /** Escape closes the find bar of the preview from anywhere in this pane, and
-   *  not only from its field (MRK-77). */
+   *  not only from its field (MRK-77). The bar is of this pane (MRK-73). */
   function closeFindOnEscape(e: KeyboardEvent) {
-    if (!s.previewSearchOpen()) return;
-    // Another pane or mode can have the bar open when this one does not show it.
+    if (!pane().previewSearch.open()) return;
+    // Another mode can have the bar closed while this pane still shows it.
     if (!previewPanelRef?.isConnected || !findInApp(previewPanelRef, ".search-overlay-preview")) return;
     const target = e.target instanceof Element ? e.target : null;
     if (target && paneRef?.contains(target)) {
       // The bar of the editor has its own Escape.
-      if (s.editorSearchOpen() && closestInApp(target, ".editor-panel")) return;
+      if (pane().editorSearch.open() && closestInApp(target, ".editor-panel")) return;
     } else {
       // A click on the text of a document leaves the focus on no element: the
       // key is of the pane in use.
@@ -539,7 +548,7 @@ export function PaneView(props: PaneViewProps) {
     // A viewer can still be on its way to the focus.
     if (findInApp(document, '[aria-modal="true"]')) return;
     e.preventDefault();
-    s.setPreviewSearchOpen(false);
+    pane().previewSearch.setOpen(false);
   }
   onSettled(() => onEscapeLeft(closeFindOnEscape));
 
@@ -693,7 +702,7 @@ export function PaneView(props: PaneViewProps) {
           when={isHtml()}
           fallback={
         <Preview
-          findTrigger={s.previewFindTrigger()}
+          findTrigger={pane().previewSearch.trigger()}
           html={pane().html()}
           frontmatter={pane().frontmatter()}
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
@@ -701,7 +710,7 @@ export function PaneView(props: PaneViewProps) {
           loading={pane().loading()}
           search={pane().previewSearch}
           imageSizes={pane().imageSizes}
-          searchOpen={s.previewSearchOpen()}
+          searchOpen={pane().previewSearch.open()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}
           syncScrollTargetVersion={previewSyncTargetVersion()}
@@ -749,7 +758,8 @@ export function PaneView(props: PaneViewProps) {
           }}
           onOpenExternal={props.onOpenExternal}
           onOpenInDefaultApp={(path) => void props.onOpenInDefaultApp?.(path, docRootId() ?? undefined)}
-          onSearchOpenChange={s.setPreviewSearchOpen}
+          onSearchOpenChange={pane().previewSearch.setOpen}
+          ownsFind={previewFindMine}
           onSelectionPopover={(info) => onSelectionPopover(info, "preview")}
           onTocChange={(has) => s.setHasToc(has)}
         />
@@ -945,8 +955,8 @@ export function PaneView(props: PaneViewProps) {
                 syncScroll={s.syncScroll()}
                 wrapText={s.wrapText()}
                 onRedo={() => setEditorRedoTrigger((value) => value + 1)}
-                searchOpen={s.editorSearchOpen()}
-                onToggleFind={() => s.setEditorSearchOpen((value) => !value)}
+                searchOpen={pane().editorSearch.open()}
+                onToggleFind={() => pane().editorSearch.setOpen((value) => !value)}
                 onUndo={() => setEditorUndoTrigger((value) => value + 1)}
                 onIndentChange={(mode, size) => {
                   s.handleIndentModeChange(mode);
@@ -965,7 +975,7 @@ export function PaneView(props: PaneViewProps) {
               history={editorHistory}
               darkMode={s.darkMode()}
               fileName={pane().selectedFile()?.name}
-              findTrigger={s.editorFindTrigger()}
+              findTrigger={pane().editorSearch.trigger()}
               indentMode={s.indentMode()}
               indentSize={s.indentSize()}
               showInvisibles={s.showInvisibles()}
@@ -985,7 +995,7 @@ export function PaneView(props: PaneViewProps) {
               onSelectionPopover={(info) => onSelectionPopover(info, "editor")}
               redoTrigger={editorRedoTrigger()}
               search={pane().editorSearch}
-              searchOpen={s.editorSearchOpen()}
+              searchOpen={pane().editorSearch.open()}
               undoTrigger={editorUndoTrigger()}
               onScrollRatioChange={(ratio) => {
                 if (!syncScrollActive()) return;
@@ -1018,7 +1028,7 @@ export function PaneView(props: PaneViewProps) {
                 setCanUndo(historyState.canUndo);
                 setCanRedo(historyState.canRedo);
               }}
-              onSearchOpenChange={s.setEditorSearchOpen}
+              onSearchOpenChange={pane().editorSearch.setOpen}
             />
           </div>
         </Show>
@@ -1044,9 +1054,9 @@ export function PaneView(props: PaneViewProps) {
                 fontFamilies={s.FontFamilies}
                 fontPrefs={s.fontPrefs()}
                 fontSizes={s.FontSizes}
-                onFind={s.triggerPreviewFind}
-                searchOpen={s.previewSearchOpen()}
-                onToggleFind={() => s.setPreviewSearchOpen((value) => !value)}
+                onFind={pane().previewSearch.request}
+                searchOpen={pane().previewSearch.open()}
+                onToggleFind={() => pane().previewSearch.setOpen((value) => !value)}
                 onFontPrefsChange={s.handleFontPrefsChange}
                 onToggleAutoRefresh={() => s.setAutoRefresh((v) => !v)}
                 tableWrap={pane().tableWrap()}

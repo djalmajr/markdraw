@@ -945,7 +945,7 @@ describe("AppState — AI multi-chat tab routing", () => {
       state.addSelectionToContext({ from: 4, to: 7, text: "doc" });
       state.addPreviewSelectionToContext("document");
       expect(state.aiContextItems().map((item) => item.content)).toEqual(["safe doc", "safe document"]);
-      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:safe document:13");
+      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:::safe document:13");
     }, { ...aiConfig, scrubSelection });
     expect(calls).toEqual([["doc", "the document", 4], ["document", "the document"]]);
   });
@@ -1285,8 +1285,8 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       const userTurn = store.messages().find((t) => t.role === "user")!;
       expect(userTurn.context?.map((i) => i.id)).toEqual([
         "active:doc.md",
-        "selection:doc.md:0-3",
-        "selection:doc.md:4-8",
+        "selection:r:doc.md:0-3",
+        "selection:r:doc.md:4-8",
       ]);
       expect(
         userTurn.context?.filter((i) => i.kind === "selection").map((i) => i.path),

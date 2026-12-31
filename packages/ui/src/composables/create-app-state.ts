@@ -418,6 +418,18 @@ export interface RightPanelTabModel {
 /** The pane has a tab whose text is in memory. With no workspace open that is a
  *  draft, or a file whose text was not saved when its workspace closed; a file
  *  tab reopened without its workspace has nothing to show. */
+/** Where the document of a selection was, captured when its popover showed
+ *  (MRK-410). `tabId` says whether that document is still open; `content` is
+ *  the text its offsets and the secret scrub pointed at, so the lines and the
+ *  scrubbing do not read the buffer of the pane that answers the click. */
+export interface SelectionDoc {
+  tabId: TabId | null;
+  name: string | null;
+  path: string | null;
+  rootId: string | null;
+  content: string;
+}
+
 export function holdsDocument(pane: PaneStore): boolean {
   return pane.tabs.tabs().some((tab) => tab.filePath && !tab.needsLoad);
 }
@@ -586,8 +598,21 @@ export function createAppState(config: AppStateConfig) {
   const [showInvisibles, setShowInvisibles] = createSignal(getStoredShowInvisibles());
   const [indentMode, setIndentMode] = createSignal<IndentMode>(getStoredIndentMode());
   const [indentSize, setIndentSize] = createSignal(getStoredIndentSize());
-  const [editorSearchOpen, setEditorSearchOpen] = createSignal(false);
-  const [editorFindTrigger, setEditorFindTrigger] = createSignal(0);
+  // The find bars are of their pane (MRK-73): the open flag and the request
+  // pulse live on the pane's `SearchState`. These accessors keep the historical
+  // `AppState` surface and answer for the pane in use, which is what the menu,
+  // the shortcut and one-pane hosts ask.
+  const editorSearchOpen = () => paneManager.activePane().editorSearch.open();
+  const setEditorSearchOpen: (value: boolean | ((prev: boolean) => boolean)) => void =
+    (value) => paneManager.activePane().editorSearch.setOpen(value);
+  const editorFindTrigger = () => paneManager.activePane().editorSearch.trigger();
+  const setEditorFindTrigger: (value: number | ((prev: number) => number)) => void =
+    (value) => {
+      const search = paneManager.activePane().editorSearch;
+      const next = typeof value === "function" ? value(search.trigger()) : value;
+      search.setTrigger(next);
+      search.setOpen(next > 0);
+    };
   const [wrapText, setWrapText] = createSignal(getStoredWrapText());
   const [syncScroll, setSyncScroll] = createSignal(getStoredSyncScroll());
   const editorContent = (): string => paneManager.activePane().editorContent();
@@ -715,8 +740,17 @@ export function createAppState(config: AppStateConfig) {
     });
     updateAppliedHtmlNavigation((current) => ({ ...current, [paneId]: target }));
   }
-  const [previewSearchOpen, setPreviewSearchOpen] = createSignal(false);
-  const [previewFindTrigger, setPreviewFindTrigger] = createSignal(0);
+  const previewSearchOpen = () => paneManager.activePane().previewSearch.open();
+  const setPreviewSearchOpen: (value: boolean | ((prev: boolean) => boolean)) => void =
+    (value) => paneManager.activePane().previewSearch.setOpen(value);
+  const previewFindTrigger = () => paneManager.activePane().previewSearch.trigger();
+  const setPreviewFindTrigger: (value: number | ((prev: number) => number)) => void =
+    (value) => {
+      const search = paneManager.activePane().previewSearch;
+      const next = typeof value === "function" ? value(search.trigger()) : value;
+      search.setTrigger(next);
+      search.setOpen(next > 0);
+    };
   const [navStack, setNavStack] = createSignal<QualifiedPath[]>([]);
   const [navIndex, setNavIndex] = createSignal(-1);
   // Empty “+” tabs do not have a file entry of their own. Navigation uses
@@ -927,13 +961,11 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function triggerEditorFind() {
-    setEditorSearchOpen(true);
-    setEditorFindTrigger((value) => value + 1);
+    paneManager.activePane().editorSearch.request();
   }
 
   function triggerPreviewFind() {
-    setPreviewSearchOpen(true);
-    setPreviewFindTrigger((value) => value + 1);
+    paneManager.activePane().previewSearch.request();
   }
 
   // ── AI context (chips) ─────────────────────────────────────────────
@@ -1265,12 +1297,42 @@ export function createAppState(config: AppStateConfig) {
   // offsets) and the rendered preview (a DOM selection over `.doc-body`,
   // tagged `source: "preview"`) both emit the current selection + its screen
   // coords; the AppShell renders a small floating menu fed by whichever
-  // source selected last.
+  // source selected last. The pane showing the popover captures the document
+  // the selection is of (MRK-410): the name, the lines, the folder and the
+  // text around it are that document's, not the active pane's at click time.
   const [selectionPopover, setSelectionPopover] = createSignal<
-    | { from: number; to: number; text: string; left: number; bottom: number }
-    | { bottom: number; left: number; source: "preview"; text: string }
+    | { from: number; to: number; text: string; left: number; bottom: number; doc?: SelectionDoc }
+    | { bottom: number; left: number; source: "preview"; text: string; doc?: SelectionDoc }
     | null
   >(null);
+
+  /** The document that `pane` shows, for a text selected in it (MRK-410). */
+  function selectionDocOf(pane: PaneStore): SelectionDoc {
+    const file = pane.selectedFile();
+    return {
+      tabId: pane.tabs.getActiveTab()?.id ?? null,
+      name: file?.name ?? null,
+      path: file?.path ?? null,
+      rootId: documentRootId(pane),
+      content: pane.editorContent(),
+    };
+  }
+
+  /** The document of a popover selection is still open, in some pane. */
+  function selectionDocAlive(doc: SelectionDoc | undefined): boolean {
+    if (!doc) return true; // no capture: the piece is of the screen (legacy host)
+    if (doc.tabId === null) return false;
+    return paneManager.panes().some((pane) => pane.tabs.getTab(doc.tabId!) !== undefined);
+  }
+
+  /** The place of the piece: the folder the selection's document was in, or
+   *  the screen's when the selection came without a capture. A document that
+   *  is gone places nothing, and its piece carries no name of another. */
+  function selectionPlace(doc: SelectionDoc | undefined, alive: boolean): FilePlace {
+    if (doc === undefined) return placeOnScreen();
+    if (!alive || doc.path === null) return {};
+    return { path: doc.path, ...(doc.rootId !== null ? { rootId: doc.rootId } : {}) };
+  }
 
   /** Where the document on the screen is, for a text selected in it: with its
    *  folder the text follows a rename. */
@@ -1281,20 +1343,29 @@ export function createAppState(config: AppStateConfig) {
   }
 
   /** Add an editor selection to the chat as a context chip (labelled
-   *  file:lines) and request its inline composer token. */
-  function addSelectionToContext(sel: { from: number; to: number; text: string }): void {
+   *  file:lines) and request its inline composer token. `doc`: the document
+   *  the selection was of, as the popover captured it (MRK-410); without a
+   *  capture the selection is of the document on the screen. */
+  function addSelectionToContext(
+    sel: { from: number; to: number; text: string },
+    doc?: SelectionDoc,
+  ): void {
     if (!sel.text.trim()) return;
+    const alive = selectionDocAlive(doc);
     const file = selectedFile();
-    const fileName = file?.name ?? "selection";
-    const content = editorContent();
+    const fileName = doc ? (alive ? doc.name ?? "selection" : "selection") : file?.name ?? "selection";
+    const content = doc?.content ?? editorContent();
     const lineOf = (off: number) => content.slice(0, Math.max(0, off)).split("\n").length;
-    const id = `selection:${file?.path ?? ""}:${sel.from}-${sel.to}`;
+    const path = doc ? (alive ? doc.path : null) : file?.path ?? null;
+    const place = selectionPlace(doc, alive);
+    // The folder too: two open folders can have the same path.
+    const id = `selection:${place.rootId ?? ""}:${path ?? ""}:${sel.from}-${sel.to}`;
     const label = `${fileName}:${lineOf(sel.from)}-${lineOf(sel.to)}`;
     addAiContext({
       id,
       kind: "selection",
       label,
-      ...placeOnScreen(),
+      ...place,
       content: config.scrubSelection?.(sel.text, content, sel.from) ?? sel.text,
     });
     requestAiInlineReference(id, label);
@@ -1303,23 +1374,26 @@ export function createAppState(config: AppStateConfig) {
   /** Add a rendered-preview (DOM) selection to the chat as a context chip and
    *  request its inline composer token. No editor offsets exist for the
    *  rendered article, so the label is a short token-friendly
-   *  "<file>:sel"(-N) — the selected text itself lives in `content`. */
-  function addPreviewSelectionToContext(selected: string): void {
-    const text = config.scrubSelection?.(selected, editorContent()) ?? selected;
+   *  "<file>:sel"(-N) — the selected text itself lives in `content`. `doc`:
+   *  the document the selection was of, as the popover captured it (MRK-410). */
+  function addPreviewSelectionToContext(selected: string, doc?: SelectionDoc): void {
+    const alive = selectionDocAlive(doc);
+    const text = config.scrubSelection?.(selected, doc?.content ?? editorContent()) ?? selected;
     const flat = text.trim().replace(/\s+/g, " ");
     if (!flat) return;
-    const id = `selection:preview:${flat.slice(0, 60)}:${text.length}`;
+    const place = selectionPlace(doc, alive);
+    // The same words of another document are another piece.
+    const id = `selection:preview:${place.rootId ?? ""}:${place.path ?? ""}:${flat.slice(0, 60)}:${text.length}`;
     // Re-adding the SAME selection keeps its existing label, so the requested
     // token matches the chip instead of deduping against itself.
     const existing = aiContextItems().find((item) => item.id === id);
-    const label =
-      existing?.label ??
-      dedupeTokenLabel(`${selectedFile()?.name ?? "preview"}:sel`, aiContextItems());
+    const name = doc ? (alive ? doc.name ?? "preview" : "preview") : selectedFile()?.name ?? "preview";
+    const label = existing?.label ?? dedupeTokenLabel(`${name}:sel`, aiContextItems());
     addAiContext({
       id,
       kind: "selection",
       label,
-      ...placeOnScreen(),
+      ...place,
       content: text,
     });
     requestAiInlineReference(id, label);
@@ -1838,8 +1912,8 @@ export function createAppState(config: AppStateConfig) {
   function addSelectionContextFromPopover(): void {
     const info = selectionPopover();
     if (!info) return;
-    if ("source" in info) addPreviewSelectionToContext(info.text);
-    else addSelectionToContext(info);
+    if ("source" in info) addPreviewSelectionToContext(info.text, info.doc);
+    else addSelectionToContext(info, info.doc);
     setSelectionPopover(null);
     focusAiComposer();
   }
@@ -2175,23 +2249,23 @@ export function createAppState(config: AppStateConfig) {
    *  over, and stays while that document is open or in an open folder. A folder
    *  that closes (`closed`) takes its own documents, also one whose tab stays. A
    *  search without a term is of no document: it stays while anything is open.
-   *  The bars of the panes open and close together, so one closes when no pane
-   *  has a term and a term went, or no pane shows a document that stays. */
+   *  Each bar is of its pane alone (MRK-73): it closes when that pane's search
+   *  went with a document that does not stay, or, on a close, when that pane
+   *  shows nothing that stays and has no term of its own. */
   function forgetSearches({ folders, tabs }: OpenDocuments, closed?: string) {
-    const panes = paneManager.panes();
     const stays = (document: TabId | null) => {
       if (document === null) return folders.size > 0 || tabs.size > 0;
       const { rootId } = parseTabId(document);
       return rootId !== closed && (folders.has(rootId) || tabs.has(document));
     };
-    for (const [bar, setOpen] of [["editorSearch", setEditorSearchOpen], ["previewSearch", setPreviewSearchOpen]] as const) {
-      const kept = panes.filter((pane) => !pane[bar].forget(stays));
-      if (kept.some((pane) => pane[bar].query())) continue;
-      const shows = (pane: PaneStore) => {
+    for (const pane of paneManager.panes()) {
+      for (const bar of ["editorSearch", "previewSearch"] as const) {
+        const search = pane[bar];
+        if (search.forget(stays)) { search.setOpen(false); continue; }
+        if (search.query()) continue;
         const tab = pane.tabs.getActiveTab();
-        return !!tab?.filePath && stays(tab.id);
-      };
-      if (kept.length < panes.length || (closed !== undefined && !panes.some(shows))) setOpen(false);
+        if (closed !== undefined && !(tab?.filePath && stays(tab.id))) search.setOpen(false);
+      }
     }
   }
   interface OpenDocuments { folders: ReadonlySet<string>; tabs: ReadonlySet<TabId> }
@@ -3465,6 +3539,7 @@ export function createAppState(config: AppStateConfig) {
     reshowActiveFileContext,
     addSelectionToContext,
     addPreviewSelectionToContext,
+    selectionDocOf,
     addFileMention,
     selectionPopover,
     setSelectionPopover,

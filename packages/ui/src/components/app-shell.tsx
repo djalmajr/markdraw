@@ -396,6 +396,12 @@ interface AppShellProps {
    *  re-fetches; folder mode re-reads from disk). When omitted, the
    *  toolbar Reload button is hidden. */
   onReload?: () => void;
+  /** Save the active document, as the key does (MRK-73). Hidden when the
+   *  host has nothing that answers the key. */
+  onSave?: () => void;
+  /** False when the Save item would do nothing today (nothing on the screen
+   *  can be saved): the menu shows it off, like the key is mute then. */
+  canSave?: boolean;
   /** Copy the source URL of the active document. Used by the extension
    *  in URL mode for share/bookmark workflows. Hidden when omitted. */
   onCopySource?: () => void;
@@ -1108,6 +1114,8 @@ export function AppShell(props: AppShellProps) {
             onEditorModeChange={(m) => s.setEditorMode(m)}
             onExportPdf={props.showPdfExport !== false ? s.handleExportPdf : undefined}
             exportSavesCopy={s.exportSavesCopy()}
+            onSave={props.onSave}
+            canSave={props.canSave !== false}
             onGoBack={props.onGoBack}
             onGoForward={props.onGoForward}
             onOpenFolder={props.onOpenFolder}

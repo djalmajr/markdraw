@@ -3528,6 +3528,20 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(shownFiles()).toEqual(["other.md", "other.md:sel"]);
     });
 
+    it("the same words of the page of a new file with the old name are another piece", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      act(() => a.state.addPreviewSelectionToContext("PAGE-TEXT"));
+      await settle();
+      rename(a);
+      a.open("alpha.md", NEW_ALPHA);
+      act(() => a.state.addPreviewSelectionToContext("PAGE-TEXT"));
+      await settle();
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(expect.arrayContaining(["other.md:sel at other.md", "alpha.md:sel at alpha.md"]));
+    });
+
     it("of a drawing that was renamed while its shapes were read", async () => {
       const a = app();
       a.open("flow.excalidraw", "");

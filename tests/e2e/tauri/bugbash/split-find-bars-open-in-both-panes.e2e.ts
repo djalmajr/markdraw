@@ -13,8 +13,9 @@
 // and preview), so one pane's toggle presses both Toggle
 // buttons and mounts both bars. Queries live per pane
 // (create-pane-store.ts), which is why the bars are
-// half-independent. Expected failure until visibility is
-// per-pane like the searches themselves. Contrast the global
+// half-independent. Fixed (MRK-73): the open flag, the request pulse and the
+// terms all live on the pane's `SearchState` now, and every pane reads its
+// own. Contrast the global
 // editor SETTINGS signals (split-shared-editor-settings): find
 // is a per-editor widget, not a user preference.
 import { cpSync, rmSync } from "node:fs";
@@ -82,7 +83,6 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-9 app defect: editorSearchOpen is one global signal (create-app-state.ts) read by both panes (pane-view.tsx), so one toggle opens both bars",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -119,7 +119,6 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-16 app defect: previewSearchOpen is one global signal (create-app-state.ts) read by both panes (pane-view.tsx), so one toggle opens both preview bars",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
