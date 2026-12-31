@@ -29,6 +29,7 @@ coverage:
   - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
   - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:58`
   - `tests/e2e/tauri/tree-empty-keeps-headers.e2e.ts`
+  - `tests/e2e/tauri/bugbash/folder-row-click-expand.e2e.ts`
   - `tests/e2e/tauri/sidebar-gives-back-what-it-had.e2e.ts`
   - `packages/ui/src/components/file-tree.vtest.tsx:3845`
   - `packages/ui/src/components/file-tree.vtest.tsx:4037`
