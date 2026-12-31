@@ -1,5 +1,6 @@
 /**
- * Routes a workspace file (image / PDF) to the right loader.
+ * Routes a workspace file (image / PDF) to the right loader, and audio and
+ * video to a player that can load it (`routeMediaPlayback`).
  *
  * The address of a file (`fileAddress`) is answered by `local_files.rs`, with
  * media of the open folders only, and never from a path with a dot component (`.docs/img.png`, or a
@@ -14,6 +15,7 @@
  * and it has no option to leave the plugin out.
  */
 import { convertFileSrc } from "@tauri-apps/api/core";
+import type { MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import { invoke } from "./chaos-invoke.ts";
 
 export interface MediaAssetDeps {
@@ -56,7 +58,34 @@ const MIME_BY_EXT: Record<string, string> = {
   ico: "image/x-icon",
   avif: "image/avif",
   pdf: "application/pdf",
+  mp4: "video/mp4",
+  m4v: "video/x-m4v",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  mov: "video/quicktime",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  mpga: "audio/mpeg",
+  weba: "audio/webm",
 };
+
+/** Whether this system's player takes the addresses of the app (`asset:`).
+ *  Today: not on Linux, where WebKitGTK hands the address to GStreamer and
+ *  GStreamer only takes `http`, `https`, `data`, `blob` and `file` — a later
+ *  WebKitGTK (2.55.2 up) takes them all, and this is the one line to change. */
+export function playsAddressOfApp(): boolean {
+  return !/^linux/i.test(navigator.platform);
+}
 
 export function mimeForPath(path: string): string {
   const dot = path.lastIndexOf(".");
@@ -103,6 +132,38 @@ export function routeMediaAsset(
     load: async () => {
       const bytes = await readConfinedBytes(rootPath, relativePath, deps);
       // Copy into a plain ArrayBuffer-backed view (BlobPart rejects SharedArrayBuffer).
+      return new Blob([new Uint8Array(bytes)], { type: mime });
+    },
+  };
+}
+
+/**
+ * How a file of audio or video of the document at `rootPath` plays:
+ *  - a system whose player takes the addresses of the app, and no dot in the
+ *    path → the `asset:` address, which loads and seeks by ranges;
+ *  - anywhere else (Linux, and every path with a dot) → nothing is read until
+ *    the person asks: the preview shows a button, and the press reads the
+ *    bytes through the confined command (100 MB, two at a time, `media_read.rs`).
+ * The `openInDefaultApp` of the answer is left for the app, which knows the
+ * folders and the question about a file outside them.
+ */
+export function routeMediaPlayback(
+  rootPath: string,
+  relativePath: string,
+  deps: MediaAssetDeps = defaultDeps,
+): Exclude<MediaRoute, null> {
+  const absolute = joinPath(rootPath, relativePath);
+  const name = relativePath.split("/").pop() ?? relativePath;
+  if (playsAddressOfApp() && !hasDotComponent(absolute)) {
+    return { kind: "address", url: deps.convertFileSrc(absolute), name, path: absolute };
+  }
+  const mime = mimeForPath(relativePath);
+  return {
+    kind: "play",
+    name,
+    path: absolute,
+    load: async () => {
+      const bytes = await readConfinedBytes(rootPath, relativePath, deps);
       return new Blob([new Uint8Array(bytes)], { type: mime });
     },
   };
