@@ -125,7 +125,15 @@ async function pagePdf(app: App): Promise<string> {
   await app.open();
   await app.read(`window.__said = []; addEventListener("message", (event) => { if (event.data?.test) window.__said.push(event.data.test); }); return true;`);
   await press(app, "nav *", "page.html");
-  await press(app, '[role="tab"]', "Preview");
+  // The mode is of the document on the screen: a press before the page is there is of the one before it.
+  await until("the source of the page", 20_000, () => app.read(`return (document.querySelector(".cm-content")?.textContent ?? "").includes("<!doctype html>");`));
+  const isPreview = () => app.read(`return [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === "Preview" && tab.getAttribute("aria-selected") === "true");`);
+  await until("the preview of the page", 20_000, async () => {
+    if (await isPreview()) return true;
+    await press(app, '[role="tab"]', "Preview");
+    await Bun.sleep(500);
+    return isPreview();
+  });
   await until("the page in the frame", 30_000, () => app.read(`return String(window.__said ?? []).includes("page");`));
 
   const windows = await appWindows(app);
