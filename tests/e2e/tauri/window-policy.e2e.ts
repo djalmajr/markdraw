@@ -169,13 +169,19 @@ describe("the content policy of the window (MRK-290)", () => {
     "open-media-and-diagram-files: every kind of document still draws, and the policy refuses nothing in the page of the window",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
       await watch(tauri);
       const nav = screen.getByRole("navigation");
 
-      // The page of a development build is `http:`, where WebKitGTK shows no picture
-      // from `asset:`, with a policy or without one. So a picture by file is only
-      // asked for here, and the list of refusals at the end tells about the policy.
+      // This folder is under `.tmp`, so its pictures are read and shown from `blob:`.
+      // Other folders use the address of the app. The page of a development build is
+      // `http:`, where WebKitGTK shows no picture from `asset:`, with a policy or without
+      // one: that address is only asked for, and the refusals at the end tell the policy.
+      await ask(
+        tauri,
+        `const protocol = navigator.platform.startsWith('Win') ? 'asset.page' : 'asset';
+        new Image().src = window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(join(wsRoot, "picture.png"))}, protocol);
+        return 'asked';`,
+      );
       await nav.getByText("kinds.md").doubleTap();
       const readMarkdown = () =>
         ask(
@@ -186,12 +192,12 @@ describe("the content policy of the window (MRK-290)", () => {
             diagram: !!article?.querySelector('.mermaid svg'),
             math: !!article?.querySelector('.katex'),
             code: (article?.querySelectorAll('pre code span').length ?? 0) > 0,
-            images: Array.from(article?.querySelectorAll('img') ?? [], (image) => image.complete && (image.src.startsWith('asset:') ? 'asked' : image.naturalWidth > 0)),
+            images: Array.from(article?.querySelectorAll('img') ?? [], (image) => image.complete && image.naturalWidth > 0),
           });`,
         );
       await expect
         .poll(readMarkdown, { timeout: 30_000 })
-        .toBe(JSON.stringify({ title: "Kinds in Markdown", diagram: true, math: true, code: true, images: ["asked", true] }));
+        .toBe(JSON.stringify({ title: "Kinds in Markdown", diagram: true, math: true, code: true, images: [true, true] }));
 
       await nav.getByText("kinds.adoc").doubleTap();
       await expect
@@ -200,7 +206,7 @@ describe("the content policy of the window (MRK-290)", () => {
             ask(
               tauri,
               `const article = ${ARTICLE};
-              return JSON.stringify([article?.querySelector('h1')?.textContent, article?.querySelector('em')?.textContent, !!article?.querySelector('img')?.src.startsWith('asset:')]);`,
+              return JSON.stringify([article?.querySelector('h1')?.textContent, article?.querySelector('em')?.textContent, (article?.querySelector('img')?.naturalWidth ?? 0) > 0]);`,
             ),
           { timeout: 20_000 },
         )

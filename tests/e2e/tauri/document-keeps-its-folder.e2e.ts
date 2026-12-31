@@ -204,6 +204,9 @@ describe("open-file-from-tree: an open document belongs to its own folder", () =
       await expect
         .poll(() => tauri.evalJs(`(() => document.querySelector('.tree-item.selected')?.dataset.path ?? '')()`), { timeout: 10_000 })
         .toBe("docs");
+      // The other folder has a picture at the same path: its width tells which one shows.
+      mkdirSync(join(folders.b, "docs"));
+      writeFileSync(join(folders.b, "docs", "picture.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"/>');
       await openFolder(tauri, folders.b);
       await expect.poll(() => folderNames(tauri), { timeout: 10_000 }).toEqual(["folder-one", "folder-two"]);
 
@@ -212,12 +215,9 @@ describe("open-file-from-tree: an open document belongs to its own folder", () =
       await editor.press("Control+End");
       await editor.pressSequentially(" ![second](picture.svg)");
       await expect.poll(() => readFileSync(join(folders.a, "docs", "page.md"), "utf8"), { timeout: 10_000 }).toMatch(/End !\[second\]\(picture\.svg\)$/);
-      const picture = async () =>
-        decodeURIComponent(String(await tauri.evalJs(`(() => document.querySelector('img[alt="second"]')?.src ?? '')()`)));
-      await expect.poll(picture, { timeout: 10_000 }).not.toBe("");
-      // On Windows the app joins the folder (`\`) and the picture (`/`).
-      const slashes = (path: string) => path.replaceAll("\\", "/");
-      expect(slashes(await picture()).endsWith(slashes(join(folders.a, "docs", "picture.svg")))).toBe(true);
+      await expect
+        .poll(() => tauri.evalJs(`(() => document.querySelector('img[alt="second"]')?.naturalWidth ?? 0)()`), { timeout: 10_000 })
+        .toBe(9);
 
       await tree.press("Control+n");
       const name = tree.getByPlaceholder("name.md");
