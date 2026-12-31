@@ -2,7 +2,17 @@ import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createE
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { FileTreeItem, isIntoItself, runTreePaste } from "./file-tree-item.tsx";
+import {
+  ADD_TO_CHAT_SHORTCUT_LABEL,
+  COPY_SHORTCUT_LABEL,
+  FileTreeItem,
+  isIntoItself,
+  NEW_FILE_SHORTCUT_LABEL,
+  NEW_FOLDER_SHORTCUT_LABEL,
+  PASTE_SHORTCUT_LABEL,
+  REVEAL_SHORTCUT_LABEL,
+  runTreePaste,
+} from "./file-tree-item.tsx";
 import type { TreeMenuRequest } from "./tree-row-menu.ts";
 import { createMenuController } from "@ui-sdk/solid/menu";
 import { activeDragItem, setActiveDragItem, type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
@@ -13,7 +23,9 @@ import { lastOpenedFolder, provideCreatePlace, setOpenedFolder } from "./file-tr
 import { useApp } from "../context/app-context.tsx";
 import {
   createFileTreeExpansion,
+  createFileTreeView,
   type FileTreeExpansion,
+  type FileTreeView,
 } from "../composables/create-file-tree-expansion.ts";
 import { computeVisiblePaths, findEntryInTree, unreadAncestors } from "../composables/create-app-state.ts";
 import { MenuCheckboxItem } from "@ui-sdk/solid/menu";
@@ -78,6 +90,11 @@ interface FileTreeProps {
    *  `<Show>` unmounting this tree; when omitted, standalone mounts fall
    *  back to a per-instance store — the pre-MRK-116 behaviour. */
   expansion?: FileTreeExpansion;
+  /** MRK-122: host-owned view state (the filter text, the focused row, the
+   *  scroll place) kept beside the expansion. The same `<Show>` hides and
+   *  shows the sidebar; with this store the tree comes back as it was
+   *  left. When omitted, standalone mounts keep a per-instance one. */
+  view?: FileTreeView;
   showHiddenEntries?: boolean;
   showAllDirs?: boolean;
   showAllFiles?: boolean;
@@ -204,22 +221,42 @@ let followed = "";
 
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
-  const [filterText, setFilterText] = createSignal("");
+  // MRK-122: the filter text, the focused row and the scroll place live in the
+  // host-owned view store (beside the expansion), so hiding the sidebar —
+  // which unmounts this component — no longer drops them.
+  const view = props.view ?? createFileTreeView();
+  const filterText = () => view.filterText();
+  const setFilterText = (text: string) => view.setFilterText(text);
   const isFiltering = () => filterText().length > 0;
   let filterRef: HTMLInputElement | undefined;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
   // file (and can be selected with no file open). Synced from the open file
   // and updated on click / keyboard navigation.
-  const [focusedPath, setFocusedPath] = createSignal<string | null>(null);
-  const [activeRootId, setActiveRootId] = createSignal<string | null>(null);
+  // MRK-122: a row that left while the sidebar was hidden is not remembered.
+  const kept = view.focused;
+  if (kept && !(kept.path === "" ? findRoot(kept.rootId) : isListed(kept))) view.focused = null;
+  const [focusedPath, setFocusedPath] = createSignal<string | null>(
+    view.focused?.path ?? null,
+  );
+  const [activeRootId, setActiveRootId] = createSignal<string | null>(
+    view.focused?.rootId ?? null,
+  );
   /** The current row is there because its document opened: nobody chose it. */
-  let followsDocument = false;
+  let followsDocument = view.focused?.byDocument ?? false;
   const selectNode = (path: string | null, rootId: string | null, byDocument = false) => {
     followsDocument = byDocument;
     if (!byDocument) setOpenedFolder(null);
     setFocusedPath(path);
     setActiveRootId(rootId);
+    view.focused = path !== null && rootId !== null ? { path, rootId, byDocument } : null;
+  };
+  /** The current row leaves with its workspace or its entry: the tree keeps no
+   *  row, and the store forgets it too (MRK-122). */
+  const clearFocus = () => {
+    setFocusedPath(null);
+    setActiveRootId(null);
+    view.focused = null;
   };
   const [activeDragRootId, setActiveDragRootId] = createSignal<string | null>(null);
   // MRK-116: the expanded-set bookkeeping (a frozen Set per root, replaced
@@ -279,19 +316,25 @@ export function FileTree(props: FileTreeProps) {
   // When selection changes (e.g. tab activation), ensure all ancestor
   // directories are expanded and scroll into view. Only runs when the
   // selectedPath actually changes, so manual collapse isn't undone.
-  let lastRevealedPath: string | null = null;
-  let lastRevealedRootId: string | null = null;
+  // MRK-122: seeded from the store, so a tree shown again with the SAME
+  // document on the screen keeps the scroll place the person left instead of
+  // scrolling back to the document; a document that opened while the tree was
+  // away is new to the reveal and still brings the tree to it.
+  let lastRevealedPath: string | null = view.revealed?.path ?? null;
+  let lastRevealedRootId: string | null = view.revealed?.rootId ?? null;
   createEffect(
     () => ({ path: props.selectedPath, root: props.selectedRootId }),
     ({ path: sel, root: rootId }) => {
       if (!sel || !rootId) {
         lastRevealedPath = sel;
         lastRevealedRootId = rootId;
+        view.revealed = null;
         return;
       }
       if (sel === lastRevealedPath && rootId === lastRevealedRootId) return;
       lastRevealedPath = sel;
       lastRevealedRootId = rootId;
+      view.revealed = { path: sel, rootId };
 
       if (sel.includes("/")) {
         const parts = sel.split("/");
@@ -526,10 +569,22 @@ export function FileTree(props: FileTreeProps) {
   };
 
   /** Every row the data shows, in the order of the screen — never read from
-   *  the page, where far rows have no element. */
+   *  the page, where far rows have no element. MRK-418: the header of a root
+   *  stays on the screen when nothing else does, so it is a row of the keys
+   *  too — the workspace itself, at the one path no entry has (`""`). */
   const rowKeys = createMemo(() => {
-    const out: Array<{ path: string; rootId: string; kind: FSEntry["kind"]; expanded: boolean; entry: FSEntry }> = [];
+    const out: Array<{
+      path: string; rootId: string; kind: FSEntry["kind"]; expanded: boolean; entry: FSEntry; header?: boolean;
+    }> = [];
     for (const root of props.roots) {
+      out.push({
+        path: "",
+        rootId: root.id,
+        kind: "directory",
+        expanded: !root.collapsed,
+        entry: { kind: "directory", name: root.name, path: "" },
+        header: true,
+      });
       const visible = visiblePathsForRoot(root.id);
       collectRowKeys(root.entries, root.id, {
         visiblePaths: () => visible,
@@ -558,6 +613,13 @@ export function FileTree(props: FileTreeProps) {
     root: () => navRef ?? null,
     virtualize,
     pinned: pinnedPaths,
+  });
+
+  // MRK-122: the list comes back at the place the person left it. Written once,
+  // when the list first renders, before the observer looks for blocks, so a
+  // virtualized tree mounts the rows around that place and not at the top.
+  onSettled(() => {
+    if (view.scrollTop > 0 && navRef) navRef.scrollTop = view.scrollTop;
   });
 
   let stopReveal: (() => void) | null = null;
@@ -857,6 +919,19 @@ export function FileTree(props: FileTreeProps) {
      *  the command opens a name field or closes the workspace. */
     let opensField = false;
     let closes = false;
+    /** Puts back the row from before the menu. */
+    let goBack = () => {};
+    /** The menu shows keys, and they act on the current row: it is this one from
+     *  the moment the menu opens. */
+    function onMenuOpen() {
+      opensField = closes = false;
+      const [path, root, byDocument, opened] = [focusedPath(), activeRootId(), followsDocument, lastOpenedFolder()];
+      goBack = () => {
+        selectNode(path, root, byDocument);
+        setOpenedFolder(opened);
+      };
+      selectNode("", rootId);
+    }
     function focusAfterMenu(): HTMLElement | "none" {
       const nav = navRef?.closest<HTMLElement>("nav.file-tree");
       if (opensField || !nav) return "none";
@@ -882,13 +957,18 @@ export function FileTree(props: FileTreeProps) {
         }]}
         
       >
-        <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+        <DropdownMenu onOpenChange={(open: boolean) => { if (open) onMenuOpen(); }}>
           <div
             class={["workspace-root-header", {
               "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
+              "focused": activeRootId() === rootId && focusedPath() === "",
               "draggable-root": canReorderRoots(),
             }]}
-          
+            // MRK-118: the header says open or closed, as the row of a folder
+            // does, and the tree's keys move on it (it is the workspace's row).
+            aria-expanded={isRootCollapsed() ? "false" : "true"}
+            data-root-id={rootId}
+            data-path=""
             ref={(el: HTMLDivElement) => {
               draggable.ref(el);
               droppable.ref(el);
@@ -918,8 +998,10 @@ export function FileTree(props: FileTreeProps) {
                   onClick={(e: MouseEvent) => e.stopPropagation()}
                 />
               </Show>
+              {/* The pointer's copy of what the header says and does (MRK-144). */}
               <span
                 class="tree-icon tree-chevron"
+                aria-hidden="true"
                 onClick={(e: MouseEvent) => {
                   e.stopPropagation();
                   toggleRoot();
@@ -960,6 +1042,7 @@ export function FileTree(props: FileTreeProps) {
                 }}
               >
                 <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{NEW_FILE_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
               <DropdownMenuItem
                 class="gap-2"
@@ -970,6 +1053,7 @@ export function FileTree(props: FileTreeProps) {
                 }}
               >
                 <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{NEW_FOLDER_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
             </Show>
@@ -989,6 +1073,7 @@ export function FileTree(props: FileTreeProps) {
                 }}
               >
                 <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{PASTE_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
             </Show>
@@ -1005,6 +1090,7 @@ export function FileTree(props: FileTreeProps) {
                 }
               >
                 <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{ADD_TO_CHAT_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
             </Show>
             <DropdownMenuItem
@@ -1036,6 +1122,7 @@ export function FileTree(props: FileTreeProps) {
                 onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
               >
                 <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{REVEAL_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
             </Show>
             <Show when={props.onCopyPath}>
@@ -1044,6 +1131,7 @@ export function FileTree(props: FileTreeProps) {
                 onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
               >
                 <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
+                <kbd class="menu-shortcut-kbd ml-0" aria-hidden="true">{COPY_SHORTCUT_LABEL}</kbd>
               </DropdownMenuItem>
             </Show>
             <Show when={props.onCloseRoot}>
@@ -1052,6 +1140,7 @@ export function FileTree(props: FileTreeProps) {
                 class="gap-2"
                 onSelect={() => {
                   closes = true;
+                  goBack();
                   props.onCloseRoot!(rootId);
                 }}
               >
@@ -1189,10 +1278,7 @@ export function FileTree(props: FileTreeProps) {
       untrack(() => {
         const open = props.selectedRootId;
         if (open !== null && rootIds().includes(open)) selectNode(props.selectedPath, open, true);
-        else {
-          setFocusedPath(null);
-          setActiveRootId(null);
-        }
+        else clearFocus();
       });
     },
   );
@@ -1253,16 +1339,30 @@ export function FileTree(props: FileTreeProps) {
 
   function findFocusedIndex(items: KeyRow[]): number {
     const fp = focusedPath();
-    if (!fp) return -1;
+    // MRK-418: "" is the workspace's own row (its header) — a real position,
+    // not "no row"; only a null path means the keyboard is on no row.
+    if (fp === null) return -1;
     const root = activeRootId();
     return items.findIndex(
       (row) => row.path === fp && (!root || row.rootId === root),
     );
   }
 
+  /** The workspace itself as the menus and the keys see it: a directory at
+   *  path "", the one path no entry has (MRK-83). */
+  function rootEntry(rootId: string): FSEntry {
+    return { kind: "directory", name: findRoot(rootId)?.name ?? rootId, path: "" };
+  }
+
   /** Pin the row's block and return its element, so keyboard actions reach a
-   *  row even when it had no element on the page a moment ago. */
+   *  row even when it had no element on the page a moment ago. The header of a
+   *  root is always on the page and has no block to pin (MRK-418). */
   function showRow(row: KeyRow): HTMLElement | undefined {
+    if (row.header) {
+      return navRef?.querySelector<HTMLElement>(
+        `.workspace-root-header[data-root-id="${CSS.escape(row.rootId)}"]`,
+      ) ?? undefined;
+    }
     revealRow(row.path, row.rootId);
     return navRef?.querySelector<HTMLElement>(
       `.tree-item[data-path="${CSS.escape(row.path)}"][data-root-id="${CSS.escape(row.rootId)}"]`,
@@ -1310,6 +1410,7 @@ export function FileTree(props: FileTreeProps) {
     if (items.length === 0) return;
 
     const idx = findFocusedIndex(items);
+    const rowOf = (i: number) => items[i]!;
 
     switch (e.key) {
       case "ArrowDown": {
@@ -1330,7 +1431,8 @@ export function FileTree(props: FileTreeProps) {
         const row = items[idx]!;
         if (row.kind === "directory") {
           if (!row.expanded) {
-            showRow(row)?.dispatchEvent(new Event("tree-expand"));
+            if (row.header) props.onToggleRootCollapsed?.(row.rootId);
+            else showRow(row)?.dispatchEvent(new Event("tree-expand"));
           } else if (idx + 1 < items.length) {
             moveFocus(items, idx + 1);
           }
@@ -1342,17 +1444,17 @@ export function FileTree(props: FileTreeProps) {
         if (idx < 0) break;
         const row = items[idx]!;
         if (row.kind === "directory" && row.expanded) {
-          showRow(row)?.dispatchEvent(new Event("tree-collapse"));
-        } else {
-          // Move to parent directory
-          const currentPath = row.path;
-          if (currentPath.includes("/")) {
-            const parentPath = currentPath.substring(0, currentPath.lastIndexOf("/"));
-            const parentIdx = items.findIndex(
-              (it) => it.path === parentPath && it.rootId === row.rootId,
-            );
-            if (parentIdx >= 0) moveFocus(items, parentIdx);
-          }
+          if (row.header) props.onToggleRootCollapsed?.(row.rootId);
+          else showRow(row)?.dispatchEvent(new Event("tree-collapse"));
+        } else if (!row.header) {
+          // Move to parent directory — the root's header for a top-level row.
+          const parentPath = row.path.includes("/")
+            ? row.path.substring(0, row.path.lastIndexOf("/"))
+            : "";
+          const parentIdx = items.findIndex(
+            (it) => it.path === parentPath && it.rootId === row.rootId,
+          );
+          if (parentIdx >= 0) moveFocus(items, parentIdx);
         }
         break;
       }
@@ -1366,10 +1468,11 @@ export function FileTree(props: FileTreeProps) {
         // macOS rename shortcut: Cmd+Enter dispatches a rename event instead
         // of activating the item.
         if (e.metaKey && e.key === "Enter") {
-          el.dispatchEvent(new Event("tree-rename"));
+          if (!row.header) el.dispatchEvent(new Event("tree-rename"));
         } else if (row.kind === "directory") {
           // As the click on its arrow does.
-          el.dispatchEvent(new Event(row.expanded ? "tree-collapse" : "tree-expand"));
+          if (row.header) props.onToggleRootCollapsed?.(row.rootId);
+          else el.dispatchEvent(new Event(row.expanded ? "tree-collapse" : "tree-expand"));
         } else {
           el.click();
         }
@@ -1378,7 +1481,9 @@ export function FileTree(props: FileTreeProps) {
       case "F2": {
         // Cross-platform rename shortcut (primary on Windows/Linux).
         e.preventDefault();
-        if (idx < 0) break;
+        // The root has no name to rename here: as with every key that does
+        // not do the header's thing, the header row lets it pass.
+        if (idx < 0 || items[idx]!.header) break;
         showRow(items[idx]!)?.dispatchEvent(new Event("tree-rename"));
         break;
       }
@@ -1388,7 +1493,9 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
         if (idx < 0 || !props.onAddToChat) return;
         e.preventDefault();
-        showRow(items[idx]!)?.dispatchEvent(new Event("tree-add-to-chat"));
+        // MRK-83: on the header the key does the menu's: the workspace itself.
+        if (items[idx]!.header) props.onAddToChat(rootEntry(rowOf(idx).rootId), rowOf(idx).rootId);
+        else showRow(items[idx]!)?.dispatchEvent(new Event("tree-add-to-chat"));
         break;
       }
       case "c":
@@ -1396,7 +1503,7 @@ export function FileTree(props: FileTreeProps) {
         const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
         // ⌘C / Ctrl+C → copy the focused entry onto the tree clipboard.
         if ((e.metaKey || e.ctrlKey) && !e.shiftKey) {
-          if (idx < 0) return;
+          if (idx < 0 || items[idx]!.header) return;
           e.preventDefault();
           showRow(items[idx]!)?.dispatchEvent(new Event("tree-copy"));
           break;
@@ -1405,16 +1512,21 @@ export function FileTree(props: FileTreeProps) {
         if (!e.shiftKey) return;
         const modifierOk = isMac ? e.metaKey : e.altKey;
         if (!modifierOk) return;
-        if (idx < 0) return;
+        if (idx < 0 || (items[idx]!.header && !props.onCopyPath)) return;
         e.preventDefault();
-        showRow(items[idx]!)?.dispatchEvent(new Event("tree-copy-path"));
+        // MRK-83: on the header the key does the menu's: the root's path.
+        if (items[idx]!.header) {
+          void Promise.resolve(
+            props.onCopyPath!(rootEntry(rowOf(idx).rootId), rowOf(idx).rootId),
+          ).catch(() => {});
+        } else showRow(items[idx]!)?.dispatchEvent(new Event("tree-copy-path"));
         break;
       }
       case "x":
       case "X": {
         // ⌘X / Ctrl+X → cut (move clipboard).
         if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return;
-        if (idx < 0) return;
+        if (idx < 0 || items[idx]!.header) return;
         e.preventDefault();
         showRow(items[idx]!)?.dispatchEvent(new Event("tree-cut"));
         break;
@@ -1426,11 +1538,13 @@ export function FileTree(props: FileTreeProps) {
         // (focusedPath === "", so no tree-item is focused) — into that root's
         // top level, since the root header isn't a `.tree-item`.
         if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return;
-        if (idx >= 0) {
+        if (idx >= 0 && !items[idx]!.header) {
           e.preventDefault();
           showRow(items[idx]!)?.dispatchEvent(new Event("tree-paste"));
           break;
         }
+        // The root's header row: the workspace's top is the paste's target,
+        // as the header's menu does.
         const root = activeRootId();
         const clip = app.moveClipboard();
         if (focusedPath() === "" && root && clip) {
@@ -1448,7 +1562,12 @@ export function FileTree(props: FileTreeProps) {
         if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey) return;
         if (idx < 0 || !props.onRevealInFileManager) return;
         e.preventDefault();
-        showRow(items[idx]!)?.dispatchEvent(new Event("tree-reveal"));
+        // MRK-83: on the header the key does the menu's: reveal the workspace.
+        if (items[idx]!.header) {
+          void Promise.resolve(
+            props.onRevealInFileManager(rootEntry(rowOf(idx).rootId), rowOf(idx).rootId),
+          ).catch(() => {});
+        } else showRow(items[idx]!)?.dispatchEvent(new Event("tree-reveal"));
         break;
       }
       case "Backspace":
@@ -1456,7 +1575,7 @@ export function FileTree(props: FileTreeProps) {
         // ⌘⌫ (macOS) / Del or Ctrl+Del → move the focused entry to Trash (the
         // host still confirms before deleting).
         if (!isTrashKey(e)) return;
-        if (idx < 0) return;
+        if (idx < 0 || items[idx]!.header) return;
         e.preventDefault();
         showRow(items[idx]!)?.dispatchEvent(new Event("tree-trash"));
         break;
@@ -1563,9 +1682,14 @@ export function FileTree(props: FileTreeProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
+      <div
+        class="file-tree-list"
+        ref={navRef}
+        onContextMenu={handleListContextMenu}
+        // MRK-122: the place of the scroll is the person's; the store keeps it.
+        onScroll={(e) => { view.scrollTop = e.currentTarget.scrollTop; }}
+      >
         <TreeRowsContext value={controller}>
-        <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), emptyTreeMessage()())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
           </Show>
@@ -1597,6 +1721,12 @@ export function FileTree(props: FileTreeProps) {
                 );
               }}
             </For>
+            {/* MRK-418: what the empty tree says (MRK-415) sits below the
+                headers, which stay with their menus; it no longer takes the
+                place of the list. */}
+            <Show when={!hasAnyEntries() && !fieldDirs()}>
+              <div class="file-tree-empty">{(useLocale(), emptyTreeMessage()())}</div>
+            </Show>
             <ContextMenu
               controller={rowMenu}
               onOpenChange={(open: boolean) => setMenuOpenFor(open ? rowMenu.getPayload()?.key ?? null : null)}
@@ -1643,7 +1773,6 @@ export function FileTree(props: FileTreeProps) {
               )}
             </DragOverlay>
           </DragDropProvider>
-        </Show>
         </TreeRowsContext>
       </div>
       <ContextMenu

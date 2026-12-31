@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 afterEach(cleanup);
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
+import { selectedCreatePlace } from "./file-tree-selection.ts";
 import { computeVisiblePaths, createAppState, findEntryInTree, type AppState, type MoveClipboard } from "../composables/create-app-state.ts";
 import {
   createFileTreeExpansion,
@@ -18,6 +19,7 @@ import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.t
 import { createEntryHandler } from "../../../../apps/desktop/src/lib/create-entry.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { FileTree } from "./file-tree.tsx";
+import { AppShell } from "./app-shell.tsx";
 import { Toaster } from "./ui/toast.tsx";
 import { toast } from "@ui-sdk/solid/toast";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
@@ -420,10 +422,14 @@ describe("FileTree", () => {
     expect(item.dataset.expanded).toBe("true");
     // Filter by a name only inside the unread folder: no false match.
     const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
-    // A filter matching nothing takes the list off the page (empty state):
-    // the unread folder is not there, so it said nothing false about it.
+    // A filter matching nothing says so (MRK-415) over the list, which stays
+    // with its headers (MRK-418): the unread row hides, so the tree says
+    // nothing false about it.
     fireEvent.input(input, { target: { value: "inside-only" } });
-    await waitFor(() => expect(container.querySelector('.tree-item[data-path="huge"]')).toBeNull());
+    await waitFor(() => expect(
+      (container.querySelector('.tree-item[data-path="huge"]')!.closest(".tree-item-wrapper") as HTMLElement).style.display,
+    ).toBe("none"));
+    expect(container.querySelector(".file-tree-empty")).not.toBeNull();
     // Filter by its own name: it shows.
     fireEvent.input(input, { target: { value: "huge" } });
     await waitFor(() => expect(container.querySelector('.tree-item[data-path="huge"]')).not.toBeNull());
@@ -915,7 +921,7 @@ describe("FileTree", () => {
         onReorderRoots,
         row,
         opened: () => onSelect.mock.calls.map(([entry, rootId]) => `${rootId}:${entry.path}`),
-        marked: () => view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path,
+        marked: () => view.container.querySelector<HTMLElement>(".tree-item.focused, .workspace-root-header.focused")?.dataset.path,
         overlay: () => view.container.querySelector(".workspace-root-overlay")?.textContent ?? null,
         status: () => [...document.querySelectorAll("[role=status]")].map((el) => el.textContent).join(""),
         handle: () => view.container.querySelector<HTMLElement>(".workspace-root-drag-handle")!,
@@ -1103,6 +1109,9 @@ describe("FileTree", () => {
         tree.refresh([dir("notes", [file("a.md", "notes/a.md")], "notes")]);
         expect(tree.row("README.md")).toBeNull();
         expect(inTree()).toBe(true);
+        await tree.press("ArrowDown");
+        // MRK-418: the first row of the list is the workspace's header.
+        expect(tree.marked()).toBe("");
         await tree.press("ArrowDown");
         expect(tree.marked()).toBe("notes");
       });
@@ -1902,8 +1911,8 @@ describe("FileTree inline rename while a document is open", () => {
     flush();
     const pane = app.state.paneManager.activePane();
     const label = (el: Element) => {
-      const item = el.closest<HTMLElement>(".tree-item")!;
-      return `${item.dataset.rootId}/${item.dataset.path}`;
+      const item = el.closest<HTMLElement>(".tree-item, .workspace-root-header")!;
+      return `${item.dataset.rootId}/${item.dataset.path ?? ""}`;
     };
     const row = (path: string): HTMLElement => {
       const found = Array.from(container.querySelectorAll<HTMLElement>(".tree-item")).filter((el) => label(el) === path);
@@ -1936,13 +1945,15 @@ describe("FileTree inline rename while a document is open", () => {
       /** Moves the tree's cursor to the row, without a click: a click opens. */
       async pressF2(path: string) {
         const nav = container.querySelector<HTMLElement>("nav.file-tree")!;
+        const focused = () => container.querySelector<HTMLElement>(".tree-item.focused, .workspace-root-header.focused")!;
+        // MRK-418: Home lands on the workspace's header; the walk starts there.
         fireEvent.keyDown(nav, { key: "Home" });
         flush();
-        for (let i = 0; i < 20 && label(container.querySelector(".tree-item.focused")!) !== path; i += 1) {
+        for (let i = 0; i < 20 && label(focused()) !== path; i += 1) {
           fireEvent.keyDown(nav, { key: "ArrowDown" });
           flush();
         }
-        expect(label(container.querySelector(".tree-item.focused")!)).toBe(path);
+        expect(label(focused())).toBe(path);
         fireEvent.keyDown(nav, { key: "F2" });
         await settle();
       },
@@ -2787,7 +2798,9 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     flush();
     press("Escape");
     await waitFor(() => expect(document.activeElement).toBe(nav));
-    // The row is not on the screen: the arrows start from the top.
+    // The row is not on the screen: the arrows start from the top — MRK-418
+    // makes that top the workspace's header, then the first entry.
+    press("ArrowDown");
     press("ArrowDown");
     expect(current()).toBe("a.md");
   });
@@ -2978,7 +2991,7 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     goesOn(tree);
   });
 
-  it("a click or a double click in the menu does not select or fold the workspace", async () => {
+  it("a click or a double click in the menu does not fold the workspace, which is the current row since the menu opened", async () => {
     const tree = two();
     const close = await openMenu();
     const header = screen.getByText("two").closest(".workspace-root-header")!;
@@ -2988,7 +3001,7 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     fireEvent.click(screen.getByRole("menu"), { detail: 1 });
     fireEvent.dblClick(close);
     flush();
-    expect(document.querySelector(".workspace-root-active")).toBeNull();
+    expect(document.querySelector(".workspace-root-active")).toBe(header);
     expect(tree.onToggleRootCollapsed).not.toHaveBeenCalled();
     fireEvent.dblClick(screen.getByText("two"));
     expect(tree.onToggleRootCollapsed.mock.calls).toEqual([["r2"]]);
@@ -3193,10 +3206,11 @@ describe("FileTree light rows (MRK-272)", () => {
     fireEvent.click(row.querySelector<HTMLElement>(".tree-chevron")!);
     flush();
     nav.focus();
-    fireEvent.keyDown(nav, { key: "ArrowDown" });
-    flush();
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    flush();
+    // MRK-418: the first ArrowDown marks the workspace's header.
+    for (const _ of ["", "big", "big/f0.md"]) {
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      flush();
+    }
     expect(view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path).toBe("big/f0.md");
     fireEvent.keyDown(document.activeElement!, { key: "F2" });
     flush();
@@ -3793,5 +3807,462 @@ describe("the empty tree says why the filter shows nothing (MRK-415)", () => {
     t.type("zzz");
     expect(t.container.querySelectorAll(".file-tree-empty")).toHaveLength(1);
     expect(t.empty()).toBe("No file matches the filter");
+  });
+});
+
+// === The tree of the brief tree-rest (MRK-418, MRK-122, MRK-83, MRK-118, MRK-144) ===
+// Each test below goes through the mounted component; the oracles are the
+// sentences of the brief, not the code.
+
+/** The rows of a tree, mounted standalone (per-instance stores). */
+function mountBriefTree(
+  roots: WorkspaceRoot[] | (() => WorkspaceRoot[]),
+  props: Record<string, unknown> = {},
+) {
+  const view = render(() => (
+    <AppProvider state={makeAppStub()}>
+      <FileTree
+        roots={typeof roots === "function" ? roots() : roots}
+        selectedPath={null}
+        selectedRootId={null}
+        onSelect={() => {}}
+        {...props}
+      />
+    </AppProvider>
+  ));
+  return {
+    ...view,
+    input: () => view.container.querySelector(".file-tree-search") as HTMLInputElement,
+    header: (rootId: string) =>
+      view.container.querySelector<HTMLElement>(`.workspace-root-header[data-root-id="${rootId}"]`),
+    empty: () => view.container.querySelector<HTMLElement>(".file-tree-empty"),
+    type: (value: string) => {
+      fireEvent.input(view.container.querySelector(".file-tree-search")!, { target: { value } });
+      flush();
+    },
+  };
+}
+
+describe("the tree that shows nothing keeps its headers (MRK-418)", () => {
+  const BELOW = 4; // Node.DOCUMENT_POSITION_FOLLOWING
+
+  it.each([
+    ["a filter that finds nothing", "zzz"],
+    ["matches the tree options hide", "sample.png"],
+  ] as const)("with %s, every header stays and the sentence comes below it", async (_name, text) => {
+    onTestFinished(keepPopupsInPlace());
+    const t = mountBriefTree(
+      [makeRoot("r1", "vault", [dir("media", [file("sample.png", "media/sample.png")], "media"), file("a.md", "a.md")])],
+      { onCreate: () => {} },
+    );
+    t.type(text);
+    const header = t.header("r1");
+    expect(header, "the header stays").not.toBeNull();
+    const empty = t.empty();
+    expect(empty, "the sentence is on the page").not.toBeNull();
+    // eslint-disable-next-line no-bitwise
+    expect(header!.compareDocumentPosition(empty!) & BELOW).toBeTruthy();
+    // The header's menu is alive under the sentence.
+    fireEvent.click(header!.querySelector<HTMLElement>(".workspace-root-btn")!, { detail: 1 });
+    flush();
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toMatch(/New File/i);
+  });
+
+  it("a folder with no file of a supported kind keeps its header over the sentence", () => {
+    const t = mountBriefTree([makeRoot("r1", "vault", [])]);
+    expect(t.header("r1")).not.toBeNull();
+    expect(t.empty()).not.toBeNull();
+    expect(t.empty()!.textContent).toBe("No supported files found");
+  });
+
+  it("with one folder showing and one empty, both headers stay and no sentence comes (MRK-415 unchanged)", () => {
+    const t = mountBriefTree([
+      makeRoot("r1", "vault", [file("a.md", "a.md")]),
+      makeRoot("r2", "empty", []),
+    ]);
+    expect(t.header("r1")).not.toBeNull();
+    expect(t.header("r2")).not.toBeNull();
+    expect(t.empty()).toBeNull();
+    expect(t.container.querySelector('.tree-item[data-path="a.md"]')).not.toBeNull();
+  });
+});
+
+describe("the keys walk the headers too (MRK-418)", () => {
+  it("with only headers on the screen, the arrows, Home and End stand on the header and open or close it", () => {
+    const [roots, setRoots] = createSignal<WorkspaceRoot[]>([makeRoot("r1", "vault", [])]);
+    const onToggleRootCollapsed = vi.fn((rootId: string) =>
+      setRoots((rs) => rs.map((r) => ({ ...r, collapsed: !r.collapsed }))),
+    );
+    const t = mountBriefTree(roots, { onToggleRootCollapsed });
+    const nav = t.container.querySelector("nav.file-tree") as HTMLElement;
+    nav.focus();
+    const marked = () =>
+      t.container.querySelector(".tree-item.focused, .workspace-root-header.focused")?.getAttribute("data-root-id");
+
+    fireEvent.keyDown(nav, { key: "ArrowDown" });
+    flush();
+    expect(marked()).toBe("r1");
+    fireEvent.keyDown(nav, { key: "End" });
+    flush();
+    expect(marked()).toBe("r1");
+    fireEvent.keyDown(nav, { key: "Home" });
+    flush();
+    expect(marked()).toBe("r1");
+
+    // The header answers the folder's keys: ArrowRight on an open workspace
+    // with nothing under it stays; the rest open or close it.
+    fireEvent.keyDown(nav, { key: "ArrowRight" });
+    flush();
+    fireEvent.keyDown(nav, { key: "ArrowLeft" });
+    flush();
+    fireEvent.keyDown(nav, { key: "Enter" });
+    flush();
+    fireEvent.keyDown(nav, { key: " ", code: "Space" });
+    flush();
+    expect(onToggleRootCollapsed.mock.calls.map(([id]) => id)).toEqual(["r1", "r1", "r1"]);
+  });
+
+  it("ArrowLeft from a top-level row goes to the header of its workspace", () => {
+    const t = mountBriefTree([makeRoot("r1", "vault", [dir("notes", [file("a.md", "notes/a.md")], "notes"), file("README.md")])]);
+    const row = t.container.querySelector<HTMLElement>('.tree-item[data-path="README.md"]')!;
+    fireEvent.click(row);
+    flush();
+    fireEvent.keyDown(row, { key: "ArrowLeft" });
+    flush();
+    expect(t.header("r1")!.classList.contains("focused")).toBe(true);
+  });
+});
+
+describe("the workspace menu shows the keys of the tree (MRK-83)", () => {
+  it("for the actions the two menus share, the workspace menu shows the key the row menu shows", async () => {
+    onTestFinished(keepPopupsInPlace());
+    const stub = makeAppStub();
+    const view = render(() => (
+      <AppProvider state={stub}>
+        <FileTree
+          roots={[makeRoot("r1", "vault", [dir("notes", [file("in.md", "notes/in.md")], "notes"), file("README.md")])]}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onMove={() => {}}
+          onRename={async () => {}}
+          onCreate={() => {}}
+          onCopy={() => {}}
+          onCopyPath={() => {}}
+          onAddToChat={() => {}}
+          onRevealInFileManager={() => {}}
+        />
+      </AppProvider>
+    ));
+    // The Paste row is on the menus only with something on the clipboard.
+    (stub as unknown as { setMoveClipboard: (v: unknown) => void }).setMoveClipboard({
+      entry: { name: "x.md", path: "x.md", kind: "file" },
+      rootId: "r1",
+      mode: "copy",
+    });
+    flush();
+
+    async function menuKeys(button: Element): Promise<Map<string, string | undefined>> {
+      fireEvent.click(button, { detail: 1 });
+      flush();
+      const menu = await screen.findByRole("menu");
+      const map = new Map<string, string | undefined>();
+      for (const item of Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))) {
+        const label = item.querySelector("span")?.textContent?.trim() ?? "";
+        map.set(label, item.querySelector("kbd")?.textContent?.trim());
+      }
+      fireEvent.keyDown(menu, { key: "Escape" });
+      flush();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      return map;
+    }
+
+    const rootKeys = await menuKeys(view.container.querySelector(".workspace-root-btn")!);
+    // Paste is on the row of a folder (it is the target): open that row.
+    const rowKeys = await menuKeys(
+      view.container.querySelector('.tree-item[data-path="notes"] .tree-item-more')!,
+    );
+    for (const label of ["New File", "New Folder", "Paste", "Copy path", "Add to chat"]) {
+      expect(rowKeys.get(label), `the row menu shows a key for ${label}`).toBeTruthy();
+      expect(rootKeys.get(label), `the workspace menu shows a key for ${label}`).toBe(rowKeys.get(label));
+    }
+    // Reveal: the label follows the OS (the row's words), the key is one.
+    const reveal = /reveal|explorer|file manager/i;
+    const rootReveal = [...rootKeys.keys()].find((l) => reveal.test(l))!;
+    const rowReveal = [...rowKeys.keys()].find((l) => reveal.test(l))!;
+    expect(rootKeys.get(rootReveal)).toBeTruthy();
+    expect(rootKeys.get(rootReveal)).toBe(rowKeys.get(rowReveal));
+  });
+});
+
+describe("open or closed says so (MRK-118, MRK-144)", () => {
+  it("the row of a folder says open or closed, and its arrow changes what it says", () => {
+    const t = mountBriefTree([makeRoot("r1", "vault", [dir("notes", [file("a.md", "notes/a.md")], "notes")])]);
+    const row = t.container.querySelector<HTMLElement>('.tree-item[data-path="notes"]')!;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(row.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(row.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("the header of a root says open or closed, and its arrow changes what it says", () => {
+    const [roots, setRoots] = createSignal<WorkspaceRoot[]>([makeRoot("r1", "vault", [file("a.md", "a.md")])]);
+    const onToggleRootCollapsed = vi.fn(() =>
+      setRoots((rs) => rs.map((r) => ({ ...r, collapsed: !r.collapsed }))),
+    );
+    const t = mountBriefTree(roots, { onToggleRootCollapsed });
+    const header = t.header("r1")!;
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(header.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    expect(onToggleRootCollapsed).toHaveBeenCalledWith("r1");
+    expect(t.header("r1")!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("the chevron is the pointer's copy: hidden from the reader, and no row adds a Tab stop (MRK-144)", () => {
+    const t = mountBriefTree([makeRoot("r1", "vault", [dir("notes", [file("a.md", "notes/a.md")], "notes")])]);
+    const row = t.container.querySelector<HTMLElement>('.tree-item[data-path="notes"]')!;
+    expect(row.querySelector(".tree-chevron")!.getAttribute("aria-hidden")).toBe("true");
+    expect(t.header("r1")!.querySelector(".tree-chevron")!.getAttribute("aria-hidden")).toBe("true");
+    // The row itself carries the state; no row is its own Tab stop, only the tree is one.
+    expect(row.hasAttribute("aria-expanded")).toBe(true);
+    expect(t.container.querySelectorAll(".tree-item[tabindex]").length).toBe(0);
+    expect(t.container.querySelector("nav.file-tree")!.getAttribute("tabindex")).toBe("0");
+  });
+});
+
+describe("the sidebar gives back what it had (MRK-122)", () => {
+  const SHELL_ROOT: WorkspaceRoot = {
+    id: "/vault",
+    name: "vault",
+    collapsed: false,
+    entries: [
+      { name: "notes", path: "notes", kind: "directory", children: [
+        { name: "a.md", path: "notes/a.md", kind: "file" },
+        { name: "b.md", path: "notes/b.md", kind: "file" },
+      ] },
+    ],
+  };
+  const OTHER_ROOT: WorkspaceRoot = {
+    id: "/other",
+    name: "other",
+    collapsed: false,
+    entries: [{ name: "x.md", path: "x.md", kind: "file" }],
+  };
+
+  function mountShell() {
+    let state!: ReturnType<typeof createAppState>;
+    const view = render(() => {
+      state = createAppState({
+        applyTheme: () => {},
+        convertAdoc: async () => ({ html: "", frontmatter: null }),
+        convertMarkdown: async () => ({ html: "", frontmatter: null }),
+        getStoredTheme: () => "system",
+      });
+      return (
+        <AppShell
+          state={state}
+          showToolbar
+          showWindowControls={false}
+          windowFrameToolbar
+          hasRoot={state.roots().size > 0}
+          showEditorTabs
+          showNavButtons
+          showSidebar={state.sidebarVisible() && state.roots().size > 0}
+          toolbarFilePath={null}
+          toolbarRootName=""
+          onGoBack={vi.fn()}
+          onGoForward={vi.fn()}
+          onLoadFile={vi.fn()}
+          onOpenFolder={vi.fn()}
+        />
+      );
+    });
+    return { ...view, getState: () => state };
+  }
+
+  /** Leaves the place of the scroll, as a real scroll does. */
+  function scrollTree(container: HTMLElement, top: number) {
+    const list = container.querySelector<HTMLElement>(".file-tree-list")!;
+    list.scrollTop = top;
+    fireEvent.scroll(list);
+    flush();
+  }
+
+  it("the filter, the marked row and the place of the scroll come back when the sidebar shows again", () => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    flush();
+    fireEvent.input(container.querySelector(".file-tree-search")!, { target: { value: "b" } });
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes/b.md"]')!);
+    flush();
+    scrollTree(container, 123);
+
+    getState().setSidebarVisible(false);
+    flush();
+    expect(container.querySelector(".file-tree")).toBeNull();
+    getState().setSidebarVisible(true);
+    flush();
+
+    expect((container.querySelector(".file-tree-search") as HTMLInputElement).value).toBe("b");
+    expect(container.querySelector('.tree-item.focused[data-path="notes/b.md"]')).not.toBeNull();
+    expect(container.querySelector<HTMLElement>(".file-tree-list")!.scrollTop).toBe(123);
+  });
+
+  it("showing the sidebar does not take the focus of the keyboard; the row is remembered (MRK-122 S5)", () => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes"] .tree-chevron')!);
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes/a.md"]')!);
+    flush();
+    const editor = document.createElement("textarea");
+    document.body.append(editor);
+    try {
+      editor.focus();
+      getState().setSidebarVisible(false);
+      flush();
+      getState().setSidebarVisible(true);
+      flush();
+      expect(document.activeElement).toBe(editor);
+      expect(container.querySelector('.tree-item.focused[data-path="notes/a.md"]')).not.toBeNull();
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it("closing a folder clears what is of that folder; the rest stays", () => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    getState().addRoot(OTHER_ROOT);
+    flush();
+    fireEvent.input(container.querySelector(".file-tree-search")!, { target: { value: "md" } });
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="x.md"]')!);
+    flush();
+    scrollTree(container, 40);
+
+    getState().removeRoot("/other");
+    flush();
+    getState().setSidebarVisible(true);
+    flush();
+    // The row of the closed folder is gone; the filter and the scroll are not.
+    expect(container.querySelector(".tree-item.focused")).toBeNull();
+    expect((container.querySelector(".file-tree-search") as HTMLInputElement).value).toBe("md");
+    expect(container.querySelector<HTMLElement>(".file-tree-list")!.scrollTop).toBe(40);
+
+    // The folder that closed while the tree was away comes back clean too:
+    // the pruning is the store's own job, not only the tree's (a row of a
+    // closed folder must not come back with it when the tree was unmounted
+    // at the closing and cannot forget it by itself).
+    getState().addRoot(OTHER_ROOT);
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="x.md"]')!);
+    flush();
+    getState().setSidebarVisible(false);
+    flush();
+    getState().removeRoot("/other");
+    flush();
+    getState().addRoot(OTHER_ROOT);
+    getState().setSidebarVisible(true);
+    flush();
+    expect(container.querySelector(".tree-item.focused")).toBeNull();
+  });
+
+  it("closing the last folder clears the filter; the folder that opens again starts clean", () => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    flush();
+    fireEvent.input(container.querySelector(".file-tree-search")!, { target: { value: "b" } });
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes/b.md"]')!);
+    flush();
+    scrollTree(container, 90);
+
+    getState().removeRoot("/vault");
+    flush();
+    getState().addRoot(SHELL_ROOT);
+    flush();
+    expect((container.querySelector(".file-tree-search") as HTMLInputElement).value).toBe("");
+    expect(container.querySelector(".tree-item.focused")).toBeNull();
+    expect(container.querySelector<HTMLElement>(".file-tree-list")!.scrollTop).toBe(0);
+  });
+
+  it.each([
+    ["the row followed its document: the folder selected after it comes first", false, null],
+    ["the person chose the row: a new entry goes beside it", true, { rootId: "/vault", parentPath: "notes" }],
+  ] as const)("after the sidebar comes back, %s", (_name, chosen, place) => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    getState().addRoot(OTHER_ROOT);
+    const doc: FSEntry = { name: "a.md", path: "notes/a.md", kind: "file" };
+    getState().paneManager.activePane().tabs.openTab(doc, "/vault");
+    getState().setSelectedRootId("/vault");
+    getState().setSelectedFile(doc);
+    flush();
+    const row = () => container.querySelector<HTMLElement>('.tree-item.focused[data-path="notes/a.md"]');
+    expect(row()).not.toBeNull();
+    if (chosen) fireEvent.click(row()!);
+    flush();
+    getState().setSidebarVisible(false);
+    flush();
+    getState().setSidebarVisible(true);
+    flush();
+    expect(row()).not.toBeNull();
+    getState().setSelectedRootId("/other");
+    flush();
+    expect(selectedCreatePlace()).toEqual(place);
+  });
+
+  it("a scroll and an arrow key do not filter the tree again", () => {
+    let reads = 0;
+    const counted = Object.defineProperty(file("a.md", "a.md"), "name", {
+      enumerable: true, get: () => { reads += 1; return "a.md"; },
+    });
+    const t = mountBriefTree([makeRoot("r1", "vault", [counted, file("b.md", "b.md"), file("c.md", "c.md")])]);
+    fireEvent.click(t.container.querySelector<HTMLElement>('.tree-item[data-path="b.md"]')!);
+    flush();
+    reads = 0;
+    scrollTree(t.container, 20);
+    fireEvent.keyDown(t.container.querySelector("nav.file-tree")!, { key: "ArrowDown" });
+    flush();
+    expect(t.container.querySelector('.tree-item.focused[data-path="c.md"]')).not.toBeNull();
+    expect(reads).toBe(0);
+    t.type("a");
+    expect(reads).toBeGreaterThan(0);
+  });
+
+  it("a row that is gone when the sidebar comes back is not remembered", () => {
+    const { container, getState } = mountShell();
+    getState().addRoot(SHELL_ROOT);
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes"] .tree-chevron')!);
+    flush();
+    fireEvent.click(container.querySelector<HTMLElement>('.tree-item[data-path="notes/a.md"]')!);
+    flush();
+    getState().setSidebarVisible(false);
+    flush();
+    // The file is deleted while the tree is away.
+    getState().updateRootEntries("/vault", [
+      { name: "notes", path: "notes", kind: "directory", children: [
+        { name: "b.md", path: "notes/b.md", kind: "file" },
+      ] },
+    ]);
+    flush();
+    getState().setSidebarVisible(true);
+    flush();
+    expect(container.querySelector('.tree-item[data-path="notes/a.md"]')).toBeNull();
+    expect(container.querySelector(".tree-item.focused")).toBeNull();
+    // A new file with the same name is not the row the person had.
+    getState().updateRootEntries("/vault", SHELL_ROOT.entries);
+    flush();
+    expect(container.querySelector('.tree-item[data-path="notes/a.md"]')).not.toBeNull();
+    expect(container.querySelector(".tree-item.focused")).toBeNull();
   });
 });

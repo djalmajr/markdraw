@@ -11,7 +11,11 @@ import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
-import { createFileTreeExpansion, type FileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
+import {
+  createFileTreeExpansion,
+  createFileTreeView,
+  type FileTreeExpansion,
+} from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
@@ -498,6 +502,10 @@ export function AppShell(props: AppShellProps) {
   // folders (one truth: what is expanded is what is read). The tree
   // reads and writes it through the `expansion` prop below.
   const fileTreeExpansion = props.expansion ?? createFileTreeExpansion();
+  // MRK-122: the filter text, the focused row and the scroll place are kept
+  // beside the expansion, in the same store pattern, so hiding the sidebar
+  // (the `<Show>` below) unmounts the tree but not what the person had open.
+  const fileTreeView = createFileTreeView();
 
   // MRK-116 (review F1): pruning closed roots belongs to the store's owner,
   // not the tree. Closing the LAST workspace empties the roots, which makes
@@ -506,11 +514,14 @@ export function AppShell(props: AppShellProps) {
   // host-owned map kept the closed root's entry; reopening the same folder
   // (root ids ARE the folder path) then rendered the stale expansion. This
   // shell is always mounted, so it prunes here, driven by the same roots
-  // list it passes to the tree.
+  // list it passes to the tree. MRK-122: the view store is pruned with the
+  // same list — what belonged to a closed folder goes with it, and the last
+  // folder closing clears the filter and the scroll place.
   createEffect(
     () => s.rootsList().map((root) => root.id),
     (ids) => {
       fileTreeExpansion.retainRoots(ids);
+      fileTreeView.retainRoots(ids);
     },
   );
 
@@ -1140,6 +1151,7 @@ export function AppShell(props: AppShellProps) {
                 showItemMenu={props.showFileTreeItemMenu}
                 roots={s.rootsList()}
                 expansion={fileTreeExpansion}
+                view={fileTreeView}
                 selectedPath={s.selectedFile()?.path ?? null}
                 selectedRootId={openRootId()}
                 showHiddenEntries={s.showHiddenEntries()}

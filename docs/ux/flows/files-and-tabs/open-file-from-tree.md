@@ -7,11 +7,11 @@ preconditions:
   - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
 walkable: yes
 coverage:
-  - `packages/ui/src/components/file-tree.vtest.tsx:87`
-  - `packages/ui/src/components/file-tree.vtest.tsx:102`
-  - `packages/ui/src/components/file-tree.vtest.tsx:122`
-  - `packages/ui/src/components/file-tree.vtest.tsx:182`
-  - `packages/ui/src/components/file-tree.vtest.tsx:3694`
+  - `packages/ui/src/components/file-tree.vtest.tsx:88`
+  - `packages/ui/src/components/file-tree.vtest.tsx:103`
+  - `packages/ui/src/components/file-tree.vtest.tsx:123`
+  - `packages/ui/src/components/file-tree.vtest.tsx:183`
+  - `packages/ui/src/components/file-tree.vtest.tsx:3707`
   - `tests/e2e/tauri/open-file-from-tree.e2e.ts`
   - `packages/ui/src/composables/create-tab-store.test.ts`
   - `tests/e2e/tauri/open-files-in-a-row.e2e.ts:52`
@@ -28,6 +28,10 @@ coverage:
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:321`
   - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
   - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:58`
+  - `tests/e2e/tauri/tree-empty-keeps-headers.e2e.ts`
+  - `tests/e2e/tauri/sidebar-gives-back-what-it-had.e2e.ts`
+  - `packages/ui/src/components/file-tree.vtest.tsx:3845`
+  - `packages/ui/src/components/file-tree.vtest.tsx:4037`
   - `packages/ui/src/components/desktop-folder-link.vtest.tsx`
   - `tests/e2e/tauri/folder-link.e2e.ts`
   - `tests/e2e/tauri/open-from-outside.e2e.ts`
@@ -69,7 +73,7 @@ Ler vários documentos num mesmo workspace.
 1. **Clicar em `guide.adoc`** → prévia AsciiDoc com o conteúdo incluído de `partials/intro.adoc`.
 2. **Clicar em `notes.md`** → nova aba ativa com a prévia em Markdown.
 3. **Clicar no chevron de uma pasta** (e não na linha) → a pasta expande; clicar só na linha não expande.
-4. **Digitar em "Filter files…"** → a árvore filtra os arquivos; **clicar em "Clear filter"** → a árvore inteira volta; se nada aparece com o filtro, a árvore diz o motivo: "No file matches the filter", ou "The files that match are hidden by the tree options" quando o que corresponde está escondido por "Show All Files" / "Show All Folders".
+4. **Digitar em "Filter files…"** → a árvore filtra os arquivos; **clicar em "Clear filter"** → a árvore inteira volta; se nada aparece com o filtro, a árvore diz o motivo: "No file matches the filter", ou "The files that match are hidden by the tree options" quando o que corresponde está escondido por "Show All Files" / "Show All Folders"; a frase vem abaixo do cabeçalho do workspace, que fica na tela com o próprio menu. Ocultar e mostrar a barra lateral devolve o filtro, a linha marcada e o lugar do scroll, sem tirar o foco de onde a pessoa está.
 5. Variação: **alternar com `Ctrl+Tab` / `Ctrl+Shift+Tab`** → a aba ativa avança ou volta.
 6. Variação: **dar um duplo clique em um arquivo e, logo em seguida, clicar em outros, sem esperar** → o último arquivo clicado mostra o próprio conteúdo, com os botões "Edit", "Edit & Preview" e "Preview" habilitados.
 7. Variação: **abrir outra pasta enquanto um arquivo ainda carrega** → o arquivo termina de carregar na própria aba, e a pasta aberta fica selecionada.
