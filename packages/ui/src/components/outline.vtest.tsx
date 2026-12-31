@@ -123,6 +123,18 @@ describe("O1c/O4: the phrase and the list never show together", () => {
     expect(outlineState().list).toEqual(["Alpha", "Beta"]);
     expect(outlineState().phrase).toBeNull();
   });
+
+  it("two panes: a new text of the pane without focus does not touch the outline on the screen", async () => {
+    const { state, open, outlineState } = mountShell();
+    const first = state.paneManager.activePane();
+    await open(first, "with.md", "# Alpha\n");
+    await open(state.paneManager.splitFromActive()!, "also.md", "# Gamma\n\n## Delta\n");
+    const { html } = await convertMarkdown({ filePath: "with.md", fileContent: "Just text.\n", readFile: noopRead });
+    first.setHtml(html);
+    await settle();
+    expect(outlineState()).toEqual({ list: ["Gamma", "Delta"], phrase: null });
+    expect(state.hasToc()).toBe(true);
+  });
 });
 
 describe("O1d/O5: an .html page's outline comes from the text of the file", () => {
@@ -249,6 +261,25 @@ describe("O2/O3: outline built from rendered headings", () => {
     const host = shown(html);
     expect(entries(host)).toEqual(["Book", "Part", "Chapter"]);
     expect(host.querySelectorAll("#toc > ul > li")).toHaveLength(1);
+  });
+
+  it("two titles never have the same address, also when the document has the one of the main title", async () => {
+    const { html } = await convertAdoc({
+      filePath: "doc.adoc", fileContent: "= Doc\n\n[#_document_top]\n== Section\n\ntext\n", readFile: noopRead,
+    });
+    const links = Array.from(shown(html).querySelectorAll("#toc a"), (a) => a.getAttribute("href"));
+    expect(links).toHaveLength(2);
+    expect(new Set(links).size).toBe(2);
+    expect(links[1]).toBe("#_document_top");
+  });
+
+  it("has a title that is only an image, by its alternative text", async () => {
+    const { html } = await convertMarkdown({
+      filePath: "x.md", fileContent: "# ![The *logo*](a.png)\n\n## ![Two](b.png)\n\n## Text\n", readFile: noopRead,
+    });
+    const host = shown(html);
+    expect(entries(host)).toEqual(["The logo", "Two", "Text"]);
+    for (const link of host.querySelectorAll("#toc a")) expect(host.querySelector(`h1${link.getAttribute("href")}, h2${link.getAttribute("href")}`)?.textContent).toBe(link.textContent === "Text" ? "Text" : "");
   });
 
   it("a title is in the one above it, also when the document skips a level", async () => {

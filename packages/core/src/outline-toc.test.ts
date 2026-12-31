@@ -72,17 +72,32 @@ describe("O1a/O2: Markdown outline words", () => {
     expect(toc).toEqual(headings);
   });
 
-  it("O2: id and link of the entry stay the same as today", async () => {
+  it("each entry goes to its own title, also with a link in it and with the same words", async () => {
     const { html } = await convertMarkdown({
       filePath: "x.md",
-      fileContent: "# Plain Title\n\n## Second Title\n\n## Second Title\n",
+      fileContent: "# Plain Title\n\n## Second Title\n\n## Second Title\n\n## See [#12](https://example.com/12)\n\n## With ![x](y.png)\n",
       readFile: noopRead,
     });
     const doc = read(html);
-    expect(tocTexts(doc)).toEqual(["Plain Title", "Second Title", "Second Title"]);
-    expect(Array.from(doc.querySelectorAll("#toc li > a"), (a) => a.getAttribute("href")))
-      .toEqual(["#plain-title", "#second-title", "#second-title"]);
+    const links = Array.from(doc.querySelectorAll("#toc li > a"), (a) => a.getAttribute("href"));
+    expect(links).toEqual(Array.from(doc.querySelectorAll("h1, h2"), (title) => `#${title.id}`));
+    expect(links.slice(0, 3)).toEqual(["#plain-title", "#second-title", "#second-title-1"]);
   });
+});
+
+it("the worker of the app makes the same table of contents", async () => {
+  const text = `${O1A}\n## Same\n\n## Same\n\n#### ![The *logo*](a.png)\n`;
+  const worker = new Worker(new URL("./convert-worker.ts", import.meta.url).href);
+  const made = await new Promise<string>((resolve, reject) => {
+    worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.html);
+    worker.postMessage({ type: "convert-md", id: 1, processedContent: text });
+  });
+  worker.terminate();
+  const { html } = await convertMarkdown({ filePath: "a.md", fileContent: text, readFile: noopRead });
+  const toc = (one: string) => one.slice(0, one.indexOf("</div>\n<h"));
+  expect(toc(html)).toContain('href="#same-1"');
+  expect(toc(html)).toContain(">The logo<");
+  expect(toc(made)).toBe(toc(html));
 });
 
 describe("O6: exported HTML outline structure", () => {

@@ -37,6 +37,8 @@ const test = base.extend<{ vault: string }>({
       await openFolder(tauri, vault);
       await expandRow(tauri, "docs");
       await expandRow(tauri, "assets");
+      await expect.poll(() => tauri.evalJs(`document.querySelector('.rp-strip .rp-icon-btn[aria-label="More options"]') !== null`), { timeout: 10_000 }).toBe(true);
+      await tauri.evalJs(`document.querySelector('.rp-strip .rp-icon-btn[aria-label="More options"]').click()`);
       await screen.getByRole("menuitem", /outline/i).tap();
       await use(vault);
     } finally {
@@ -77,7 +79,7 @@ describe("outline-titles: O2, O3 and O4 in the real app", () => {
       await expectOutline(tauri, ["Subject (#12) (8 min)", "Bold word end"]);
       await expect
         .poll(
-          async () => String(await tauri.evalJs(`(() => { const a = document.querySelector('[data-pane="toc"] .toc-panel-tree #toc a[href="#subject-12httpsexamplecom12-8-min"]'); return a ? a.textContent : ''; })()`)),
+          async () => String(await tauri.evalJs(`(() => { const a = document.querySelector('[data-pane="toc"] .toc-panel-tree #toc a[href="#subject-12-8-min"]'); return a ? a.textContent : ''; })()`)),
           { timeout: 10_000 },
         )
         .toBe("Subject (#12) (8 min)");

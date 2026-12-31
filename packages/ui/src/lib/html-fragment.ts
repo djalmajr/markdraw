@@ -272,12 +272,20 @@ function newOutline(list: HTMLUListElement): HTMLElement {
  *  The one of the converter has the source of a Markdown title, and not the main
  *  title of an AsciiDoc document. */
 function cleanToc(nodes: DocumentFragment): void {
-  // Asciidoctor gives no id to the main title, and no outline to a document with only it.
-  const main = Array.from(nodes.children).find((el) => el.localName === "h1" && !el.id);
-  if (main && titleText(main)) main.id = "_document_top";
   const toc = nodes.querySelector("#toc");
-  const titles = Array.from(nodes.querySelectorAll("h1, h2, h3, h4, h5, h6"))
-    .filter((heading) => heading.id && !toc?.contains(heading))
+  const headings = Array.from(nodes.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter((heading) => !toc?.contains(heading));
+  // Asciidoctor gives no id to the main title, and no outline to a document with only it.
+  const main = headings.find((heading) => heading.localName === "h1" && heading.parentNode === nodes && !heading.id);
+  // A title with only an image has none in Markdown.
+  const taken = new Set(Array.from(nodes.querySelectorAll("[id]"), (el) => el.id));
+  let next = 1;
+  for (const heading of headings) {
+    if (heading.id || !titleText(heading)) continue;
+    let id = heading === main ? "_document_top" : `_title-${next++}`;
+    while (taken.has(id)) id = `_title-${next++}`;
+    heading.id = id;
+  }
+  const titles = headings
     .map((heading) => ({ id: heading.id, level: heading === main ? 0 : levelOf(heading), text: titleText(heading) }))
     .filter(({ text }) => text);
   const list = toc?.querySelector(":scope > ul");

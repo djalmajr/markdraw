@@ -2,7 +2,7 @@
 //
 // markdown-it 15 bundles its own types and exports the instance type as a named
 // export (`type MarkdownIt`), so the default import is only the constructor.
-import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type Token } from "markdown-it";
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
 import anchor from "markdown-it-anchor";
 import taskLists from "markdown-it-task-lists";
 import mk from "@traptitech/markdown-it-katex";
@@ -18,11 +18,11 @@ import ins from "markdown-it-ins";
 import mark from "markdown-it-mark";
 import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
-import { escapeHtml } from "./utils.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
 import { uniqueSlug } from "./heading-ids.ts";
 import { noticesOutOfMath, placeNotices } from "./include-notice.ts";
 import { dirOf, resolveIncludePaths } from "./include-path.ts";
+import { tocOf } from "./markdown-toc.ts";
 import { expandMarkdownIncludes, findMarkdownIncludes, IncludeFiles, type ReadFiles } from "./includes.ts";
 
 export interface ConvertResult {
@@ -42,87 +42,6 @@ export function scanMarkdownIncludes(content: string): string[] {
 
 // --- TOC generation ---
 
-interface TocEntry {
-  id: string;
-  text: string;
-  level: number;
-}
-
-/**
- * Build a TOC HTML string that matches the structure AsciiDoc's #toc produces,
- * so the same CSS and scroll-tracking logic works for both formats.
- */
-function buildTocHtml(entries: TocEntry[]): string {
-  if (entries.length === 0) return "";
-
-  let html = '<div id="toc" class="toc">\n<div id="toctitle" class="title">Table of Contents</div>\n';
-
-  // Build nested list based on heading levels
-  const minLevel = Math.min(...entries.map((e) => e.level));
-
-  // Normalize levels so they start at 0
-  const normalized = entries.map((e) => ({
-    ...e,
-    depth: e.level - minLevel,
-  }));
-
-  let currentDepth = 0;
-  html += "<ul>\n";
-
-  for (let i = 0; i < normalized.length; i++) {
-    const entry = normalized[i]!;
-    const nextDepth = normalized[i + 1]?.depth ?? 0;
-
-    // Close levels when going shallower
-    while (currentDepth > entry.depth) {
-      html += "</ul></li>\n";
-      currentDepth--;
-    }
-
-    // Open the <li> with the link
-    html += `<li><a href="#${entry.id}">${escapeHtml(entry.text)}</a>`;
-
-    if (nextDepth > entry.depth) {
-      // Next item is deeper — keep <li> open and start child <ul>
-      html += "\n<ul>\n";
-      currentDepth = entry.depth + 1;
-    } else {
-      html += "</li>\n";
-    }
-  }
-
-  // Close remaining open levels
-  while (currentDepth > 0) {
-    html += "</ul></li>\n";
-    currentDepth--;
-  }
-
-  html += "</ul>\n</div>\n";
-  return html;
-}
-
-/** The words that a title shows: not the marks of its source, nor a footnote. */
-function titleWords(title: Token): string {
-  return (title.children ?? []).map((token) => {
-    switch (token.type) {
-      case "code_inline":
-      case "emoji":
-      case "image":
-      case "math_inline":
-      case "text":
-        return token.content;
-      case "hardbreak":
-      case "softbreak":
-        return " ";
-      case "html_inline":
-        return /^<br\b/i.test(token.content) ? " " : "";
-      default:
-        return "";
-    }
-  }).join("");
-}
-
-/** Escape HTML special characters */
 // --- Slugify ---
 
 /** Generate a URL-friendly slug from heading text */
@@ -334,22 +253,8 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
   // of the markdown-it pipeline).
   const env: Record<string, unknown> = { includeWord: word };
   const tokens = md.parse(processed, env);
-  const tocEntries: TocEntry[] = [];
-
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]!;
-    if (token.type === "heading_open") {
-      const level = parseInt(token.tag.slice(1), 10);
-      const inlineToken = tokens[i + 1];
-      if (inlineToken && inlineToken.type === "inline") {
-        // The id is of the source: the links to this title have it.
-        tocEntries.push({ id: slugify(inlineToken.content), text: titleWords(inlineToken), level });
-      }
-    }
-  }
-
   const bodyHtml = md.renderer.render(tokens, md.options, env);
-  const tocHtml = buildTocHtml(tocEntries);
+  const tocHtml = tocOf(tokens);
 
   return { html: placeNotices(tocHtml + bodyHtml, word, notices, stopped), frontmatter };
 }
