@@ -51,6 +51,10 @@ interface FolderDeps {
   setRootPaths: Setter<Map<string, string>>;
   state: AppState;
   watcher: FileWatcher;
+  /** The folders expanded in the tree: the one list every read sends to
+   *  `read_dir` as the opened folders. Expansion and "opened" are the
+   *  same truth, kept in the host's expansion store. */
+  openedFolders?: (rootId: string) => string[];
   /** MRK-108: a root close publishes with the closed root's id and, when the
    *  caller had a pane in mind (a direct close that never ran the unsaved
    *  gesture), the pane hint handed here. The request flow's gesture closes
@@ -204,7 +208,7 @@ const joined = (folder: string, path: string) => path ? `${folder}/${path}` : fo
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened } = deps;
+  const { rootPaths, setRootPaths, state, watcher, openedFolders: openedFoldersOf, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -490,6 +494,46 @@ export function createFolder(deps: FolderDeps) {
     for (const rootId of rootIds) treeGenerations.set(rootId, treeGeneration(rootId) + 1);
   }
 
+  // The opened folders are the expanded ones: the host's expansion store
+  // is the one truth, and every read sends its current list, so a reload,
+  // an option change or a change on the disk keeps an expanded folder
+  // read and a collapsed one frees its children. The tree sets the
+  // expansion before it calls these, so the read below already sees it.
+  function readRoot(rootId: string, rootPath: string, hidden: boolean, respect: boolean): Promise<FSEntry[]> {
+    return readTree(rootPath, hidden, respect, openedFoldersOf?.(rootId) ?? []);
+  }
+  /** An unread folder was opened (expansion already set): read the root
+   *  again so its first level comes. */
+  async function openUnreadFolder(rootId: string, _path: string): Promise<void> {
+    if (!rootPaths().has(rootId)) return;
+    await refreshRoot(rootId);
+  }
+  /** The same tree, where each folder that was read only because it was open, and that
+   *  `isClosed`, is `unread` again and has no memory of what is inside. */
+  function closeOnDemand(entries: FSEntry[], isClosed: (path: string) => boolean): FSEntry[] {
+    let changed = false;
+    const next = entries.map((entry) => {
+      if (entry.onDemand && isClosed(entry.path)) {
+        changed = true;
+        return { ...entry, children: undefined, onDemand: undefined, unread: true };
+      }
+      const children = entry.children && closeOnDemand(entry.children, isClosed);
+      if (children === entry.children) return entry;
+      changed = true;
+      return { ...entry, children };
+    });
+    return changed ? next : entries;
+  }
+
+  /** The person closed `path` ("" is "Collapse all"): no look at the disk. A folder
+   *  inside of it that is still marked as open is read with it when it opens again. */
+  function collapseOnDemand(rootId: string, path: string): void {
+    const root = state.rootsList().find((candidate) => candidate.id === rootId);
+    if (!root) return;
+    const entries = closeOnDemand(root.entries, (closed) => path === "" || closed === path);
+    if (entries !== root.entries) state.updateRootEntries(rootId, entries);
+  }
+
   async function openFolderPath(path: string): Promise<boolean> {
     return (await openRootPath(path)) === "opened";
   }
@@ -551,7 +595,7 @@ export function createFolder(deps: FolderDeps) {
     const back = new Set<string>();
     try {
       state.setLoading(true);
-      const read = () => readTree(path, state.showHiddenEntries(), state.respectGitignore());
+      const read = () => readRoot(path, path, state.showHiddenEntries(), state.respectGitignore());
       let entries: FSEntry[];
       try {
         entries = await read();
@@ -701,6 +745,9 @@ export function createFolder(deps: FolderDeps) {
    *  when it is not in there and the disk says that it is gone. */
   async function judgeShown(pane: PaneStore, shown: FSEntry | null, rootId: string, entries: FSEntry[], wasUnsaved: () => boolean): Promise<void> {
     const rootPath = rootPaths().get(rootId);
+    // Not in the fresh tree: `clearWhenGone` asks the disk, which is the
+    // only answer that counts — under an unread folder the tree has not
+    // looked, and a file deleted for real is gone even there.
     if (!shown?.path || !rootPath || documentRootId(pane) !== rootId || findEntryInTree(entries, shown.path)) return;
     const before = pane.savedContent();
     await clearWhenGone(pane, shown, {
@@ -711,69 +758,73 @@ export function createFolder(deps: FolderDeps) {
     });
   }
 
-  /** Reads the tree of an open folder again. False when what the app has is not
-   *  what this read found: the folder was not read, or changed meanwhile. */
-  async function refreshRoot(rootId: string): Promise<boolean> {
+  /** The newest read of each root, so an overtaken read can wait for
+   *  it and answer as it does. */
+  const inflightReads = new Map<string, Promise<boolean>>();
+
+  /** One read of a root. The last request wins: every read supersedes
+   *  the ones still in flight, so an older answer (without a folder
+   *  opened since, or with an option that has changed) never publishes
+   *  over a newer one. An overtaken read waits for the newest read of
+   *  the root and answers as it does. */
+  function refreshRootOnce(rootId: string, includeHiddenEntries: boolean, respectGitignore: boolean): Promise<boolean> {
     const rootPath = rootPaths().get(rootId);
-    if (!rootPath) return false;
+    if (!rootPath) return Promise.resolve(false);
     // Pin the per-doc target BEFORE the await so the cleanup below
     // writes to the same pane that observed the stale selectedFile.
     // The AppState proxy resolves `paneManager.activePane()` on each
     // call — if the user flips panes mid-read, naive `state.setHtml`
     // would clear the wrong pane's preview. See wiki Round 4 Lesson 6.
     const targetPane = state.paneManager.activePane();
+    supersedeTreeReads(rootId);
     const generation = treeGeneration(rootId);
     const wasUnsaved = showsOneUnsavedNow(targetPane);
-    try {
-      const entries = await readTree(
-        rootPath,
-        state.showHiddenEntries(),
-        state.respectGitignore(),
-      );
-      // Superseded by a rename or move that finished while this read was in
-      // flight (or by closing the root): publish nothing, clear nothing. The
-      // operation's own refresh publishes the tree that follows it.
-      if (generation !== treeGeneration(rootId)) return false;
-      const shown = targetPane.selectedFile();
-      state.updateRootEntries(rootId, entries);
-      await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
-      return true;
-    } catch (e) {
-      console.error("Failed to refresh root:", e);
-      return false;
-    }
+    let promise!: Promise<boolean>;
+    promise = (async (): Promise<boolean> => {
+      try {
+        const read = await readRoot(rootId, rootPath, includeHiddenEntries, respectGitignore);
+        // Superseded by a newer read, a rename or move that finished
+        // while this read was in flight (or by closing the root):
+        // publish nothing, clear nothing.
+        if (generation !== treeGeneration(rootId)) {
+          const newest = inflightReads.get(rootId);
+          return newest && newest !== promise ? await newest : false;
+        }
+        // The person can have closed a folder while it was read.
+        const open = new Set(openedFoldersOf?.(rootId));
+        const entries = closeOnDemand(read, (path) => !open.has(path));
+        const shown = targetPane.selectedFile();
+        state.updateRootEntries(rootId, entries);
+        await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
+        return true;
+      } catch (e) {
+        console.error("Failed to refresh root:", e);
+        return false;
+      }
+    })();
+    inflightReads.set(rootId, promise);
+    return promise;
+  }
+
+  /** Reads the tree of an open folder again, with the values of the
+   *  options as they are now. */
+  function refreshRoot(rootId: string): Promise<boolean> {
+    return refreshRootOnce(rootId, state.showHiddenEntries(), state.respectGitignore());
   }
 
   /**
-   * Re-read every workspace root from disk. Reads the current values
-   * of `showHiddenEntries` and `respectGitignore` from state at call
-   * time — callers used to pass `includeHiddenEntries` as a
-   * parameter, but that diverged from `refreshRoot`'s state-driven
-   * path. Reading the toggles inline keeps the two refresh entry
-   * points consistent and is required for the new `respectGitignore`
-   * toggle to take effect when re-reading.
+   * Re-read every workspace root from disk, with the values given
+   * (the option toggles pass the new one). The newest read of each
+   * root wins, and uses the newest values: an overtaken call waits
+   * for it, as `refreshRootOnce` does.
    */
   async function refreshAllRoots({
     includeHiddenEntries = state.showHiddenEntries(),
     respectGitignore = state.respectGitignore(),
   } = {}) {
-    const ids = Array.from(rootPaths().keys());
-    // Same race rule as refreshRoot: pin at call time so a pane flip
-    // during the parallel reads doesn't redirect the cleanup to the
-    // wrong pane.
-    const targetPane = state.paneManager.activePane();
-    const wasUnsaved = showsOneUnsavedNow(targetPane);
-    await Promise.allSettled(ids.map(async (rootId) => {
-      const rootPath = rootPaths().get(rootId);
-      if (!rootPath) return;
-
-      const generation = treeGeneration(rootId);
-      const entries = await readTree(rootPath, includeHiddenEntries, respectGitignore);
-      if (generation !== treeGeneration(rootId)) return;
-      const shown = targetPane.selectedFile();
-      state.updateRootEntries(rootId, entries);
-      await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
-    }));
+    await Promise.allSettled(Array.from(rootPaths().keys()).map((rootId) =>
+      refreshRootOnce(rootId, includeHiddenEntries, respectGitignore),
+    ));
   }
 
   /** Closes one root. `pane` is the host hint for the root's tab sweep when
@@ -796,6 +847,7 @@ export function createFolder(deps: FolderDeps) {
         wanted.delete(rootId);
       }, (next) => {
         supersedeTreeReads(rootId);
+        // The expansion store prunes the closed root itself (AppShell).
         state.removeRoot(rootId);
         if (next.size === 0) void watcher.destroy();
         if (!next.has(rootId)) {
@@ -1900,6 +1952,8 @@ export function createFolder(deps: FolderDeps) {
       // while the refresh is pending must find the tab and the pane in agreement.
       repointTabs(from, to, moved, real);
     });
+    // The tree's keepOpen remaps the expansion store (FileTree); the
+    // refresh below sends the new paths.
     await refreshRoot(rootId);
   }
 
@@ -1958,6 +2012,8 @@ export function createFolder(deps: FolderDeps) {
       // comes to the screen fills it.
       onTrashed?.(isInside);
     });
+    // The expansion store drops the deleted folder's entries on the next
+    // tree render; the refresh below reads without them.
     await refreshRoot(rootId);
   }
 
@@ -2051,6 +2107,8 @@ export function createFolder(deps: FolderDeps) {
       // root would let an autosave in that window write to the origin.
       repointTabs(from, to, moved, real);
     });
+    // The tree's keepOpen remaps the expansion store (FileTree); the
+    // refreshes below send the new paths.
     await refreshRoot(rootId);
     if (!sameRoot) await refreshRoot(targetRootId);
   }
@@ -2124,6 +2182,8 @@ export function createFolder(deps: FolderDeps) {
     savedRootIds: () => Array.from(new Set([...desiredRoots().keys(), ...pendingRoots()])),
     refreshAllRoots,
     refreshRoot,
+    openUnreadFolder,
+    collapseOnDemand,
     changedIn,
     rootsWith,
   };

@@ -388,6 +388,24 @@ describe("other parts of converter output", () => {
     expect(formula.querySelector("semantics > annotation")!.textContent).toBe("y");
   });
 
+  it("uses the TeX source for a formula in the outline", () => {
+    const math = new DOMParser().parseFromString(
+      '<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>x</mi></mrow>'
+      + '<annotation encoding="application/x-tex">x^2 + y</annotation></semantics></math>',
+      "application/xml",
+    ).documentElement;
+    const doc = new DOMParser().parseFromString(
+      '<div id="toc"><ul><li><a href="#f">Formula $x^2 + y$</a></li></ul></div>'
+      + '<h2 id="f">Formula <span class="katex"><span class="katex-mathml"></span>'
+      + '<span class="katex-html" aria-hidden="true">x2+y</span></span></h2>',
+      "text/html",
+    );
+    doc.querySelector(".katex-mathml")!.append(doc.importNode(math, true));
+    vi.spyOn(DOMParser.prototype, "parseFromString").mockReturnValueOnce(doc);
+    const page = shown("read above");
+    expect(page.querySelector("#toc a")!.textContent).toBe("Formula x^2 + y");
+  });
+
   it("does not take the rules that others give to the library", () => {
     DOMPurify.addHook("uponSanitizeAttribute", (_el, data) => { data.keepAttr = false; });
     try {

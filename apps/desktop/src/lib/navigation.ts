@@ -1,7 +1,7 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { hasTextBuffer } from "@markdraw/core/utils.ts";
-import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { isUnderUnread, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
@@ -128,13 +128,19 @@ export function createNavigation(deps: NavigationDeps) {
     const pane = state.paneManager.activePane();
     const ownerPaneId = pane.paneId;
     if (typeof targetPath !== "string") {
-      const entry = state.findEntryByPath(targetPath.path, targetPath.rootId);
-      if (entry?.kind === "file") {
-        state.setPendingFragment(fragment, ownerPaneId);
-        await openTarget(entry, targetPath.rootId, fragment);
-      } else {
-        showToast({ title: "File not found", description: targetPath.path, duration: 4000 });
+      const { path, rootId } = targetPath;
+      let entry = state.findEntryByPath(path, rootId);
+      const rootPath = rootPaths().get(rootId);
+      const entries = state.rootsList().find((root) => root.id === rootId)?.entries ?? [];
+      if (!entry && rootPath && isUnderUnread(entries, path)) {
+        // The tree has not read the way to it: only the disk says that it is not there.
+        const isGone = (await isOnDisk(rootPath, path)) === false;
+        if (turn !== lastLink) return;
+        if (!isGone) entry = { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path };
       }
+      if (entry?.kind !== "file") return notFound(path);
+      state.setPendingFragment(fragment, ownerPaneId);
+      await openTarget(entry, rootId, fragment);
       return;
     }
 

@@ -211,13 +211,92 @@ export function decoded(id: string): string {
   }
 }
 
-/** The outline is the words of the title, not what stands in its place: an
- *  include that shows no text leaves an empty notice in the heading, and in
- *  the outline it would be an empty box. The heading itself keeps the notice. */
+/** A title of a document, for the outline. `level` 1 is the top. */
+export interface OutlineTitle {
+  /** None when the outline cannot go to it. */
+  id: string | null;
+  level: number;
+  text: string;
+}
+
+/** The words that a title shows. A formula gives its source, an image its
+ *  alternative text, and a footnote or a notice of the app nothing. */
+function wordsOf(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ?? "";
+  if (!(node instanceof Element)) return "";
+  if (node.matches("script, style, template, .footnote-ref, .include-notice")) return "";
+  if (node.matches("img")) return node.getAttribute("alt") ?? "";
+  if (node.matches("br")) return " ";
+  if (node.matches(".katex")) return node.querySelector("annotation")?.textContent ?? node.textContent ?? "";
+  return Array.from(node.childNodes, wordsOf).join("");
+}
+
+const titleText = (heading: Element) => wordsOf(heading).replace(/\s+/g, " ").trim();
+const levelOf = (heading: Element) => Number(heading.localName.slice(1));
+
+/** Each title in the nearest one before it that is of a higher level. */
+function outlineList(titles: OutlineTitle[], unreachable = ""): HTMLUListElement {
+  const root = document.createElement("ul");
+  const open: { item: HTMLLIElement; level: number }[] = [];
+  for (const { id, level, text } of titles) {
+    while (open.length > 0 && open.at(-1)!.level >= level) open.pop();
+    const item = document.createElement("li");
+    const entry = document.createElement(id === null ? "span" : "a");
+    entry.textContent = text;
+    if (id === null) {
+      entry.setAttribute("role", "link");
+      entry.setAttribute("aria-disabled", "true");
+      entry.setAttribute("aria-label", `${text} — ${unreachable}`);
+      entry.title = unreachable;
+    } else {
+      entry.setAttribute("href", `#${id}`);
+    }
+    item.append(entry);
+    const parent = open.at(-1)?.item;
+    if (!parent) root.append(item);
+    else (parent.querySelector(":scope > ul") ?? parent.appendChild(document.createElement("ul"))).append(item);
+    open.push({ item, level });
+  }
+  return root;
+}
+
+function newOutline(list: HTMLUListElement): HTMLElement {
+  const toc = document.createElement("div");
+  toc.id = "toc";
+  toc.className = "toc";
+  toc.append(list);
+  return toc;
+}
+
+/** The outline has the titles that the document shows, with the words that it shows.
+ *  The one of the converter has the source of a Markdown title, and not the main
+ *  title of an AsciiDoc document. */
 function cleanToc(nodes: DocumentFragment): void {
+  const toc = nodes.querySelector("#toc");
+  const headings = Array.from(nodes.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter((heading) => !toc?.contains(heading));
+  // Asciidoctor gives no id to the main title, and no outline to a document with only it.
+  const main = headings.find((heading) => heading.localName === "h1" && heading.parentNode === nodes && !heading.id);
+  // A title with only an image has none in Markdown.
+  const taken = new Set(Array.from(nodes.querySelectorAll("[id]"), (el) => el.id));
+  let next = 1;
+  for (const heading of headings) {
+    if (heading.id || !titleText(heading)) continue;
+    let id = heading === main ? "_document_top" : `_title-${next++}`;
+    while (taken.has(id)) id = `_title-${next++}`;
+    heading.id = id;
+  }
+  const titles = headings
+    .map((heading) => ({ id: heading.id, level: heading === main ? 0 : levelOf(heading), text: titleText(heading) }))
+    .filter(({ text }) => text);
+  const list = toc?.querySelector(":scope > ul");
+  if (titles.length > 0 && list) {
+    list.replaceWith(outlineList(titles));
+    return;
+  }
+  if (!toc && main?.id) nodes.prepend(newOutline(outlineList(titles)));
+  // An outline with no titles beside it: the words are the ones that it has.
   for (const toc of Array.from(nodes.querySelectorAll("#toc"))) {
-    const links = Array.from(toc.querySelectorAll("a"));
-    for (const link of links) {
+    for (const link of Array.from(toc.querySelectorAll("a"))) {
       const hadNotice = link.querySelector(".include-notice") !== null;
       for (const notice of Array.from(link.querySelectorAll(".include-notice"))) notice.remove();
       if (!hadNotice) continue;
@@ -319,6 +398,24 @@ export function watchOutline(toc: HTMLElement, follow: (event: MouseEvent) => vo
   };
   toc.addEventListener("click", onClick);
   toc.addEventListener("auxclick", onClick);
+}
+
+/** The outline of an `.html` page, from the text of the file: the app does not read
+ *  the page that is on the screen, which is of another origin. No script runs and
+ *  nothing loads in this parser. */
+export function htmlPageOutline(source: string, unreachable: string, jump: (id: string) => void): HTMLElement | null {
+  const page = new DOMParser().parseFromString(source, "text/html");
+  const titles = Array.from(page.querySelectorAll("h1, h2, h3, h4"))
+    .filter((heading) => !heading.closest("noscript, [hidden]"))
+    .map((heading) => ({ id: heading.id || null, level: levelOf(heading), text: titleText(heading) }))
+    .filter(({ text }) => text);
+  if (titles.length === 0) return null;
+  const toc = newOutline(outlineList(titles, unreachable));
+  watchOutline(toc, (event) => {
+    event.preventDefault();
+    jump(clickedLink(event)!.getAttribute("href")!.slice(1));
+  });
+  return toc;
 }
 
 /** Extract the converter's own #toc block without mounting a Preview.

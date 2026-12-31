@@ -5,7 +5,9 @@
  * Word counting strips fenced markdown blocks (```), asciidoc
  * listing blocks (----) and link-target URLs so the "X min" estimate
  * reflects actual prose, not source code in the doc. A word is a run
- * without spaces: a sentence of a language that writes none is one.
+ * without spaces that holds a letter or a digit: punctuation and marks
+ * alone are no word. Languages written without spaces (Chinese, Japanese,
+ * Thai) are segmented with `Intl.Segmenter`.
  */
 
 export interface ReadingMetrics {
@@ -25,11 +27,37 @@ const LINK_TARGET = /\]\([^)]*\)/g;
  *  spaces do. */
 const MD_DECORATIONS = "*_~#>`[]";
 
-/** 1 for each ASCII character that is not part of a word. */
-const ASCII_SEPARATORS = Uint8Array.from({ length: 128 }, (_, code) => {
+/** 0: separates words. 1: a letter or digit. 2: other text (punctuation, marks). */
+const ASCII_FLAGS = Uint8Array.from({ length: 128 }, (_, code) => {
   const char = String.fromCharCode(code);
-  return /\s/.test(char) || MD_DECORATIONS.includes(char) ? 1 : 0;
+  if (/\s/.test(char) || MD_DECORATIONS.includes(char)) return 0;
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ? 1 : 2;
 });
+
+/** Non-ASCII word characters (letters and digits, not marks or emoji). */
+const UNICODE_WORD_CHAR = /\p{L}|\p{N}/u;
+const wordCharCache = new Map<string, boolean>();
+
+function isUnicodeWordChar(code: number, text: string, index: number): boolean {
+  let char = text[index]!;
+  // A surrogate pair is one code point: test the letter, not each half.
+  if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+    const next = text.charCodeAt(index + 1);
+    if (next >= 0xdc00 && next <= 0xdfff) char = text.slice(index, index + 2);
+  }
+  let known = wordCharCache.get(char);
+  if (known === undefined) {
+    if (wordCharCache.size > 4096) wordCharCache.clear();
+    known = UNICODE_WORD_CHAR.test(char);
+    wordCharCache.set(char, known);
+  }
+  return known;
+}
+
+/** Chinese, Japanese (kana and han) and Thai scripts, in BMP ranges. */
+const CJK_THAI = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
+const CJK_THAI_ALL = new RegExp(CJK_THAI, "g");
+let wordSegmenter: Intl.Segmenter | undefined;
 
 export function computeReadingMetrics(
   content: string,
@@ -52,17 +80,45 @@ function isWideSpace(code: number): boolean {
     || code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f;
 }
 
-function metricsOf(text: string, wordsPerMinute: number): ReadingMetrics {
-  // One pass that makes no other text: this runs on each key typed in a file
-  // that has no converter.
+/** The words of a run in a language that puts no space between them. */
+function unspacedWords(run: string): number {
+  // Where there is no segmenter, each of these characters is half a word.
+  if (typeof Intl.Segmenter !== "function") return Math.ceil((run.match(CJK_THAI_ALL) ?? []).length / 2);
+  wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
   let words = 0;
-  let inside = false;
+  for (const part of wordSegmenter.segment(run)) if (part.isWordLike) words++;
+  return words;
+}
+
+/** One pass, which makes no other text when no language of `CJK_THAI` is in it: this
+ *  runs on each key typed in a file that has no converter. A run without spaces is a
+ *  word when it has a letter or a digit. */
+function countWords(text: string): number {
+  const hasUnspaced = CJK_THAI.test(text);
+  let words = 0;
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    const separates = code < 128 ? ASCII_SEPARATORS[code] === 1 : isWideSpace(code);
-    if (!separates && !inside) words++;
-    inside = !separates;
+    const start = i;
+    let isWord = false;
+    for (; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 128) {
+        const flag = ASCII_FLAGS[code]!;
+        if (flag === 0) break;
+        if (flag === 1) isWord = true;
+      } else {
+        if (isWideSpace(code)) break;
+        isWord ||= isUnicodeWordChar(code, text, i);
+      }
+    }
+    if (!isWord) continue;
+    const run = hasUnspaced ? text.slice(start, i) : "";
+    words += hasUnspaced && CJK_THAI.test(run) ? unspacedWords(run) : 1;
   }
+  return words;
+}
+
+function metricsOf(text: string, wordsPerMinute: number): ReadingMetrics {
+  const words = countWords(text);
   return { words, readingTimeMs: Math.round((words / wordsPerMinute) * 60_000) };
 }
 

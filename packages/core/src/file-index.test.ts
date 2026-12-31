@@ -73,6 +73,12 @@ describe("file-index", () => {
     expect(flat[0]?.parentDir).toBe("");
   });
 
+  it("does not enter an unread folder", () => {
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const flat = flattenWorkspace([root("r1", "vault", [unread, file("seen.md")])]);
+    expect(flat.map((f) => f.path)).toEqual(["seen.md"]);
+  });
+
   it("skips directories that are missing the children array (collapsed/lazy roots)", () => {
     // FSEntry.children is optional — directories not yet expanded omit it.
     // The walker must treat them as if they had zero children.

@@ -336,3 +336,106 @@ describe("one pane alone", () => {
     expect(bars(view)).toEqual([false, false]);
   });
 });
+
+describe("only the place that loses its text takes away its button (MRK-345)", () => {
+  it("[S3] a change on the disk keeps the button of a preview selection made after an editor selection", async () => {
+    const view = await mount({ panes: 1 });
+    selectInEditor();
+    expect(button()).not.toBeNull();
+    selectInPreview();
+    expect(button()).not.toBeNull();
+    // The editor's document changes under its old selection.
+    view.panes[0]!.setEditorContent("all new");
+    view.panes[0]!.setSavedContent("all new");
+    flush();
+    await settle();
+    expect(button()).not.toBeNull();
+    expect(view.state.selectionPopover()).toMatchObject({ source: "preview", text: "a needle here" });
+    fireEvent.click(button()!);
+    flush();
+    expect(view.state.aiContextItems().map((item) => item.content)).toEqual(["a needle here"]);
+  });
+
+  it.each(["editor", "preview"] as const)("[S3] the other pane going to Preview keeps a selection in this pane's %s", async (which) => {
+    const view = await mount();
+    if (which === "editor") selectInEditor(0);
+    else selectInPreview(0);
+    expect(button()).not.toBeNull();
+    view.panes[1]!.setEditorMode("preview");
+    flush();
+    await settle();
+    expect(button()).not.toBeNull();
+  });
+
+  it("the button stays with the text of its own pane when another pane is in use", async () => {
+    const view = await mount();
+    const coords = vi.spyOn(EditorView.prototype, "coordsAtPos").mockImplementation(function (this: EditorView) {
+      const top = paneAt(0).contains(this.dom) ? 100 : 300;
+      return { left: 50, right: 60, top, bottom: top + 10 };
+    });
+    try {
+      selectInEditor(0);
+      view.state.paneManager.setActivePane(1);
+      flush();
+      selectInEditor(1);
+      view.state.paneManager.setActivePane(0);
+      flush();
+      window.dispatchEvent(new Event("resize"));
+      await settle();
+      expect(document.querySelector<HTMLElement>(".selection-popover")!.style.top).toBe("316px");
+    } finally {
+      coords.mockRestore();
+    }
+  });
+
+  it("[S4] in Edit & Preview, a preview selection stays when the mode changes to Preview", async () => {
+    const view = await mount({ panes: 1 });
+    selectInPreview();
+    expect(button()).not.toBeNull();
+    view.panes[0]!.setEditorMode("preview");
+    flush();
+    await settle();
+    expect(button()).not.toBeNull();
+    expect(view.state.selectionPopover()).toMatchObject({ source: "preview", text: "a needle here" });
+  });
+
+  it("[S1/S2] an editor selection follows the scroll and goes with its end out of the pane, keeping its text", async () => {
+    const view = await mount({ panes: 1 });
+    const area = paneAt().querySelector<HTMLElement>(".editor-container")!;
+    vi.spyOn(area, "getBoundingClientRect").mockReturnValue({
+      top: 0, bottom: 400, left: 0, right: 800, width: 800, height: 400,
+      x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    const coords = vi.spyOn(EditorView.prototype, "coordsAtPos").mockReturnValue({ left: 100, right: 120, top: 40, bottom: 50 });
+    selectInEditor();
+    await settle();
+    const popover = document.querySelector<HTMLElement>(".selection-popover")!;
+    expect(popover.style.top).toBe("56px");
+    const text = view.state.selectionPopover()!.text;
+
+    // Scrolling moves the end of the selection down inside the pane.
+    coords.mockReturnValue({ left: 100, right: 120, top: 200, bottom: 210 });
+    area.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(document.querySelector<HTMLElement>(".selection-popover")!.style.top).toBe("216px");
+    expect(view.state.selectionPopover()!.text).toBe(text);
+
+    // Past the bottom of the pane's visible area: no button, but the text stays.
+    coords.mockReturnValue({ left: 100, right: 120, top: 500, bottom: 510 });
+    area.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(button()).toBeNull();
+    expect(view.state.selectionPopover()!.text).toBe(text);
+    fireEvent.click(document.body);
+    expect(view.state.aiContextItems()).toHaveLength(0);
+
+    // Scrolling back brings the button with the same text.
+    coords.mockReturnValue({ left: 100, right: 120, top: 30, bottom: 40 });
+    area.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(button()).not.toBeNull();
+    fireEvent.click(button()!);
+    flush();
+    expect(view.state.aiContextItems().map((item) => item.content)).toEqual([text]);
+  });
+});
