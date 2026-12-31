@@ -48,7 +48,7 @@ Manter conversas separadas e reencontrar as antigas.
 4. No menu de contexto da aba do chat, **usar "Pin"**, **"Rename"** (renomeação inline), **"Export…"**, **"Archive"** ou **"Delete"** (faz a mesma pergunta); Exportar abre o diálogo nativo Salvar Como — trecho nativo, por isso o fluxo é parcial.
 5. **Alternar de chat no meio de um rascunho** → o rascunho de cada composer é mantido por conversa.
 6. **Só com o teclado**, no histórico: ↓ sai da busca para a primeira linha; ↑, ↓, Home e End percorrem as linhas; Enter ou Espaço abre a conversa e o foco vai para o campo da mensagem; → ou Shift+F10 abre o menu da linha; letras vão para a busca; Esc fecha o menu e depois o histórico.
-7. Variações: renomear para vazio; apagar o chat ativo desloca o foco para a aba vizinha.
+7. Variações: renomear para vazio devolve o nome tirado da primeira mensagem; apagar o chat ativo desloca o foco para a aba vizinha.
 
 ## Resultado esperado
 As conversas persistem entre sessões; arquivar, restaurar, duplicar e apagar refletem no histórico. A exportação depende do diálogo nativo do sistema.

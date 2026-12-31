@@ -89,6 +89,25 @@ describe("createAiChatStore", () => {
     expect(store.streaming()).toBe(false);
   });
 
+  it("only a whole reply is told to who saves it: not a failed, a cut or a stopped one (MRK-424)", async () => {
+    const told: string[] = [];
+    const reply = async (parts: Parameters<typeof stubProvider>[0]) => {
+      const store = createAiChatStore({ getProvider: () => stubProvider(parts), onAssistantTurn: (text) => told.push(text) });
+      await store.sendMessage("hi");
+      expect(store.messages().at(-1)!.content).not.toBe("");
+    };
+    await reply([{ type: "text-delta", text: "failed" }, { type: "error", code: "network", message: "offline" }]);
+    await reply([{ type: "text-delta", text: "cut" }, { type: "incomplete", reason: "pending" }, { type: "done" }]);
+    const store = createAiChatStore({ getProvider: () => pausingProvider(), onAssistantTurn: (text) => told.push(text) });
+    const pending = store.sendMessage("hi");
+    store.cancel();
+    await pending;
+    expect(store.messages().at(-1)).toEqual({ role: "assistant", content: "par" });
+    expect(told).toEqual([]);
+    await reply([{ type: "text-delta", text: "whole" }, { type: "done" }]);
+    expect(told).toEqual(["whole"]);
+  });
+
   it("does nothing and reports a friendly error when no provider is configured", async () => {
     const store = createAiChatStore({ getProvider: () => null });
     expect(store.providerReady()).toBe(false);
