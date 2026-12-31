@@ -65,13 +65,15 @@ export interface PaletteProps<T> {
 export function Palette<T>(props: PaletteProps<T>) {
   const listId = createUniqueId();
   const [query, setQuery] = createSignal("");
+  /** What is looked for: a space at the ends, often pasted, is no part of it. */
+  const term = createMemo(() => query().trim());
   const [activeIndex, setActiveIndex] = createSignal(0);
   let inputRef: HTMLInputElement | undefined;
   let listRef: HTMLUListElement | undefined;
 
   const filtered = createMemo<readonly T[]>(() => {
     if (!props.open) return [];
-    return props.filter(query(), props.items);
+    return props.filter(term(), props.items);
   });
 
   const focus = createPaletteFocus(() => props.open);
@@ -268,7 +270,7 @@ export function Palette<T>(props: PaletteProps<T>) {
                         }}
                         onMouseEnter={() => setActiveIndex(index())}
                       >
-                        {props.renderRow(item, query(), index() === activeIndex())}
+                        {props.renderRow(item, term(), index() === activeIndex())}
                       </li>
                     )}
                   </For>
