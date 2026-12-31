@@ -74,10 +74,16 @@ describe("FindInFiles", () => {
     flush();
 
     expect(onSelect).toHaveBeenCalledTimes(1);
+    // The occurrence context (query, options, column, line text) travels with
+    // the choice so a document shown in Preview can search it (MRK-419).
     expect(onSelect.mock.calls[0]![0]).toEqual({
       rootId: "r1",
       path: "src/a.ts",
       line: 4,
+      column: 2,
+      lineText: "  needle here",
+      query: "needle",
+      caseSensitive: false,
     });
   });
 
@@ -102,6 +108,10 @@ describe("FindInFiles", () => {
       rootId: "r1",
       path: "src/b.ts",
       line: 0,
+      column: 0,
+      lineText: "needle at start",
+      query: "needle",
+      caseSensitive: false,
     });
   });
 

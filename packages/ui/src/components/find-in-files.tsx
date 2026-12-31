@@ -4,6 +4,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { createPaletteFocus } from "./palette-focus.tsx";
 import { PaletteNotice } from "./palette.tsx";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 
 export interface FileMatch {
   path: string;
@@ -13,11 +14,9 @@ export interface FileMatch {
   column_end: number;
 }
 
-export interface MatchSelection {
-  rootId: string;
-  path: string;
-  line: number;
-}
+/** What was chosen, as it travels to `onSelect`: the pane that opens the
+ *  document turns it into a search of that document's preview bar (MRK-419). */
+export type MatchSelection = FindInFilesJump;
 
 export interface FindInFilesProps {
   open: boolean;
@@ -66,7 +65,18 @@ export function FindInFiles(props: FindInFilesProps) {
     const root = props.rootId;
     if (!root) return;
     focus.leave();
-    props.onSelect({ rootId: root, path: match.path, line: match.line_number });
+    // The term, the options and the place in the line travel with the choice:
+    // in Preview the document is searched in the bar, where the page has no
+    // line of source to point at (MRK-419).
+    props.onSelect({
+      rootId: root,
+      path: match.path,
+      line: match.line_number,
+      column: match.column_start,
+      lineText: match.line_text,
+      query: query(),
+      caseSensitive: caseSensitive(),
+    });
   }
 
   // Group results by file path while preserving the order matches arrived

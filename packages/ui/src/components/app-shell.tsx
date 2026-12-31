@@ -13,6 +13,7 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
 import { createFileTreeExpansion, type FileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import { Toolbar } from "./toolbar.tsx";
@@ -766,24 +767,34 @@ export function AppShell(props: AppShellProps) {
   });
 
   // Find-in-Files match selected → open the file via the host's
-  // `onLoadFile` and bump the active pane's scrollToLine so the line
-  // is centered. The bump is deferred a microtask to give Solid time
-  // to flush the file load (which includes a fetch + convert pass)
-  // before the editor receives the new content. The scrollToLine
-  // setter is attached on the pane by `<PaneView>` itself (so we can
-  // address whichever pane is active when the user picked the match).
+  // `onLoadFile`. In Edit and in Edit & Preview the active pane's
+  // scrollToLine centers the line, as always: the bump is deferred a
+  // microtask to give Solid time to flush the file load (which includes a
+  // fetch + convert pass) before the editor receives the new content. The
+  // scrollToLine setter is attached on the pane by `<PaneView>` itself (so
+  // we can address whichever pane is active when the user picked the match).
+  // In Preview there is no editor to move (MRK-419): the same pane takes the
+  // jump and opens its preview search with the term, which waits for the page
+  // of the document — no timer here, the bar is of that document alone.
   function handleFindInFilesSelect(selection: MatchSelection) {
     const entry = s.findEntryByPath(selection.path, selection.rootId);
     if (entry && entry.kind === "file") {
       props.onLoadFile(entry, selection.rootId);
-      queueMicrotask(() => {
-        setTimeout(() => {
-          const pane = s.paneManager.activePane() as PaneStore & {
-            setScrollToLine?: (line: number) => void;
-          };
-          pane.setScrollToLine?.(selection.line);
-        }, 0);
-      });
+      const target = s.paneManager.activePane() as PaneStore & {
+        setFindInFilesJump?: (jump: FindInFilesJump) => void;
+      };
+      if (fileKind(selection.path) === "document" && target.editorMode() === "preview" && target.setFindInFilesJump) {
+        target.setFindInFilesJump(selection);
+      } else {
+        queueMicrotask(() => {
+          setTimeout(() => {
+            const pane = s.paneManager.activePane() as PaneStore & {
+              setScrollToLine?: (line: number) => void;
+            };
+            pane.setScrollToLine?.(selection.line);
+          }, 0);
+        });
+      }
     }
     props.onFindInFilesClose?.();
   }

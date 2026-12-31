@@ -6,11 +6,45 @@ export interface SearchOptions {
   ignoreDiacritics: boolean;
 }
 
+/**
+ * What "Search in files…" chose, of the document on the screen. The words of
+ * `lineText` around `column` tell which occurrence of the page it is, and
+ * `fraction`, how far into the document the line is, tells apart two that are
+ * the same. Used by one search of the bar.
+ */
+export interface SearchSourcePlace {
+  line: number;
+  column: number;
+  lineText: string;
+  query: string;
+  fraction: number;
+}
+
 /** Where the current result is: an offset in the text of one document. */
 export interface SearchPlace {
   /** The tab of that document. */
   key: TabId | null;
   offset: number;
+  /** A choice from "Search in files…" that the bar has not used yet (MRK-419). */
+  source?: SearchSourcePlace;
+}
+
+/**
+ * One result of "Search in files…" chosen for a document shown in Preview:
+ * where it is in the source, and how the search that found it was asked. It
+ * travels to the pane that opens the document, which turns it into a search of
+ * that document's preview bar (MRK-419).
+ */
+export interface FindInFilesJump {
+  rootId: string;
+  path: string;
+  /** Line of the source, counted from 0, as the search answers it. */
+  line: number;
+  /** Column of the occurrence in that line, counted from 0. */
+  column: number;
+  lineText: string;
+  query: string;
+  caseSensitive: boolean;
 }
 
 /**
