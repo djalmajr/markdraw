@@ -89,12 +89,16 @@ function isSameTree(before: readonly FSEntry[], now: readonly FSEntry[]): boolea
 
 export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDeps) {
   /** The documents, in the order of the tree, which is the one of the lists on the
-   *  screen. */
+   *  screen, and then the ones that only a tab has. */
   let files = new Map<string, KnownFile>();
   let anchors: AnchorIndex = new Map();
   let folders: ReadonlyMap<string, string> = new Map();
   /** The trees of the open folders, as the last `setTree` gave them. */
   let trees: ReadonlyMap<string, readonly FSEntry[]> = new Map();
+  let names: ReadonlyMap<string, string> = new Map();
+  /** The documents of the tabs, and the keys in `files` of the ones that no tree lists. */
+  let inTabs: readonly QualifiedPath[] = [];
+  let onlyInTabs: ReadonlySet<string> = new Set();
 
   /** The file that a link of `source` leads to, as a click on it finds it. */
   function targetOf(link: string, source: QualifiedPath): QualifiedPath | null {
@@ -107,7 +111,7 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
       if (rootId !== source.rootId && listedUnder(rootId, `${folders.get(source.rootId)}/${source.path}`)) return null;
       return { path, rootId };
     }
-    const has = (rootId: string) => listedFile(rootId, link);
+    const has = (rootId: string) => files.has(keyOf({ rootId, path: link })) || listedFile(rootId, link);
     // Its own folder first, also when no tree lists the file: it can be hidden.
     const other = has(source.rootId) ? undefined : [...folders.keys()].find(has);
     return { path: link, rootId: other ?? source.rootId };
@@ -165,6 +169,27 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
 
   const keyOf = ({ rootId, path }: QualifiedPath) => `${rootId}\0${path}`;
 
+  /** Adds the document, with what was read of it before. */
+  function add(rootId: string, path: string, before: ReadonlyMap<string, KnownFile>): void {
+    const slash = path.lastIndexOf("/");
+    const file: IndexedFile = { rootId, rootName: names.get(rootId)!, path, name: path.slice(slash + 1), parentDir: path.slice(0, Math.max(0, slash)) };
+    const place = `${folders.get(rootId)}/${path}`;
+    const known = before.get(keyOf(file));
+    files.set(keyOf(file), known?.path === place ? known : { file, path: place, part: null, version: 0, pending: null });
+  }
+
+  /** The documents of the tabs that are in an open folder and that no tree lists. */
+  function addOnlyInTabs(before: ReadonlyMap<string, KnownFile>): void {
+    const added = new Set<string>();
+    for (const { path, rootId } of inTabs) {
+      const key = keyOf({ rootId, path });
+      if (!folders.has(rootId) || !isSupportedFile(path) || files.has(key)) continue;
+      add(rootId, path, before);
+      added.add(key);
+    }
+    onlyInTabs = added;
+  }
+
   function filesAt(paths: readonly string[]): KnownFile[] {
     const { matches } = pathMatcher(paths);
     return [...files.values()].filter(({ path }) => matches(path));
@@ -180,19 +205,16 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
       // In the order of the tree: a file can be in the first folder that has it.
       const open = roots.filter(({ id }) => rootPaths.has(id));
       folders = new Map(open.map(({ id }) => [id, rootPaths.get(id)!]));
+      names = new Map(open.map(({ id, name }) => [id, name]));
       trees = new Map(open.map(({ entries, id }) => [id, entries]));
       const addDocuments = (root: WorkspaceRoot, entries: readonly FSEntry[]): void => {
-        for (const { children, kind, name, path } of entries) {
+        for (const { children, kind, path } of entries) {
           if (children) addDocuments(root, children);
-          if (kind !== "file" || !isSupportedFile(path)) continue;
-          const parentDir = path.slice(0, Math.max(0, path.lastIndexOf("/")));
-          const file: IndexedFile = { rootId: root.id, rootName: root.name, path, name, parentDir };
-          const place = `${folders.get(root.id)}/${path}`;
-          const known = before.get(keyOf(file));
-          files.set(keyOf(file), known?.path === place ? known : { file, path: place, part: null, version: 0, pending: null });
+          if (kind === "file" && isSupportedFile(path)) add(root.id, path, before);
         }
       };
       for (const root of open) addDocuments(root, root.entries);
+      addOnlyInTabs(before);
       const unread = [...files.values()].filter(({ part, pending }) => !part && !pending);
       if (unread.length > 0) readAll(unread);
       // Where a link leads depends on what each folder has, and the lists follow
@@ -202,6 +224,18 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
       const isSame = ids.join("\0") === [...treesBefore.keys()].join("\0")
         && ids.every((id) => isSameTree(treesBefore.get(id)!, trees.get(id)!));
       if (isFolderClosed || (unread.length === 0 && !isSame)) rebuild();
+    },
+
+    /** The documents of the tabs. The tree does not read some folders by itself, and a
+     *  document of one of them counts while a tab has it. No tree is walked here. */
+    setTabs(documents: readonly QualifiedPath[]): void {
+      inTabs = documents;
+      const before = new Map([...onlyInTabs].map((key) => [key, files.get(key)!]));
+      for (const key of before.keys()) files.delete(key);
+      addOnlyInTabs(before);
+      const opened = [...onlyInTabs].filter((key) => !before.has(key)).map((key) => files.get(key)!);
+      if (opened.length > 0) readAll(opened);
+      if ([...before.keys()].some((key) => !onlyInTabs.has(key))) rebuild();
     },
 
     /** The app wrote `text` in the file at this absolute path. */

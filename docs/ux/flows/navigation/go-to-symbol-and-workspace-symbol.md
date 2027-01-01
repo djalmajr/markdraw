@@ -36,3 +36,5 @@ Chegar rápido a uma seção num documento ou workspace longo.
 
 ## Resultado esperado
 A vista salta para o título escolhido, no arquivo atual ou em outro arquivo do workspace.
+
+Um documento de pasta que a árvore não lê (por exemplo, uma ignorada pelo git) entra na lista do workspace enquanto uma aba o tiver aberto.

@@ -2182,12 +2182,13 @@ export function App() {
       const pane = state.paneManager.activePane();
       const tab = pane?.tabs.getActiveTab();
       const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
+      // The content watcher tells the indices nothing.
+      indices.changedOnDisk(eventPaths(event.payload));
       const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
         ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
         : []);
       if (paths.length === 0) return;
       void refreshWatchedFiles(paths, "recursive");
-      indices.changedOnDisk(paths);
       void navigation.lookAtHistory(folder.changedIn(paths).names);
     });
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
@@ -3023,6 +3024,10 @@ export function App() {
   createEffect(
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
     ({ roots, paths }) => indices.setTree(roots, paths),
+  );
+  createEffect(
+    () => state.paneManager.panes().flatMap((pane) => pane.tabs.tabs()).map(({ filePath, rootId }) => ({ path: filePath, rootId })),
+    (documents) => indices.setTabs(documents),
   );
 
   // The trees tell what is in the folders: what they do not list is looked for on

@@ -1,7 +1,7 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { hasTextBuffer } from "@markdraw/core/utils.ts";
-import { isUnderUnread, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
@@ -131,9 +131,8 @@ export function createNavigation(deps: NavigationDeps) {
       const { path, rootId } = targetPath;
       let entry = state.findEntryByPath(path, rootId);
       const rootPath = rootPaths().get(rootId);
-      const entries = state.rootsList().find((root) => root.id === rootId)?.entries ?? [];
-      if (!entry && rootPath && isUnderUnread(entries, path)) {
-        // The tree has not read the way to it: only the disk says that it is not there.
+      if (!entry && rootPath) {
+        // The tree does not list what is ignored, or not read yet: the disk tells.
         const isGone = (await isOnDisk(rootPath, path)) === false;
         if (turn !== lastLink) return;
         if (!isGone) entry = { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path };
