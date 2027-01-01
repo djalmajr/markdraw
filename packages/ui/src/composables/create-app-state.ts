@@ -504,6 +504,12 @@ export interface AiInlineReferenceHost {
   takePending(): AiInlineReference | null;
 }
 
+/** A place in the "Go back" history: a document and the pane it was shown in
+ *  (MRK-202). Walking to it takes that pane in use. */
+export interface NavPlace extends QualifiedPath {
+  paneId: string;
+}
+
 export function createAppState(config: AppStateConfig) {
   // ── Pane manager (per-document signals proxy through here) ─────────────
   // Per the split-panes feature plan, every signal that describes
@@ -750,7 +756,7 @@ export function createAppState(config: AppStateConfig) {
       search.setTrigger(next);
       search.setOpen(next > 0);
     };
-  const [navStack, setNavStack] = createSignal<QualifiedPath[]>([]);
+  const [navStack, setNavStack] = createSignal<NavPlace[]>([]);
   const [navIndex, setNavIndex] = createSignal(-1);
   // Empty “+” tabs do not have a file entry of their own. Navigation uses
   // this accessor to choose the current entry without changing the real
@@ -769,6 +775,12 @@ export function createAppState(config: AppStateConfig) {
   const [closedFolders, setClosedFolders] = createSignal<ReadonlySet<string>>(new Set());
   const navKey = ({ path, rootId }: QualifiedPath) => `${rootId}\0${path}`;
 
+  /** Drafts live only in their tab: the entry of one that no pane holds again is
+   *  passed over, as a file that is gone (MRK-202). The `scratch://` scheme marks
+   *  them, the same way the tab store tells a draft from a file. */
+  const holdsDraft = (entry: QualifiedPath) => entry.path.startsWith("scratch://")
+    && paneManager.panes().every((pane) => !pane.tabs.tabs().some((tab) => tab.rootId === entry.rootId && tab.filePath === entry.path));
+
   /** The entries that "Go back" (-1) or "Go forward" (1) can lead to, by their
    *  place in the history, the nearest one first. What the app does not know to be
    *  gone is in the list. */
@@ -776,15 +788,20 @@ export function createAppState(config: AppStateConfig) {
     const stack = navStack();
     const current = navIndex();
     const here = stack[current];
-    const tab = paneManager.activePane().tabs.getActiveTab();
+    const pane = paneManager.activePane();
+    const tab = pane.tabs.getActiveTab();
     // With a gap between them, two entries of one file can follow each other: the
-    // one that is on the screen already leads nowhere.
-    const isShown = (entry: QualifiedPath) => !!here && navKey(entry) === navKey(here)
+    // one that is on the screen already leads nowhere. One of another pane leads
+    // somewhere: walking there takes that pane in use (MRK-202).
+    const isShown = (entry: NavPlace) => !!here && navKey(entry) === navKey(here)
+      && entry.paneId === here.paneId && entry.paneId === pane.paneId
       && tab?.filePath === entry.path && tab.rootId === entry.rootId;
     const targets: number[] = [];
     for (let at = step < 0 && emptyTabActive() ? current : current + step; stack[at]; at += step) {
       const entry = stack[at]!;
-      if (!closedFolders().has(entry.rootId) && !navGone().has(navKey(entry)) && !isShown(entry)) targets.push(at);
+      if (closedFolders().has(entry.rootId) || navGone().has(navKey(entry)) || isShown(entry)) continue;
+      if (holdsDraft(entry)) continue;
+      targets.push(at);
     }
     return targets;
   }
@@ -2058,9 +2075,15 @@ export function createAppState(config: AppStateConfig) {
 
   // ── Navigation history ──────────────────────────────────────────────────
 
+  /** The history keeps the last places of this many moves (MRK-202). */
+  const NAV_LIMIT = 200;
+
   interface PushNavHistoryParams {
     entry: FSEntry;
     rootId: string;
+    /** The pane the document opens in: the entry walks back to it. The one in
+     *  use when the host does not say. */
+    paneId?: string;
   }
 
   interface PushRecentFileParams {
@@ -2069,15 +2092,19 @@ export function createAppState(config: AppStateConfig) {
     rootPath: string;
   }
 
-  function pushNavHistory({ entry, rootId }: PushNavHistoryParams) {
+  function pushNavHistory({ entry, rootId, paneId }: PushNavHistoryParams) {
+    if (!entry.path) return;
+    const pane = paneId ?? untrack(() => paneManager.activePane().paneId);
     // The entry of now, asked for again: "Go back" would lead to where the person
-    // is, and what is ahead would be lost (MRK-70).
+    // is, and what is ahead would be lost (MRK-70). The same document in another
+    // pane is another entry, and two equal ones never follow each other (MRK-202).
     const current = navStack()[navIndex()];
-    if (current && current.path === entry.path && current.rootId === rootId) return;
-    const stack = navStack().slice(0, navIndex() + 1);
-    stack.push({ path: entry.path, rootId });
-    setNavStack(stack);
-    setNavIndex(stack.length - 1);
+    if (current && current.path === entry.path && current.rootId === rootId && current.paneId === pane) return;
+    const place = { path: entry.path, rootId, paneId: pane };
+    // The document that the person leaves enters too, when it was the app that
+    // showed it: the one of the session, or a draft left by a folder that closed.
+    const isLeftOut = shown && !samePlace(shown, current) && !samePlace(shown, place);
+    enterHistory(...(isLeftOut ? [shown!] : []), place);
     // MRK-66: deliberately NO chip reset here. pushNavHistory runs for every
     // openFile(..., pushHistory=true) — Find in Files, the symbol palette,
     // backlinks, wikilinks — and the owner's decision (2026-12-16) re-shows
@@ -2086,6 +2113,75 @@ export function createAppState(config: AppStateConfig) {
     // reshowActiveFileContext). Re-clicking an open .excalidraw never gets
     // here anyway: the loader short-circuits on the same file.
   }
+
+  /** Changes the app makes to what is on the screen while this runs do not enter
+   *  the history (MRK-202): the activation of a tab that came back with the
+   *  session, and a step of the walk, which moves through the history instead of
+   *  growing it. It counts until the changes made now are published, in the turn
+   *  they come in: to publish them here would show a change that is half made. */
+  let recordedAway = 0;
+  function withoutNavHistory<T>(run: () => T): T {
+    recordedAway += 1;
+    try {
+      return run();
+    } finally {
+      queueMicrotask(() => { recordedAway -= 1; });
+    }
+  }
+
+  /** The document in use: what the pane in focus shows, or nothing (an empty
+   *  “+” tab has no document of its own). */
+  const shownNow = (): NavPlace | null => {
+    const pane = paneManager.activePane();
+    const tab = pane.tabs.getActiveTab();
+    return tab?.filePath ? { paneId: pane.paneId, rootId: tab.rootId, path: tab.filePath } : null;
+  };
+  const samePlace = (a: NavPlace | null | undefined, b: NavPlace | null | undefined) =>
+    a == null ? b == null : !!b && navKey(a) === navKey(b) && a.paneId === b.paneId;
+
+  /** Puts these places after the one of now, and takes away what was ahead. */
+  function enterHistory(...places: NavPlace[]) {
+    const stack = [...navStack().slice(0, navIndex() + 1), ...places].slice(-NAV_LIMIT);
+    setNavStack(stack);
+    setNavIndex(stack.length - 1);
+  }
+
+  // One place that sees the document in use change (MRK-202): a click on a tab,
+  // Ctrl+Tab, a tab that closes and the one that takes its place, and the focus
+  // that goes to the other pane all end here. What opens a file already pushed
+  // the entry where it was opened, and finds it as the entry of now below.
+  let shown: NavPlace | null = untrack(shownNow);
+  function enterShown(doc: NavPlace | null) {
+    const now = navStack()[navIndex()];
+    if (!doc) {
+      // To an empty tab: "Go back" leads to what was there.
+      if (shown && !samePlace(now, shown)) enterHistory(shown);
+    } else if (!samePlace(now, doc)) {
+      pushNavHistory({
+        entry: { kind: "file", name: doc.path.slice(doc.path.lastIndexOf("/") + 1), path: doc.path },
+        rootId: doc.rootId,
+        paneId: doc.paneId,
+      });
+    }
+  }
+  createEffect(shownNow, (doc) => {
+    if (recordedAway === 0 && !samePlace(shown, doc)) untrack(() => enterShown(doc));
+    shown = doc;
+  });
+
+  // The entries of a pane that closes go with its documents to the pane that
+  // stays (MRK-202).
+  let knownPanes: readonly PaneStore[] = untrack(paneManager.panes);
+  createEffect(paneManager.panes, (panes) => {
+    const live = new Set(panes);
+    for (const pane of knownPanes) {
+      const into = panes[0];
+      if (!live.has(pane) && into) {
+        untrack(() => moveNavHistory((entry) => entry.paneId === pane.paneId ? { paneId: into.paneId } : undefined));
+      }
+    }
+    knownPanes = panes;
+  });
 
   /** What the host found on the disk about entries of the history. */
   function noteNavEntries(found: readonly { entry: QualifiedPath; exists: boolean }[]) {
@@ -2100,14 +2196,31 @@ export function createAppState(config: AppStateConfig) {
     });
   }
 
-  /** Files were renamed or moved in the app: their entries go with them.
-   *  `placeAfter` gives the new place, or undefined for a file that stayed. */
-  function moveNavHistory(placeAfter: (entry: QualifiedPath) => QualifiedPath | undefined) {
-    const moved = navStack().map(placeAfter);
+  /** Files were renamed or moved in the app, a tab went to the other pane: their
+   *  entries go with them. `placeAfter` gives what changes about a place, or
+   *  undefined for one that stayed; the pane of the entry is kept unless the
+   *  caller names another. */
+  function moveNavHistory(placeAfter: (entry: NavPlace) => Partial<NavPlace> | undefined) {
+    const moved = navStack().map((entry) => {
+      const place = placeAfter(entry);
+      return place && { ...entry, ...place };
+    });
     if (moved.every((place) => !place)) return;
     setNavStack((stack) => stack.map((entry, at) => moved[at] ?? entry));
     // An older file of the new name was gone, and this one is there.
     noteNavEntries(moved.flatMap((entry) => entry ? [{ entry, exists: true }] : []));
+  }
+
+  /** The document of the entry at `at` now lives in another pane: the entry goes
+   *  to that pane without moving in the stack (MRK-202). */
+  function rehomeNavEntry(at: number, paneId: string) {
+    setNavStack((stack) => {
+      const entry = stack[at];
+      if (!entry || entry.paneId === paneId) return stack;
+      const next = [...stack];
+      next[at] = { ...entry, paneId };
+      return next;
+    });
   }
 
   // The recent files follow one rule: a file is in the list when the person asked
@@ -2317,10 +2430,12 @@ export function createAppState(config: AppStateConfig) {
    *  the pane, such as a draft, takes its place (MRK-276). */
   function leaveEmptyTab(pane: PaneStore) {
     if (pane.tabs.getActiveTab()?.filePath !== "" || !holdsDocument(pane)) return;
-    pane.tabs.closeTabsWithoutReopen(pane.tabs.tabs().filter((tab) => !tab.filePath).map((tab) => tab.id));
-    // The host closes the tabs of the folder next, in this same turn, and the
-    // tab store reads its active tab as of the last flush.
-    flush();
+    withoutNavHistory(() => {
+      pane.tabs.closeTabsWithoutReopen(pane.tabs.tabs().filter((tab) => !tab.filePath).map((tab) => tab.id));
+      // The host closes the tabs of the folder next, in this same turn, and the
+      // tab store reads its active tab as of the last flush.
+      flush();
+    });
   }
 
   function reorderRoots(newOrder: string[]) {
@@ -3734,6 +3849,8 @@ export function createAppState(config: AppStateConfig) {
     pushNavHistory,
     moveNavHistory,
     noteNavEntries,
+    rehomeNavEntry,
+    withoutNavHistory,
     folderToShow,
     showFolder,
     rewriteTabPaths,

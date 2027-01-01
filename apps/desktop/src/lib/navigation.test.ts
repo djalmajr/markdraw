@@ -267,25 +267,33 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
     const activated: string[] = [];
     const historyOpened: string[] = [];
     const openedFiles: Array<{ path: string; rootId: string; pinned: boolean; pushHistory: boolean }> = [];
+    // The store answers like the real one: the canonical id first, else the
+    // tab of that root and path, whatever its id.
+    const store = {
+      getTab: (id: string) => tabs.find((tab) => tab.id === id),
+      findTabByFile: (path: string, rootId: string) =>
+        tabs.find((tab) => tab.id === `${rootId}::${path}`)
+        ?? tabs.find((tab) => tab.rootId === rootId && tab.filePath === path),
+    };
+    const pane = { paneId: "pane-0", tabs: store };
     const state = {
-      navStack: () => [{ path: "sub/page.html", rootId: "/other" }, { path: "b.md", rootId: "/other" }],
+      navStack: () => [
+        { path: "sub/page.html", rootId: "/other", paneId: "pane-0" },
+        { path: "b.md", rootId: "/other", paneId: "pane-0" },
+      ],
       navIndex: () => 1,
       navTargets: (step: number) => [1 + step],
       setNavIndex: () => {},
+      rehomeNavEntry: () => {},
+      withoutNavHistory: (run: () => void) => run(),
       findEntryByPath: (path: string): FSEntry => ({ name: path.split("/").pop()!, path, kind: "file" }),
+      paneManager: { panes: () => [pane], activePane: () => pane, setActivePane: () => {} },
     } as unknown as AppState;
     const navigation = createNavigation({
       loadFileContent: () => Promise.resolve(),
       rootPaths: () => new Map(),
       state,
-      // The store answers like the real one: the canonical id first, else the
-      // tab of that root and path, whatever its id.
-      tabStore: () => ({
-        getTab: (id: string) => tabs.find((tab) => tab.id === id),
-        findTabByFile: (path: string, rootId: string) =>
-          tabs.find((tab) => tab.id === `${rootId}::${path}`)
-          ?? tabs.find((tab) => tab.rootId === rootId && tab.filePath === path),
-      }) as never,
+      tabStore: () => store as never,
       onActivateTab: (id) => { activated.push(id); },
       // O host ainda injeta o hook, mas a navegação de histórico não o
       // chama mais (MRK-71); o stub fica para provar que não é chamado.

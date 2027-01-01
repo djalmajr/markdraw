@@ -1832,7 +1832,10 @@ export function App() {
     rootPaths,
     state,
     tabStore,
-    onActivateTab: (tabId) => { void handleActivateTab(tabId); },
+    onActivateTab: (tabId, paneId) => {
+      const index = state.paneManager.panes().findIndex((pane) => pane.paneId === paneId);
+      void handleActivateTab(tabId, index >= 0 ? index : undefined);
+    },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     // A link that cannot be followed is told by the navigation itself ("File
@@ -2465,13 +2468,16 @@ export function App() {
       // It was read after all, or the person is there and sees the refusal.
       const now = pane.tabs.getTab(tab.id);
       if (now && !now.needsLoad && now.diskChange !== saved) return true;
-      if (!before && now && pane.tabs.activeTabId() !== now.id) pane.tabs.closeTabsWithoutReopen([now.id]);
+      if (!before && now && pane.tabs.activeTabId() !== now.id) {
+        state.withoutNavHistory(() => pane.tabs.closeTabsWithoutReopen([now.id]));
+      }
       return false;
     }
     if (draft && tab && pane.tabs.activeTabId() === tab.id) {
-      if (!before) pane.tabs.closeTabsWithoutReopen([tab.id]);
+      if (!before) state.withoutNavHistory(() => pane.tabs.closeTabsWithoutReopen([tab.id]));
       draft.onBack();
-      tabActions.activateTab(pane, draft.tab.id);
+      // The draft came back with the page: showing it again is not a gesture (MRK-202).
+      state.withoutNavHistory(() => { tabActions.activateTab(pane, draft.tab.id); });
     }
     return draft ? false : "unreadable";
   }
@@ -3247,13 +3253,17 @@ export function App() {
   // The roots those sessions use are parked before the folders write a list.
   folder.adoptSessionRoots(sessionRestores.flatMap(({ restore }) => restore.rootIds()));
 
-  /** Activate in the pane that owns the tab; the focus stays where it is. */
+  /** Activate in the pane that owns the tab; the focus stays where it is. The
+   *  tab came back with the session, not with a gesture of the person: it does
+   *  not enter the history of "Go back" (MRK-202). */
   function activateRestoredTab(pane: PaneStore, id: string | null) {
     if (!id) return;
     // Let the session batch publish before the regular activation handler
     // resolves the tab and loads the selected file.
     queueMicrotask(() => {
-      if (state.paneManager.panes().includes(pane)) void tabActions.activateTab(pane, id);
+      state.withoutNavHistory(() => {
+        if (state.paneManager.panes().includes(pane)) void tabActions.activateTab(pane, id);
+      });
     });
   }
 
@@ -3275,7 +3285,7 @@ export function App() {
     isRootOpen: (rootId) => rootPaths().has(rootId),
     adoptClosedRoot: folder.adoptClosedRoot,
     lookAtReturned: folder.lookAtReturned,
-    activateTab: (pane, tabId) => tabActions.activateTab(pane, tabId),
+    activateTab: (pane, tabId) => state.withoutNavHistory(() => tabActions.activateTab(pane, tabId)),
     drafts: {
       isOnDisk: (pane, tab) => {
         draftsVersion();
