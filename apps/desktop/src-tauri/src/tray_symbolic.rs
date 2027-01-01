@@ -49,14 +49,16 @@ fn write_icon(runtime_dir: Option<&OsStr>) -> Result<String, String> {
 }
 
 /// On Omarchy, write the icon and hand its path to `set_icon`. `false` when the
-/// icon was not set, whatever the reason.
+/// icon was not set, whatever the reason. Omarchy can be installed and another
+/// desktop be in use: its bar runs in Hyprland only.
 fn publish(
+    in_hyprland: bool,
     omarchy_path: Option<&OsStr>,
     system: &Path,
     runtime_dir: Option<&OsStr>,
     set_icon: impl FnOnce(String) -> Result<(), String>,
 ) -> bool {
-    if !is_omarchy(omarchy_path, system) {
+    if !in_hyprland || !is_omarchy(omarchy_path, system) {
         return false;
     }
     match write_icon(runtime_dir).and_then(set_icon) {
@@ -71,6 +73,7 @@ fn publish(
 /// Blocks on the main thread, so it must run outside of it.
 pub fn show(app: &tauri::AppHandle, id: &str) -> bool {
     publish(
+        crate::hyprland::active_socket().is_some(),
         std::env::var_os("OMARCHY_PATH").as_deref(),
         Path::new(SYSTEM_OMARCHY),
         std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
@@ -108,6 +111,7 @@ mod tests {
     ) -> (bool, Vec<String>) {
         let mut names = Vec::new();
         let answer = publish(
+            true,
             omarchy_path.map(Path::as_os_str),
             system,
             runtime_dir.map(Path::as_os_str),
@@ -175,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    fn another_desktop_keeps_its_icon_with_omarchy_installed() {
+        let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
+        let path = Some(omarchy.path().as_os_str());
+        let runtime_dir = Some(runtime.path().as_os_str());
+        let answer = publish(false, path, omarchy.path(), runtime_dir, |_| {
+            panic!("the tray got the icon")
+        });
+        assert!(!answer);
+        assert!(files(runtime.path()).is_empty());
+    }
+
+    #[test]
     fn writes_the_icon_without_an_extension_and_leaves_no_temporary() {
         let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
         let expected = runtime.path().join("tray-icon/markdraw_tray-symbolic");
@@ -229,6 +245,7 @@ mod tests {
     fn a_tray_that_refuses_the_icon_answers_false() {
         let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
         let answer = publish(
+            true,
             None,
             omarchy.path(),
             Some(runtime.path().as_os_str()),
