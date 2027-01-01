@@ -67,11 +67,13 @@ const typeDraft = (tauri: Tauri, pane: number, text: string) =>
     `(() => { const editor = document.querySelector('[data-pane-index="${pane}"] .cm-content'); if (!editor) return 'no editor'; editor.focus(); return String(document.execCommand('insertText', false, ${JSON.stringify(text)})); })()`,
   );
 
-/** The document mode a pane shows: the tabs "Edit", "Edit & Preview" and "Preview". */
-const selectedMode = (tauri: Tauri, pane: number) =>
-  tauri.evalJs(
-    `(() => document.querySelector('[data-pane-index="${pane}"] .toolbar [role="tab"][aria-selected="true"]')?.textContent ?? null)()`,
-  );
+/** The mode of the pane in use, in the bar of the window: "Edit", "Edit & Preview" or "Preview". */
+const selectedMode = (tauri: Tauri) =>
+  tauri.evalJs(`(() => document.querySelector('.toolbar-center [role="tab"][aria-selected="true"]')?.textContent ?? null)()`);
+
+/** The drawings in the folder, on the disk. */
+const drawingsOf = (root: string) =>
+  readdirSync(root, { recursive: true }).map(String).filter((each) => each.endsWith(".excalidraw"));
 
 /** The shapes the drawing canvas of a pane shows, on its frame. */
 const shapesOf = (tauri: Tauri, pane: number) =>
@@ -117,7 +119,7 @@ describe("a tab goes to the other pane (MRK-373, MRK-330)", () => {
       // One tab only, with the text and the mode it had.
       expect((await allNames(tauri)).filter((each) => /^Untitled-\d+\.md$/.test(each))).toHaveLength(1);
       await expect.poll(() => editorText(tauri, 0), { timeout: 10_000 }).toBe("mrk373 draft");
-      await expect.poll(() => selectedMode(tauri, 0), { timeout: 10_000 }).toBe("Edit");
+      await expect.poll(() => selectedMode(tauri), { timeout: 10_000 }).toBe("Edit");
     },
   );
 
@@ -125,6 +127,7 @@ describe("a tab goes to the other pane (MRK-373, MRK-330)", () => {
     "a draft of a drawing by the menu: the shape is there, one tab, and nothing was written",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
+      const before = drawingsOf(wsRoot);
       await screen.getByRole("button", /split editor/i).tap();
       await newDraft(screen, "Excalidraw");
       await draftName(tauri, 1, ".excalidraw");
@@ -144,7 +147,7 @@ describe("a tab goes to the other pane (MRK-373, MRK-330)", () => {
       // The stroke made before the move is on the moved canvas.
       await expect.poll(() => shapesOf(tauri, 0), { timeout: 30_000 }).toBe(1);
       // Still a draft: the move wrote no file, so nothing could be written twice.
-      expect(readdirSync(wsRoot, { recursive: true }).map(String).filter((each) => each.endsWith(".excalidraw"))).toEqual([]);
+      expect(drawingsOf(wsRoot)).toEqual(before);
     },
   );
 
