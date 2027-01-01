@@ -986,7 +986,7 @@ pub fn rename_file_impl(root: &Path, old_relative: &str, new_relative: &str) -> 
 
     std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
     if exists && has_entry(&to_parent_canon, to.file_name()) == Some(false) {
-        rename_in_two_steps(&from, &to)?;
+        rename_in_two_steps(&from, &to, || {})?;
     }
     Ok(())
 }
@@ -998,29 +998,42 @@ fn has_entry(folder: &Path, name: Option<&std::ffi::OsStr>) -> Option<bool> {
 }
 
 /// Linux says yes to a rename between two names of one entry, and does nothing: on a
-/// disk that does not tell capitals apart, the old capitals stay.
-fn rename_in_two_steps(from: &Path, to: &Path) -> Result<(), String> {
-    let between = to.with_file_name(format!(".markdraw-rename-{}", std::process::id()));
-    if std::fs::symlink_metadata(&between).is_ok() {
+/// disk that does not tell capitals apart, the old capitals stay. The name in between
+/// is one that the person can see: after a crash, the file is there.
+fn rename_in_two_steps(from: &Path, to: &Path, meanwhile: impl FnOnce()) -> Result<(), String> {
+    let is_free = |path: &Path| std::fs::symlink_metadata(path).is_err();
+    let mut between = to.as_os_str().to_owned();
+    between.push(".renaming");
+    let between = PathBuf::from(between);
+    if !is_free(&between) {
         return Err("destination already exists".into());
     }
     std::fs::rename(from, &between).map_err(|e| e.to_string())?;
-    std::fs::rename(&between, to).map_err(|e| {
+    meanwhile();
+    let renamed = if is_free(to) {
+        std::fs::rename(&between, to).map_err(|e| e.to_string())
+    } else {
+        Err("destination already exists".into())
+    };
+    if renamed.is_err() && is_free(from) {
         let _ = std::fs::rename(&between, from);
-        e.to_string()
-    })
+    }
+    renamed
 }
 
-/// Is the destination the entry that is being renamed, with other capitals? Not when
-/// an entry has exactly that name: on a disk that tells capitals apart, that is
-/// another file, or a second name of this one.
+/// Is the destination the entry that is being renamed? The disk says which names are
+/// one to it, by their capitals or their accents. Not when the folder lists the file
+/// twice: the destination is then a second name of it, which the rename would take away.
 fn renames_onto_itself(from: &Path, to: &Path, to_folder: &Path) -> bool {
-    let lower = |path: &Path| Some(path.file_name()?.to_str()?.to_lowercase());
-    lower(from).is_some_and(|name| lower(to) == Some(name))
-        && from.parent().and_then(|folder| folder.canonicalize().ok()).as_deref() == Some(to_folder)
-        && safe_write::entry_identity(from)
-            .is_some_and(|entry| safe_write::entry_identity(to) == Some(entry))
-        && has_entry(to_folder, to.file_name()) == Some(false)
+    let which = safe_write::entry_identity;
+    let folder = from.parent().and_then(|folder| folder.canonicalize().ok());
+    let entry = which(from);
+    entry.is_some()
+        && which(to) == entry
+        && folder.and_then(|folder| which(&folder)) == which(to_folder)
+        && std::fs::read_dir(to_folder).is_ok_and(|listed| {
+            listed.filter_map(Result::ok).filter(|listed| which(&listed.path()) == entry).count() == 1
+        })
 }
 
 /// The place of a new entry, checked by `check_parent_within_root`. Its folder may
@@ -7146,6 +7159,64 @@ mod tests {
         if let Some(folder) = case_folded_folder("another") {
             rename_onto_the_capital_name_of_another_file(&folder, false);
         }
+    }
+
+    /// A name with its accent apart, as older disks of macOS wrote it.
+    fn rename_of_a_name_with_its_accent_apart(root: &Path) {
+        let root = root.join("accent");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("e\u{301}.md"), "content");
+        rename_file_impl(&root, "e\u{301}.md", "\u{c9}.md").unwrap();
+        assert_eq!(entry_names(&root), ["\u{c9}.md"]);
+        assert_eq!(fs::read_to_string(root.join("\u{c9}.md")).unwrap(), "content");
+    }
+
+    #[test]
+    fn rename_file_impl_changes_the_capitals_of_a_name_with_its_accent_apart() {
+        rename_of_a_name_with_its_accent_apart(tempdir().unwrap().path());
+        if let Some(folder) = case_folded_folder("accent") {
+            rename_of_a_name_with_its_accent_apart(&folder);
+        }
+    }
+
+    /// `x.md` and `A.md` are two names of one file. Where `a.md` is `A.md`, it is taken.
+    fn rename_onto_the_capitals_of_a_second_name(root: &Path, told: bool) {
+        let root = root.join("second");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("x.md"), "content");
+        fs::hard_link(root.join("x.md"), root.join("A.md")).unwrap();
+        let result = rename_file_impl(&root, "x.md", "a.md");
+        if told {
+            result.unwrap();
+            assert_eq!(entry_names(&root), ["A.md", "a.md"]);
+        } else {
+            assert!(result.unwrap_err().contains("destination already exists"));
+            assert_eq!(entry_names(&root), ["A.md", "x.md"]);
+        }
+    }
+
+    #[test]
+    fn rename_file_impl_takes_no_second_name_of_the_file_away() {
+        let dir = tempdir().unwrap();
+        rename_onto_the_capitals_of_a_second_name(dir.path(), disk_tells_capitals_apart(dir.path()));
+        if let Some(folder) = case_folded_folder("second") {
+            rename_onto_the_capitals_of_a_second_name(&folder, false);
+        }
+    }
+
+    #[test]
+    fn rename_in_two_steps_leaves_the_file_that_another_program_makes_in_between() {
+        let dir = tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.md"), dir.path().join("A.md"));
+        write_file(&from, "mine");
+        let result = rename_in_two_steps(&from, &to, || write_file(&to, "theirs"));
+        assert!(result.unwrap_err().contains("destination already exists"));
+        assert_eq!(fs::read_to_string(&to).unwrap(), "theirs");
+        let all: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(all.contains(&"mine".to_string()), "{all:?}");
     }
 
     /// Q3 on a disk that tells capitals apart, with the two names of one file:
