@@ -65,6 +65,7 @@ import {
   aiIndexDelete,
   aiIndexSearch,
   aiIndexStaleness,
+  aiIndexStatus,
   aiIndexSync,
   type EmbeddingMeta,
 } from "./lib/ai-index.ts";
@@ -2193,7 +2194,7 @@ export function App() {
       const tab = pane?.tabs.getActiveTab();
       const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
       // The content watcher tells the indices nothing.
-      indices.changedOnDisk(eventPaths(event.payload));
+      tellIndices(eventPaths(event.payload));
       const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
         ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
         : []);
@@ -2204,7 +2205,7 @@ export function App() {
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
-      indices.changedOnDisk(event.payload.paths);
+      tellIndices(event.payload.paths);
       for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
@@ -3113,14 +3114,16 @@ export function App() {
     const currentTab = currentPane.tabs.getActiveTab();
     const currentEntry = currentPane.selectedFile();
     if (currentPane !== pane || currentTab?.id !== tab.id || currentEntry?.path !== entry.path || !currentTab || !currentEntry) return;
-    indices.changedOnDisk([absolute]);
+    tellIndices([absolute]);
     await loader.loadTabContent(currentPane, currentEntry, currentTab, false, true);
   }
 
   // ── Workspace index (Fast/Complete tiers, DJA-15) ─────────────────────────
-  // Enumerate → sha-diff → chunk → embed (Complete) → push to the per-root Rust
-  // index. Re-runs on workspace open, root changes, and tier switches; the
-  // staleness diff keeps re-runs cheap (only changed files re-embed).
+  // Enumerate → hash only what the page has not seen → sha-diff → chunk →
+  // embed (Complete) → push to the per-root Rust index. The page remembers the
+  // shas it indexed, so a tree change costs reads only for new or forgotten
+  // files; the watcher's `changedOnDisk` forgets content changes that leave
+  // the file list alone.
   const workspaceIndexer = createWorkspaceIndexer({
     getRoots: () => Array.from(rootPaths().values()),
     listSupportedFiles: async (rootAbs) => {
@@ -3133,19 +3136,37 @@ export function App() {
     sync: (input) => aiIndexSync(input),
     remove: (root, paths) => aiIndexDelete(root, paths),
     dropRoot: (root) => aiIndexDelete(root),
+    getIndexStatus: (root) => aiIndexStatus(root),
     getTier: () => indexingTier(),
     getEmbedding: () => buildEmbeddingProvider(),
   });
+  /** These files or folders changed on the disk. Each index remembers what it read, the
+   *  one of the chat too: the only way to tell one of them is to tell them all. */
+  function tellIndices(paths: readonly string[]): void {
+    indices.changedOnDisk(paths);
+    const changed = folder.changedIn(paths);
+    const rootIds = new Map([...rootPaths()].map(([rootId, abs]) => [abs, rootId] as const));
+    void workspaceIndexer.changedOnDisk((root, path) => {
+      const rootId = rootIds.get(root);
+      return rootId !== undefined && changed.names({ path, rootId });
+    }, folder.placesOf(paths));
+  }
+  // The sha of a file does not tell if the index has its vectors: after a change of tier
+  // or of model the indexer asks the store. The first run only reads what is new.
   createEffect(
     () => {
-      const tier = indexingTier();
       rootPaths(); // re-index when the open roots change
       state.rootsList(); // ...and when their trees change (watcher adds a file)
-      return tier;
+      return `${indexingTier()}|${embeddingSelectedModel() ?? ""}`;
     },
-    (tier) => {
-      if (tier === "off") return;
-      void untrack(() => workspaceIndexer.reindexAll());
+    (key, lastKey) => {
+      void untrack(() => {
+        if (lastKey === undefined || key === lastKey) return workspaceIndexer.reindexAll();
+        const [tier, lastTier] = [key.slice(0, key.indexOf("|")), lastKey.slice(0, lastKey.indexOf("|"))];
+        // A model change while vectors are unused touches nothing.
+        if (tier === lastTier && tier !== "full") return;
+        return workspaceIndexer.rebuildAll();
+      });
     },
   );
   /** Re-index the active document after it's saved (called from the autosave
@@ -3716,7 +3737,7 @@ export function App() {
         run: () => {
           void folder.refreshAllRoots({ told: true });
           // The tree says nothing about a text that changed in a file it already has.
-          indices.changedOnDisk([...rootPaths().values()]);
+          tellIndices([...rootPaths().values()]);
         },
       },
       ...openFolders.map(([rootId, path]): Command => ({
