@@ -605,6 +605,9 @@ async fn write_file(place: Place, path: String, content: String) -> Result<(), S
             // Create parent dirs first so callers can write into not-yet-existing
             // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
             if let Some(parent) = std::path::Path::new(&path).parent() {
+                if file_queue::leads_to_nothing(Path::new(&path)) {
+                    return Err(file_queue::GONE.into());
+                }
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             safe_write::write_beside_copies(Path::new(&path), content.as_bytes(), || {
@@ -623,14 +626,22 @@ async fn rename_file(
     new_relative: String,
 ) -> Result<(), String> {
     place
-        .run(move |_| rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative))
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
+            rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative)
+        })
         .await
 }
 
 #[tauri::command]
 async fn trash_path(place: Place, root: String, relative: String) -> Result<(), String> {
     place
-        .run(move |_| {
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
             let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
             trash::delete(&target_canon).map_err(|e| e.to_string())
         })
@@ -739,7 +750,10 @@ async fn move_path(
     dst_relative: String,
 ) -> Result<(), String> {
     place
-        .run(move |_| {
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
             move_path_impl(
                 &PathBuf::from(&src_root),
                 &src_relative,
