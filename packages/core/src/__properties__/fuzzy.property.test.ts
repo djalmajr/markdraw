@@ -305,4 +305,28 @@ describe("fuzzy rewrite equivalence (MRK-412)", () => {
     expect(rows[0]!.file.path).toBe("café.md");
     expect(rows[1]!.file.path).toBe("cafe.md");
   });
+
+  // A rule of the score that is wrong shows only where many files are almost as good as each
+  // other and few are shown: few letters, short names, short queries, a small limit.
+  it("ranks names that are almost the same as the library does", () => {
+    let seed = 395;
+    const pick = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return Math.floor((seed / 0x80000000) * n);
+    };
+    const letters = [..."abcABC12-_. /", "re", "Re", "port"];
+    const word = (max: number) => Array.from({ length: 1 + pick(max) }, () => letters[pick(letters.length)]!).join("");
+    for (let round = 0; round < 400; round += 1) {
+      const files = Array.from({ length: 30 }, (_, i): IndexedFile => {
+        const name = word(9);
+        const parentDir = `${word(3)}${i}`;
+        return { rootId: "/r", rootName: "r", name, path: `${parentDir}/${name}`, parentDir };
+      });
+      for (const query of [word(1), word(2), word(4), word(6)]) {
+        const limit = [1, 2, 3, 10][pick(4)]!;
+        const rows = (found: readonly { file: IndexedFile; score: number }[]) => found.map(({ file, score }) => `${files.indexOf(file)}: ${score}`);
+        expect(rows(fuzzyFilter(query, files, { limit })), query).toEqual(rows(legacyFilter(query, files, { limit })));
+      }
+    }
+  });
 });
