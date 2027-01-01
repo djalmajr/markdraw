@@ -806,6 +806,9 @@ describe("the mounted app, its drawings and its exit", () => {
     const FILES = "Unsaved changes";
     const filesText = (list: string) =>
       `These files have changes that were not saved and will be lost if you quit: ${list}. Quit anyway?`;
+    const UPDATE = "Update and restart";
+    const updateText = (list: string) =>
+      `These files have changes that were not saved and will be lost when Markdraw restarts to update: ${list}. Update and restart anyway?`;
     type Way = "close button" | "tray" | "menu";
     const ways: Way[] = ["close button", "tray", "menu"];
 
@@ -1285,9 +1288,9 @@ describe("the mounted app, its drawings and its exit", () => {
         offered = true;
         await pick((item) => item.id === "check-updates");
         await press("Update available", "Install and restart");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
+        expect(dialogs(FILES)[0]!.textContent).toContain(updateText("alpha.md"));
         expect(log.filter((step) => /download|write/.test(step))).toEqual([]);
-        await press(FILES, "Quit");
+        await press(FILES, UPDATE);
         download.resolve(91);
         install.resolve();
         await settleApp();
@@ -2953,7 +2956,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         // The offer that stayed still works, and nothing asks again.
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         download.resolve(91);
         install.resolve();
@@ -3032,7 +3035,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         await openDraft(0, "made meanwhile");
         download.resolve(91);
@@ -3057,13 +3060,13 @@ describe("the mounted app, its drawings and its exit", () => {
           await draw(1, ["one", "last"]);
           await press(OFFER, INSTALL);
           await tried();
-          expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+          expect(dialogs(FILES)[0]!.textContent).toContain(updateText("one.excalidraw"));
           expect(log).not.toContain("download");
         }
 
         it("asks before the download, and does not write the accepted one behind the person", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           expect(log).toContain("download");
           held.clear();
@@ -3086,7 +3089,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         it("an accepted one is saved after all when the download fails", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           held.clear();
           download.reject(new Error("no network"));
@@ -3096,7 +3099,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         it("Cancelar in a question that is open when the install starts writes nothing: the app restarts", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           await leave("tray");
           await tried();
@@ -3135,7 +3138,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         // This question is open when the install starts.
         await leave("tray");
         expect(dialogs(QUESTION)).toHaveLength(1);
@@ -3217,7 +3220,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await vi.advanceTimersByTimeAsync(3_000);
         expect(dialogs(QUESTION)).toHaveLength(1);
         expect(log).not.toContain("exit 0");
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         expect(log).not.toContain("exit 0");
       }, APP_TIMEOUT);

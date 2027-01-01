@@ -4,6 +4,8 @@
 // `@tauri-apps/api/window` or `/tray` there depends on every other suite's
 // mocks of `@tauri-apps/api/core` and `/event`.
 
+import { createEffect, createRoot } from "solid-js";
+import { useLocale } from "@markdraw/i18n/solid";
 import type { Image as TauriImage } from "@tauri-apps/api/image";
 import type {
   Menu as TauriMenu,
@@ -50,6 +52,16 @@ export async function setupTray(deps: TrayDeps): Promise<TrayHandle> {
     runtimeDir,
     appCacheDir,
     listenForTheme: (listener) => listen<TrayTheme>("system-theme-changed", ({ payload }) => listener(payload)),
+    // The first run of the effect is no change of the language.
+    onLocaleChange: (listener) =>
+      createRoot((dispose) => {
+        let first = true;
+        createEffect(useLocale, () => {
+          if (first) first = false;
+          else listener();
+        });
+        return dispose;
+      }),
   });
 }
 

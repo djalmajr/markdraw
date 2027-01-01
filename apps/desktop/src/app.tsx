@@ -205,7 +205,7 @@ import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
-import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
+import { draftQuestion, drawingSaveFailure, quitQuestion, updateQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
 import {
@@ -2249,8 +2249,9 @@ export function App() {
     rootNameOf: folder.getPathName,
     waiting: () => unsavedBack.waiting(),
     disk: folder.documentDisk,
-    ask: async (losses) => {
-      const accepted = await confirm({ ...quitQuestion(losses), variant: "destructive" });
+    ask: async (losses, reason) => {
+      const question = reason === "update" ? updateQuestion(losses) : quitQuestion(losses);
+      const accepted = await confirm({ ...question, variant: "destructive" });
       // The question named a text that only the notice opens.
       if (!accepted) showSafeNotice?.();
       return accepted;

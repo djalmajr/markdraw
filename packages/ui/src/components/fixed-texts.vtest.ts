@@ -258,7 +258,6 @@ const STILL_OPEN: Record<string, string[]> = {
     "Version",
   ],
   "apps/desktop/src/lib/navigation.ts": ["File not found"],
-  "apps/desktop/src/lib/tray.ts": ["Show/Hide", "Open Folder...", "Quit"],
 };
 
 const CARRIES_TEXT = /^(alt|aria-(description|label|placeholder|roledescription|valuetext)|innerText|textContent|text|(\w*(description|heading|hint|label|message|placeholder|title|tooltip)))$/i;

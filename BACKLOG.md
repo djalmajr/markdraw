@@ -38,7 +38,7 @@
 - [x] File System Access API with `webkitdirectory` fallback
 - [x] File tree with recursive directory structure
 - [x] Directory handle persistence in IndexedDB (session restore)
-- [x] Auto-refresh / file watching (polling-based, 2s interval)
+- [x] Reload when the file changes on disk / file watching (polling-based, 2s interval)
 
 ### Chrome Extension
 - [x] Manifest v3 with content scripts for `.adoc`/`.md` URL detection

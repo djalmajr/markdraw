@@ -123,10 +123,10 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
       await expect
         .poll(async () => (await buttonLabels(tauri as never)).split("|"), { timeout: 10_000 })
         .toEqual(
-          expect.arrayContaining(["Atualização automática", "Quebrar tabelas largas", "Buscar na visualização"]),
+          expect.arrayContaining(["Recarregar quando o arquivo mudar no disco", "Quebrar tabelas largas", "Buscar na visualização"]),
         );
       const labels = String(await buttonLabels(tauri as never));
-      for (const en of ["Auto-refresh", "Wrap wide tables", "Find in preview"]) {
+      for (const en of ["Reload when the file changes on disk", "Wrap wide tables", "Find in preview"]) {
         expect(labels.split("|")).not.toContain(en);
       }
     },

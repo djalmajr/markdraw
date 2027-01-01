@@ -162,7 +162,7 @@ describe("toolbars", () => {
   it("the preview toolbar", () => {
     render(() => <ContentBar />);
     followsTheLanguage([
-      ...label("Auto-refresh", "Atualização automática", "Actualización automática"),
+      ...label("Reload when the file changes on disk", "Recarregar quando o arquivo mudar no disco", "Recargar cuando el archivo cambie en el disco"),
       ...label("Wrap wide tables", "Quebrar tabelas largas", "Ajustar tablas anchas"),
       ...label("Find in preview", "Buscar na visualização", "Buscar en la vista previa"),
       ...label("Decrease font size", "Diminuir tamanho da fonte", "Reducir tamaño de la fuente"),
@@ -191,7 +191,7 @@ describe("toolbars", () => {
 
   it.each([
     [ContentBar, "Wrap wide tables", ["Wrap wide tables (no horizontal scroll)", "Quebrar tabelas largas (sem rolagem horizontal)", "Ajustar tablas anchas (sin desplazamiento horizontal)"]],
-    [ContentBar, "Auto-refresh", ["Auto-refresh", "Atualização automática", "Actualización automática"]],
+    [ContentBar, "Reload when the file changes on disk", ["Reload when the file changes on disk", "Recarregar quando o arquivo mudar no disco", "Recargar cuando el archivo cambie en el disco"]],
     [ContentBar, "Find in preview", ["Find in preview", "Buscar na visualização", "Buscar en la vista previa"]],
     [ContentBar, "Decrease font size", ["Decrease font size", "Diminuir tamanho da fonte", "Reducir tamaño de la fuente"]],
     [ContentBar, "Increase font size", ["Increase font size", "Aumentar tamanho da fonte", "Aumentar tamaño de la fuente"]],
@@ -229,6 +229,20 @@ describe("tabs", () => {
       ...both("New Tab", "Nova aba", "Pestaña nueva"),
       ["New Tab", "Nova aba", "Pestaña nueva"],
       ["Move to Other Pane", "Mover para o outro painel", "Mover al otro panel"],
+    ]);
+  });
+
+  it("the hint of a temporary tab follows the language (MRK-224)", () => {
+    const pane = createPaneStore("language-pane");
+    pane.tabs.openTab({ kind: "file", name: "note.md", path: "note.md" }, "root", { preview: true });
+    flush();
+    render(() => (
+      <DragDropProvider>
+        <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={noop} onCloseTab={noop} onNewTab={noop} onMoveToOtherPane={noop} />
+      </DragDropProvider>
+    ));
+    followsTheLanguage([
+      ["Temporary: double-click to keep it open", "Temporária: clique duas vezes para mantê-la aberta", "Temporal: haz doble clic para mantenerla abierta"],
     ]);
   });
 

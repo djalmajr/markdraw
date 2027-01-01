@@ -7,6 +7,7 @@ import type {
 } from "@tauri-apps/api/menu";
 import type { TrayIcon, TrayIconOptions } from "@tauri-apps/api/tray";
 import type { getCurrentWindow } from "@tauri-apps/api/window";
+import * as m from "@markdraw/i18n";
 import type { invoke } from "./chaos-invoke.ts";
 import {
   themeFollower,
@@ -51,6 +52,23 @@ export interface TraySetupRuntime<Item, Menu, Image> extends TrayWindowRuntime {
   runtimeDir: () => Promise<string>;
   appCacheDir: () => Promise<string>;
   listenForTheme: (listener: (theme: TrayTheme) => void) => Promise<() => void | Promise<void>>;
+  /** Calls `listener` when the language of the app changes; returns what stops it. */
+  onLocaleChange: (listener: () => void) => () => void;
+}
+
+/** The texts of the menu of the tray, in the language of the app. */
+export interface TrayMenuTexts {
+  showHide: string;
+  openFolder: string;
+  quit: string;
+}
+
+export function trayMenuTexts(): TrayMenuTexts {
+  return {
+    showHide: m.tray_show_hide(),
+    openFolder: m.command_open_folder(),
+    quit: m.quit_confirm(),
+  };
 }
 
 /** Brings the main window back from the tray, with the focus. */
@@ -89,7 +107,7 @@ function base64ToBytes(base64: string): Uint8Array {
 export const TRAY_ID = "markdraw-tray";
 
 export async function setupTrayWithRuntime<
-  Item extends DisposableResource,
+  Item extends DisposableResource & Pick<TauriMenuItem, "setText">,
   Menu extends DisposableResource,
   Image extends DisposableResource,
 >(deps: TrayDeps, runtime: TraySetupRuntime<Item, Menu, Image>): Promise<TrayHandle> {
@@ -97,6 +115,7 @@ export async function setupTrayWithRuntime<
   const resources: DisposableResource[] = [];
   let themeQueue: Promise<void> = Promise.resolve();
   let unlisten: (() => void | Promise<void>) | undefined;
+  let unlistenLocale: (() => void) | undefined;
   let tray: Awaited<ReturnType<typeof runtime.createTray>> | undefined;
   let disposed = false;
   let symbolic = false;
@@ -124,6 +143,11 @@ export async function setupTrayWithRuntime<
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
+    if (unlistenLocale) {
+      const stop = unlistenLocale;
+      unlistenLocale = undefined;
+      stop();
+    }
     if (unlisten) {
       const stop = unlisten;
       unlisten = undefined;
@@ -164,9 +188,11 @@ export async function setupTrayWithRuntime<
       // the rest of the setup.
     });
 
+    const texts = trayMenuTexts();
+
     const showHide = keep(await runtime.createItem({
       id: "tray-show-hide",
-      text: "Show/Hide",
+      text: texts.showHide,
       action: async () => {
         if (await getCurrentWindow().isVisible()) {
           await deps.hideWindow();
@@ -178,15 +204,23 @@ export async function setupTrayWithRuntime<
 
     const openFolder = keep(await runtime.createItem({
       id: "tray-open-folder",
-      text: "Open Folder...",
+      text: texts.openFolder,
       action: deps.onOpenFolder,
     }));
 
     const quitItem = keep(await runtime.createItem({
       id: "tray-quit",
-      text: "Quit",
+      text: texts.quit,
       action: deps.onQuit,
     }));
+
+    unlistenLocale = runtime.onLocaleChange(() => {
+      if (disposed) return;
+      const next = trayMenuTexts();
+      void showHide.setText(next.showHide).catch(() => {});
+      void openFolder.setText(next.openFolder).catch(() => {});
+      void quitItem.setText(next.quit).catch(() => {});
+    });
 
     const menu = keep(await runtime.createMenu([
       showHide,
