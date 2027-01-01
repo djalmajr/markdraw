@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { setLocale } from "@markdraw/i18n/runtime";
 import type { InvokeArgs } from "./chaos-invoke.ts";
 import { createTrayPreferenceSync, setupTrayWithRuntime, showWindow } from "./tray.ts";
 import type { TrayTheme } from "./tray-icon.ts";
@@ -38,6 +39,10 @@ function fixture(platform = "Linux x86_64") {
   const invalidUpdates: number[] = [];
   const listeners = new Set<(theme: TrayTheme) => void>();
   const errors: unknown[] = [];
+  // Menu labels per item id: what creation sent and what `setText` set after.
+  const itemTexts = new Map<string, { created: string; set: string[] }>();
+  const localeListeners = new Set<() => void>();
+  const localeUnsubs: string[] = [];
   let trayRid: number | undefined;
   let nextRid = 1;
   let available = false;
@@ -112,9 +117,24 @@ function fixture(platform = "Linux x86_64") {
         showHideAction = () => options.action?.("tray-show-hide");
       }
       if (options.id === "tray-quit") quitAction = () => options.action?.("tray-quit");
-      return resource(menus);
+      const item = resource(menus);
+      const id = String(options.id ?? "");
+      let texts = itemTexts.get(id);
+      if (!texts) {
+        texts = { created: options.text, set: [] };
+        itemTexts.set(id, texts);
+      }
+      return {
+        ...item,
+        async setText(text: string) {
+          texts!.set.push(text);
+        },
+      };
     },
-    async createSeparator() { return resource(menus); },
+    async createSeparator() {
+      const item = resource(menus);
+      return { ...item, async setText(_text: string) {} };
+    },
     async createMenu() { return resource(menus); },
     async createImage() { return resource(images); },
     async createTray() {
@@ -154,6 +174,15 @@ function fixture(platform = "Linux x86_64") {
         listeners.delete(listener);
       };
     },
+    onLocale(listener) {
+      listener();
+      localeListeners.add(listener);
+      const key = `locale-${localeListeners.size}-${localeUnsubs.length}`;
+      return () => {
+        localeListeners.delete(listener);
+        localeUnsubs.push(key);
+      };
+    },
   };
 
   const sync = createTrayPreferenceSync({
@@ -185,6 +214,9 @@ function fixture(platform = "Linux x86_64") {
     get shown() { return shown; },
     get commands() { return calls.map((call) => call.command); },
     calls, icons, menus, images, closed, unlistens, invalidUpdates, errors, listeners,
+    itemTexts,
+    get localeListenerCount() { return localeListeners.size; },
+    get localeUnsubs() { return localeUnsubs; },
     failNextSetup() { failNextTray = true; },
     waitForSetupStart() { return (setupPause = pause()).started; },
     releaseSetup() { setupPause?.resume(); },
@@ -207,6 +239,12 @@ function fixture(platform = "Linux x86_64") {
     async themeChange(theme: TrayTheme = "dark") {
       for (const listener of listeners) listener(theme);
       await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    changeLocale() {
+      for (const listener of localeListeners) listener();
+    },
+    textOf(id: string) {
+      return itemTexts.get(id);
     },
   };
 }
@@ -377,6 +415,68 @@ describe("sair pelo tray", () => {
 
     expect(tray.commands.slice(before)).toEqual(["set_dock_visible", "show_main_window", "plugin:window|set_focus"]);
     expect(tray.visible).toBe(true);
+  });
+});
+
+describe("menu do tray no idioma do app (MRK-194)", () => {
+  it("cria os três textos a partir das mensagens, não de literais", async () => {
+    const tray = fixture();
+    await tray.sync.sync(true);
+    expect(tray.itemTexts.get("tray-show-hide")?.created).toBe("Show/Hide");
+    expect(tray.itemTexts.get("tray-open-folder")?.created).toBe("Open Folder…");
+    expect(tray.itemTexts.get("tray-quit")?.created).toBe("Quit");
+  });
+
+  it("troca os textos com o idioma, sem segundo ícone nem novo ciclo", async () => {
+    const tray = fixture();
+    await tray.sync.sync(true);
+    const iconsBefore = tray.count("plugin:tray|new");
+    setLocale("pt-BR");
+    try {
+      tray.changeLocale();
+      expect(tray.itemTexts.get("tray-show-hide")?.set).toEqual(["Mostrar/Ocultar"]);
+      expect(tray.itemTexts.get("tray-open-folder")?.set).toEqual(["Abrir pasta…"]);
+      expect(tray.itemTexts.get("tray-quit")?.set).toEqual(["Sair"]);
+      expect(tray.count("plugin:tray|new")).toBe(iconsBefore);
+    } finally {
+      setLocale("en");
+    }
+  });
+
+  it("fica no idioma novo quando ele muda enquanto o menu é criado", async () => {
+    const tray = fixture();
+    const create = tray.runtime.createItem;
+    tray.runtime.createItem = async (options) => {
+      const item = await create(options);
+      if (options.id === "tray-show-hide") setLocale("pt-BR");
+      return item;
+    };
+    try {
+      await tray.sync.sync(true);
+      const shown = ["tray-show-hide", "tray-open-folder", "tray-quit"].map((id) => {
+        const texts = tray.itemTexts.get(id)!;
+        return texts.set.at(-1) ?? texts.created;
+      });
+      expect(shown).toEqual(["Mostrar/Ocultar", "Abrir pasta…", "Sair"]);
+    } finally {
+      setLocale("en");
+    }
+  });
+
+  it("desliga a escuta do idioma junto com o tray", async () => {
+    const tray = fixture();
+    await tray.sync.sync(true);
+    expect(tray.localeListenerCount).toBe(1);
+    await tray.sync.sync(false);
+    expect(tray.localeUnsubs).toHaveLength(1);
+    expect(tray.localeListenerCount).toBe(0);
+    setLocale("pt-BR");
+    try {
+      tray.changeLocale();
+      expect(tray.itemTexts.get("tray-show-hide")?.set).toEqual([]);
+    } finally {
+      setLocale("en");
+    }
   });
 });
 

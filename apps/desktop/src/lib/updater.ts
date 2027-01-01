@@ -178,6 +178,10 @@ export async function installUpdate(
     if (options.beforeInstall && !(await options.beforeInstall())) {
       setDownloadProgress(null);
       markUpdating(false);
+      await message(m.update_not_installed_unsaved(), {
+        title: "Markdraw",
+        kind: "info",
+      });
       return;
     }
     await update.install();

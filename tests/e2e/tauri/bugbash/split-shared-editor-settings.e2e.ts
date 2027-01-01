@@ -1,7 +1,7 @@
 // Bugbash Split-7 + Split-10 + Split-15 (split-panes explore
 // triage, 2026-12-16, phase 1 static): Show invisibles (Split-7),
 // Wrap text / Show line numbers / Indent settings (Split-10) and
-// Sync scroll / Auto-refresh / font size / font family
+// Sync scroll / Reload when the file changes on disk / font size / font family
 // (Split-15) are shared between split panes — toggling one in a
 // pane flips the other pane's button (and, for indent, its
 // label). Verdict: NOT a defect (global user settings by

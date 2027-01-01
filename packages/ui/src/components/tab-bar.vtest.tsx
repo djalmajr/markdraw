@@ -492,3 +492,46 @@ describe("TabBar drag-disabled aria", () => {
     expect(tab.closest('[aria-disabled="true"]')).toBeNull();
   });
 });
+
+// MRK-224: a tab opened by a single click is temporary, and the person must
+// be able to read that: in the tooltip (sight) and in the accessible
+// description (screen reader), gone once the tab is kept open.
+describe("TabBar — MRK-224: the temporary tab says so", () => {
+  function mountPreviewTab() {
+    const pane = createPaneStore("temp-pane");
+    pane.tabs.openTab({ kind: "file", name: "a.md", path: "a.md" }, "root", { preview: true });
+    flush();
+    const { container } = render(() => (
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} />
+    ));
+    return { pane, container, tab: container.querySelector<HTMLElement>(".tab-bar-item")! };
+  }
+
+  it("points the tab at a hidden hint that says how to keep it", () => {
+    const { container, tab } = mountPreviewTab();
+    const hintId = tab.getAttribute("aria-describedby");
+    expect(hintId).toBeTruthy();
+    const hint = container.querySelector<HTMLElement>(`[id="${hintId}"]`)!;
+    expect(hint.textContent).toBe("Temporary: double-click to keep it open");
+    expect(hint.classList.contains("sr-only")).toBe(true);
+  });
+
+  it("the open tooltip carries the path and the hint", async () => {
+    const { tab } = mountPreviewTab();
+    tab.focus();
+    fireEvent.focusIn(tab);
+    await vi.advanceTimersByTimeAsync(700);
+    flush();
+    expect(document.body.textContent).toContain("root/a.md — Temporary: double-click to keep it open");
+  });
+
+  it("pinning, by the double-click or by the drag, takes the hint away", () => {
+    const { container, tab } = mountPreviewTab();
+    expect(tab.getAttribute("aria-describedby")).toBeTruthy();
+    fireEvent.dblClick(tab);
+    flush();
+    expect(tab.hasAttribute("aria-describedby")).toBe(false);
+    expect(container.querySelector(".sr-only")).toBeNull();
+    expect(container.querySelector(".tab-bar-item")!.hasAttribute("data-preview")).toBe(false);
+  });
+});

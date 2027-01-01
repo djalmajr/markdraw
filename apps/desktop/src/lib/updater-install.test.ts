@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
 import { flush } from "solid-js";
+import { setLocale } from "@markdraw/i18n/runtime";
 
 // Same Resource/Channel stubbing rationale as updater-drain.test.ts.
 mock.module("@tauri-apps/api/core", () => ({
@@ -213,13 +214,30 @@ describe("installUpdate failure recovery", () => {
     messageCalls.length = 0;
     const update = { install, download: async () => {} };
     await installUpdate(update, { beforeInstall: async () => false });
-    expect([installCalls.length, relaunchCalls.length, messageCalls.length]).toEqual([0, 0, 0]);
+    // One message says why: a text that was not saved stopped the install (MRK-224).
+    expect([installCalls.length, relaunchCalls.length, messageCalls.length]).toEqual([0, 0, 1]);
+    expect(messageCalls[0]).toContain("not installed");
     flush();
     expect(useDownloadProgress()).toBeNull();
     expect(isUpdating()).toBe(false);
     await installUpdate(update, { beforeInstall: async () => true });
     expect([installCalls.length, relaunchCalls.length]).toEqual([1, 1]);
   });
+
+  const stopTexts: Record<string, string> = {
+    en: "The update was not installed: there is a draft or a file that was not saved. Save it and try again.",
+    "pt-BR": "A atualização não foi instalada: há um rascunho ou um arquivo que não foi salvo. Salve e tente de novo.",
+    es: "La actualización no se instaló: hay un borrador o un archivo que no se guardó. Guárdalo y vuelve a intentarlo.",
+  };
+  for (const locale of ["en", "pt-BR", "es"] as const) {
+    it(`the stopped-install message is true for a draft and a file in ${locale} (MRK-224)`, async () => {
+      setLocale(locale, { reload: false });
+      messageCalls.length = 0;
+      await installUpdate({ install, download: async () => {} }, { beforeInstall: async () => false });
+      expect(messageCalls).toEqual([stopTexts[locale]]);
+      setLocale("en", { reload: false });
+    });
+  }
 
   it("reports an install that fails after the download, and does not relaunch", async () => {
     relaunchCalls.length = 0;

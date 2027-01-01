@@ -94,6 +94,9 @@ const scene = (id: string) => JSON.stringify({ elements: [{ id, type: "rectangle
 const pause = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 let question: PromiseWithResolvers<boolean>;
+// Why each question was asked, kept apart from `log` so the existing word
+// tables stay untouched (MRK-194).
+let askReasons: string[];
 let dialogOpen: boolean;
 let installing: boolean;
 let dispose: () => void;
@@ -115,7 +118,8 @@ function start() {
         read: async (path) => ({ text: disk.get(path)!, raw: disk.get(path)! }),
         isOurs: () => true, wrote: () => {}, holdBack: () => {}, settled: async () => {}, asking: () => () => {},
       },
-      ask: ({ drafts, files }) => {
+      ask: ({ drafts, files }, reason) => {
+        askReasons.push(reason);
         log.push(`ask ${drafts ? "drafts " : ""}${files.map(({ path }) => path).join()}`.trim());
         return question.promise;
       },
@@ -151,6 +155,7 @@ const settled = () => pause(300);
 
 beforeEach(async () => {
   log = [];
+  askReasons = [];
   disk = new Map([[NOTES, "old"], [DRAWING, scene("one")]]);
   refused = new Set();
   held = undefined;
@@ -300,6 +305,24 @@ describe("the system asks the app to end", () => {
     question.reject(new Error("no question"));
     await app.update(async () => { log.push("download"); });
     expect(log).toEqual(["show", "ask drafts"]);
+  });
+
+  it("the update asks with the update's reason (MRK-194)", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    void app.update(async () => { log.push("download"); });
+    await settled();
+    question.resolve(true);
+    await settled();
+    expect(askReasons).toEqual(["update"]);
+  });
+
+  it("a Quit asks with the quit's reason (MRK-194)", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    void app.quit();
+    await settled();
+    question.resolve(true);
+    await settled();
+    expect(askReasons).toEqual(["quit"]);
   });
 
   it("a Quit of the app that already runs answers the system, and nothing ends twice", async () => {
