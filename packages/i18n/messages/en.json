@@ -488,6 +488,7 @@
   "ai_message_tool_interrupted": "Interrupted",
   "ai_message_terminal_exited_with_code": "exited with code",
   "ai_message_incomplete": "Response stopped before it finished.",
+  "ai_message_incomplete_length": "The response reached the size limit of the model and was cut.",
   "ai_message_failed": "Response failed.",
   "ai_message_checkpoint": "Checkpoint",
   "ai_message_checkpoint_restore": "Restore",
