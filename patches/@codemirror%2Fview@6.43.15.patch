@@ -1,0 +1,28 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index a75cdaf6caef51a98adee80a57536a9ca12a1e85..e146676ca5a42dbb9140faef4432af730738ba49 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -6486,7 +6486,8 @@ class ViewState {
+         if (this.lineGaps.length || this.viewport.to - this.viewport.from > (2000 /* LG.Margin */ << 1))
+             this.updateLineGaps(this.ensureLineGaps(refresh ? [] : this.lineGaps, view));
+         result |= this.computeVisibleRanges();
+-        if (this.mustEnforceCursorAssoc) {
++        // Only with the focus (6.44.3 does the same): in WebKit, a selection in here takes it.
++        if (this.mustEnforceCursorAssoc && view.hasFocus) {
+             this.mustEnforceCursorAssoc = false;
+             // This is done in the read stage, because moving the selection
+             // to a line end is going to trigger a layout anyway, so it
+diff --git a/dist/index.js b/dist/index.js
+index bda68ef32c8741c3c3f85bcf877953496ccf6e20..2f1a99c6ae12f06aa4c993104bb232e46a863dd6 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -6481,7 +6481,8 @@ class ViewState {
+         if (this.lineGaps.length || this.viewport.to - this.viewport.from > (2000 /* LG.Margin */ << 1))
+             this.updateLineGaps(this.ensureLineGaps(refresh ? [] : this.lineGaps, view));
+         result |= this.computeVisibleRanges();
+-        if (this.mustEnforceCursorAssoc) {
++        // Only with the focus (6.44.3 does the same): in WebKit, a selection in here takes it.
++        if (this.mustEnforceCursorAssoc && view.hasFocus) {
+             this.mustEnforceCursorAssoc = false;
+             // This is done in the read stage, because moving the selection
+             // to a line end is going to trigger a layout anyway, so it
