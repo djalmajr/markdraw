@@ -52,8 +52,9 @@ fn give_back() {
 pub fn watch() {
     let looks = || {
         let mut looks = Looks::default();
-        while let Some(now) = resident() {
-            if looks.is_time(now) {
+        loop {
+            // A look that fails once, as with too many files open, does not end the others.
+            if let Some(now) = resident().filter(|now| looks.is_time(*now)) {
                 give_back();
                 looks.gave_back(resident().unwrap_or(now));
             }
