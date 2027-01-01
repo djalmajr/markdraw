@@ -1037,8 +1037,8 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     await ctrl("p", true);
     await settle(50);
     (document.activeElement as HTMLElement).blur();
-    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
-    expect(document.activeElement).toBe(document.body);
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toHaveClass("quick-open-input");
   }, TIMEOUT);
 
   it("Tab goes into a viewer that lost the focus", async () => {
