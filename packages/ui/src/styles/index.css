@@ -367,6 +367,21 @@
 /* Custom caption buttons (minimize/maximize/close). On macOS the native
    `titleBarStyle: Overlay` handles this via traffic lights, so this
    component is only rendered on Windows and Linux. */
+
+/* In the top layer, above the backdrop of every dialog (`bindAboveModals`, MRK-196). With
+   no box of its own, so the buttons keep their fixed place. */
+.win-controls-layer {
+  inset: auto;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: none;
+  color: inherit;
+}
+
 .win-controls {
   position: fixed;
   top: 0;
