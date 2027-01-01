@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, onSettled, createEffect } from "so
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPaletteFocus } from "./palette-focus.tsx";
+import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { PaletteNotice } from "./palette.tsx";
 import type { FindInFilesJump } from "../composables/create-search-state.ts";
 
@@ -220,13 +220,17 @@ export function FindInFiles(props: FindInFilesProps) {
     props.onClose();
   }
 
-  // Document-level Esc capture (mirror of the palette pattern).
+  // Document-level capture: Esc closes from anywhere; Tab goes round inside.
   onSettled(() => {
     function global(event: KeyboardEvent) {
-      if (props.open && event.key === "Escape" && event.target !== inputRef) {
+      if (!props.open) return;
+      if (event.key === "Escape" && event.target !== inputRef) {
         event.preventDefault();
         props.onClose();
+        return;
       }
+      const panel = event.target instanceof Element ? event.target.closest(".find-in-files-panel") : null;
+      if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);
     return () => document.removeEventListener("keydown", global, true);

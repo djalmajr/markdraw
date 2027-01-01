@@ -307,6 +307,7 @@
   "search_ignore_accents": "Ignorar acentos",
   "search_previous": "Anterior",
   "search_next": "Próximo",
+  "pane_document_empty": "Painel vazio",
   "pane_splitter_hint": "Arraste para redimensionar · clique duplo para restaurar",
   "preview_address_held": "Não carregado: este endereço tem uma senha ou chave.",
   "preview_address_load": "Carregar mesmo assim",

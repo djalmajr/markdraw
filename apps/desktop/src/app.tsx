@@ -193,6 +193,7 @@ import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, rou
 import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
+import { ANSWERS_BEHIND_THE_VIEWER, viewerOnScreen } from "@markdraw/ui/components/palette-focus.tsx";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
@@ -259,6 +260,13 @@ const cliHost = createCliHost();
 // skeleton keeps the file well-formed even if the guest never saves.
 const EMPTY_EXCALIDRAW_SCENE =
   '{"type":"excalidraw","version":2,"source":"markdraw","elements":[]}';
+
+/** The accelerator of a menu item never reaches handleKeyDown: it has the same gate. */
+function gatedByViewer<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) => void {
+  return (...args: A) => {
+    if (!viewerOnScreen()) void fn(...args);
+  };
+}
 
 export function App() {
   // AI provider catalog (ai.json merged over builtins). Starts with builtins so
@@ -2338,18 +2346,20 @@ export function App() {
         },
       },
       onCheckForUpdates: gated(() => checkForAppUpdates(false)),
-      onCloseTab: gated(() => {
+      onCloseTab: gated(gatedByViewer(() => {
         const activeTab = tabStore().activeTabId();
         if (activeTab) handleCloseTab(activeTab);
-      }),
-      onEditorMode: gated((m: "edit" | "split" | "preview") => state.setEditorMode(m)),
+      })),
+      onEditorMode: gated(gatedByViewer((m: "edit" | "split" | "preview") => state.setEditorMode(m))),
       onToggleSidebar: gated(() => state.setSidebarVisible((v) => !v)),
       // MRK-80: same single implementation as the toolbar button — front the
       // Outline tab (opening it when closed) instead of only flipping the
       // panel, whose default tab is the AI chat.
       onToggleToc: gated(() => toggleTocPanel(state)),
       onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
-      onFind: gated(() => state.triggerPreviewFind()),
+      // The find of the document would take the keyboard to a field behind a viewer.
+      onFind: gated(gatedByViewer(() => state.triggerPreviewFind())),
+      // Save changes no document, tab or pane: it answers with a viewer open too.
       onSave: gated(saveActiveDocument),
       // Not gated: `quit` itself never opens a question over another dialog.
       onQuit: () => { void leaving.quit(); },
@@ -4314,6 +4324,9 @@ export function App() {
       if (!appShortcutAllowed()) return;
       const isMac = navigator.platform.startsWith("Mac");
       const platform: "mac" | "other" = isMac ? "mac" : "other";
+      // With a viewer on the screen it keeps the keyboard; commands that are
+      // not on the answers list do nothing.
+      const viewerHolds = viewerOnScreen();
 
       // Inline AI-diff review keys are CONTEXTUAL: they take precedence only
       // while a diff is pending (so ⌘N still means "new file" otherwise).
@@ -4321,22 +4334,15 @@ export function App() {
       {
         const diffApi = activeEditorApi();
         const diffMod = isMac ? e.metaKey : e.ctrlKey;
-        if (diffApi?.hasPendingDiffs() && diffMod && !e.shiftKey && !e.altKey) {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            diffApi.keepAllDiffs();
-            return;
+        const diffKey = e.key === "Enter" || e.key === "y" || e.key === "Y" || e.key === "n" || e.key === "N";
+        if (diffApi?.hasPendingDiffs() && diffMod && diffKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          if (!viewerHolds) {
+            if (e.key === "Enter") diffApi.keepAllDiffs();
+            else if (e.key === "y" || e.key === "Y") diffApi.keepNearestDiff();
+            else diffApi.undoNearestDiff();
           }
-          if (e.key === "y" || e.key === "Y") {
-            e.preventDefault();
-            diffApi.keepNearestDiff();
-            return;
-          }
-          if (e.key === "n" || e.key === "N") {
-            e.preventDefault();
-            diffApi.undoNearestDiff();
-            return;
-          }
+          return;
         }
       }
 
@@ -4494,7 +4500,10 @@ export function App() {
       // Single configurable dispatch, with the keys the person chose.
       const shortcut = findShortcut(e, platform, (id) => id in keyCommands);
       if (shortcut) {
-        keyCommands[shortcut.id]!(e);
+        // With the viewer on screen, what does not answer is swallowed whole:
+        // the web view does not do its own thing with the key.
+        if (viewerHolds && !ANSWERS_BEHIND_THE_VIEWER.has(shortcut.id)) e.preventDefault();
+        else keyCommands[shortcut.id]!(e);
         return;
       }
 
@@ -4503,15 +4512,22 @@ export function App() {
       // Cmd/Ctrl+N: new file; Cmd/Ctrl+Shift+N: new folder (inline in the tree).
       if (mod && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
-        if (rootPaths().size === 0) return;
+        if (viewerHolds || rootPaths().size === 0) return;
         startInlineCreate(e.shiftKey ? "folder" : "file");
+        return;
+      }
+      // Ctrl+F: behind a viewer the find stays shut (previewFindMine); the key
+      // is the app's, so the web view does not answer with its own search.
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F") && viewerHolds) {
+        e.preventDefault();
         return;
       }
       // F11: Reader/Zen fallback (the catalog binding ⌘. is handled above). F11
       // is hijacked by macOS Mission Control, so ⌘. is the primary chord.
       if (e.key === "F11" && !mod && !e.shiftKey) {
         e.preventDefault();
-        state.setReaderMode((v) => !v);
+        if (!viewerHolds) state.setReaderMode((v) => !v);
+        return;
       }
     }
 

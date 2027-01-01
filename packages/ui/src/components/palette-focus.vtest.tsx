@@ -11,12 +11,28 @@ import type { PaneManager } from "../composables/create-pane-manager.ts";
 import { ShortcutsHelp } from "./shortcuts-help.tsx";
 import { UpdateAvailableDialog } from "./update-available-dialog.tsx";
 import { SettingsDialog } from "./settings-dialog.tsx";
+import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
+import { ANSWERS_BEHIND_THE_VIEWER } from "./palette-focus.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+
+/** What changes the document, the tabs or the panes, or takes the keyboard to a panel. */
+const DO_NOTHING_BEHIND_THE_VIEWER = new Set([
+  "file.openFolder",
+  "tab.new",
+  "tab.close",
+  "tab.reopen",
+  "tab.next",
+  "tab.prev",
+  "view.splitEditor",
+  "view.toggleReaderMode",
+  "ai.inlineAction",
+  "ai.openChat",
+]);
 
 afterEach(cleanup);
 
@@ -45,14 +61,16 @@ function app(options: { editor?: boolean; names?: boolean; run?: () => void } = 
       <div class="pane-view"><div class="cm-content" tabindex="0" data-testid="other-editor" /></div>
       <div class="pane-view pane-view-active">
         {options.editor !== false && <div class="cm-content" tabindex="0" data-testid="editor" />}
-        <div class="doc-body" data-testid="document">
-          text
-          {options.names && (
-            <>
-              <div class="quick-open-backdrop"><button type="button">Called as a palette</button></div>
-              <ul role="menu" aria-labelledby="opener"><li><button type="button">Called as a menu</button></li></ul>
-            </>
-          )}
+        <div class="content-panels">
+          <div class="content doc-body" role="document" aria-label="Empty pane" tabindex={-1} data-testid="document">
+            text
+            {options.names && (
+              <>
+                <div class="quick-open-backdrop"><button type="button">Called as a palette</button></div>
+                <ul role="menu" aria-labelledby="opener"><li><button type="button">Called as a menu</button></li></ul>
+              </>
+            )}
+          </div>
         </div>
       </div>
       <CommandPalette open={open() === "command"} commands={commands} onClose={close} />
@@ -229,16 +247,31 @@ describe("a press outside a palette", () => {
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Chat" }));
   });
 
-  it("the help keeps the focus where it was, or gives it to the field that was pressed", () => {
-    const [open, setOpen] = createSignal(true);
+  it("the help takes the keyboard, and the backdrop gives it back or goes to the field pressed", async () => {
+    const [open, setOpen] = createSignal(false);
     app();
     render(() => <ShortcutsHelp open={open()} onClose={() => setOpen(false)} />);
     opener().focus();
+    setOpen(true);
+    flush();
+    // The keyboard is where the help is read, on the part that scrolls.
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".shortcuts-help-body")));
+    // Tab goes round inside the help: its body is the only stop.
+    const body = () => document.querySelector<HTMLElement>(".shortcuts-help-body")!;
+    expect(fireEvent.keyDown(body(), { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(body());
+    expect(fireEvent.keyDown(body(), { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(body());
+    // A press on its title leaves the focus with nobody.
+    body().blur();
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(body());
     expect(pressOver(screen.getByTestId("document"))).toBe(false);
     expect(document.querySelector(".shortcuts-help-backdrop")).toBeNull();
     expect(document.activeElement).toBe(opener());
     setOpen(true);
     flush();
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".shortcuts-help-body")));
     pressOver(screen.getByRole("textbox", { name: "Chat" }));
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Chat" }));
   });
@@ -316,6 +349,59 @@ describe("the focus after a dialog that no control of the page opened", () => {
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     press("Escape");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("editor")));
+  });
+});
+
+describe("Tab inside an open palette", () => {
+  it.each(["command", "quick"] as const)(
+    "goes round even when the palette has only its field: %s",
+    async (which) => {
+      const { show } = app();
+      await show(which);
+      // The field is the only stop: the page behind is never reached, in either direction.
+      expect(fireEvent.keyDown(field(), { key: "Tab" })).toBe(false);
+      expect(document.activeElement).toBe(field());
+      expect(fireEvent.keyDown(field(), { key: "Tab", shiftKey: true })).toBe(false);
+      expect(document.activeElement).toBe(field());
+    },
+  );
+
+  it("goes round the field and the button that joined it", async () => {
+    const { show } = app();
+    await show("quick");
+    type("x");
+    const clear = screen.getByRole("button", { name: "Clear search" });
+    // Between the two stops the key is left to the browser.
+    expect(fireEvent.keyDown(field(), { key: "Tab" })).toBe(true);
+    clear.focus();
+    expect(fireEvent.keyDown(clear, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(field());
+    expect(fireEvent.keyDown(field(), { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(clear);
+  });
+});
+
+describe("the document that gets the keyboard names itself", () => {
+  it("the area of a pane with no editor says the pane is empty", async () => {
+    const { show } = app({ editor: false });
+    (document.activeElement as HTMLElement | null)?.blur();
+    await show("quick");
+    press("Escape");
+    const doc = screen.getByTestId("document");
+    expect(document.activeElement).toBe(doc);
+    expect(doc.getAttribute("role")).toBe("document");
+    expect(doc.getAttribute("aria-label")).toBe("Empty pane");
+  });
+});
+
+describe("behind a viewer, the catalog takes a position", () => {
+  // A command made tomorrow that is in neither list must show up here: it
+  // would act behind a viewer without anyone having said it may.
+  it.each(SHORTCUTS.map((s) => s.id))("%s answers or does nothing, never neither", (id) => {
+    const answers = ANSWERS_BEHIND_THE_VIEWER.has(id);
+    const nothing = DO_NOTHING_BEHIND_THE_VIEWER.has(id);
+    expect(answers && nothing, `${id} in both lists`).toBe(false);
+    expect(answers || nothing, `${id} in neither list`).toBe(true);
   });
 });
 

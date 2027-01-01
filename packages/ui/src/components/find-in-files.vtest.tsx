@@ -60,6 +60,23 @@ describe("FindInFiles", () => {
     expect(screen.getAllByRole("option")).toHaveLength(3);
   });
 
+  it("Tab goes round inside the panel: the page behind is not reached", async () => {
+    render(() => (
+      <FindInFiles open rootId="r1" search={makeSearch()} onSelect={() => {}} onClose={() => {}} />
+    ));
+    const input = screen.getByPlaceholderText(/Search in files/i) as HTMLInputElement;
+    const panel = input.closest(".find-in-files-panel")!;
+    const last = panel.querySelectorAll<HTMLElement>("input")[1]!;
+    input.focus();
+    // Stepping between the stops is left to the browser; at the edges the
+    // panel goes round inside itself.
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(last);
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(input);
+  });
+
   it("Enter on the active row calls onSelect with the rootId/path/line tuple", async () => {
     const onSelect = vi.fn();
     render(() => (

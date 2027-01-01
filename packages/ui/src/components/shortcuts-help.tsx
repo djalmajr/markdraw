@@ -1,4 +1,4 @@
-import { For, Show, createMemo, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, onSettled } from "solid-js";
 import { Portal } from "@solidjs/web";
 import {
   SHORTCUTS,
@@ -11,7 +11,7 @@ import {
 import { FIXED_SHORTCUTS } from "@markdraw/core/keybindings.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { fieldUnder } from "./palette-focus.tsx";
+import { createPaletteFocus, keepTabInside } from "./palette-focus.tsx";
 import { keysInForce } from "./palette-keys.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
@@ -52,21 +52,33 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
 
   const grouped = createMemo(() => groupShortcuts([...SHORTCUTS, ...TREE_SHORTCUTS]));
 
+  // The help takes the keyboard as the palettes do and gives it back on close.
+  const focus = createPaletteFocus(() => props.open);
+  let panelRef: HTMLDivElement | undefined;
+  let bodyRef: HTMLDivElement | undefined;
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) queueMicrotask(() => bodyRef?.focus({ preventScroll: true }));
+    },
+  );
+
   function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
     if (event.target !== event.currentTarget) return;
-    // The help never takes the focus: keep the press from dropping it.
-    event.preventDefault();
-    fieldUnder(event, event.currentTarget)?.focus();
+    focus.pressedOutside(event);
     props.onClose();
   }
 
-  // Esc closes from anywhere — input focus is irrelevant here, the modal
-  // has no input. Capture phase so the editor / file tree don't swallow it.
+  // Esc closes from anywhere; Tab goes round inside, its body is the one stop.
+  // Capture phase so the editor / file tree don't swallow the keys.
   onSettled(() => {
     function global(event: KeyboardEvent) {
-      if (props.open && event.key === "Escape") {
+      if (!props.open) return;
+      if (event.key === "Escape") {
         event.preventDefault();
         props.onClose();
+      } else if (event.key === "Tab" && panelRef && bodyRef) {
+        keepTabInside(event, panelRef, [bodyRef]);
       }
     }
     document.addEventListener("keydown", global, true);
@@ -79,6 +91,7 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
         <div class="shortcuts-help-backdrop" onMouseDown={handleBackdropClick}>
           <div
             class="shortcuts-help-panel"
+            ref={panelRef}
             role="dialog"
             aria-label={(useLocale(), m.shortcuts_title())}
           >
@@ -88,7 +101,13 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
                 {platform() === "mac" ? "macOS" : "Windows / Linux"}
               </span>
             </div>
-            <div class="shortcuts-help-body">
+            <div
+              class="shortcuts-help-body"
+              ref={bodyRef}
+              role="region"
+              aria-label={(useLocale(), m.shortcuts_title())}
+              tabindex={0}
+            >
               <For each={[...grouped().keys()]}>
                 {(groupName) => (
                   <section class="shortcuts-help-group">

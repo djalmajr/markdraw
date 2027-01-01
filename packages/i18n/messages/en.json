@@ -307,6 +307,7 @@
   "search_ignore_accents": "Ignore accents",
   "search_previous": "Previous",
   "search_next": "Next",
+  "pane_document_empty": "Empty pane",
   "pane_splitter_hint": "Drag to resize · double-click to reset",
   "preview_address_held": "Not loaded: this address has a password or key in it.",
   "preview_address_load": "Load anyway",

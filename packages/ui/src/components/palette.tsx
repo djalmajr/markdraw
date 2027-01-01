@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPaletteFocus } from "./palette-focus.tsx";
+import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { Button } from "./ui/button.tsx";
 
 export interface PaletteNoticeProps {
@@ -178,15 +178,18 @@ export function Palette<T>(props: PaletteProps<T>) {
     props.onClose();
   }
 
-  // A document-level Esc capture covers the case where focus has drifted
-  // from the input (e.g. the user clicked the backdrop area outside the
-  // panel after picking once and didn't re-focus the input).
+  // A document-level capture covers a drifted focus (a press on the backdrop
+  // area). Esc closes; Tab goes round inside the panel.
   onSettled(() => {
     function global(event: KeyboardEvent) {
-      if (props.open && event.key === "Escape" && event.target !== inputRef) {
+      if (!props.open) return;
+      if (event.key === "Escape" && event.target !== inputRef) {
         event.preventDefault();
         props.onClose();
+        return;
       }
+      const panel = event.target instanceof Element ? event.target.closest(".quick-open-panel") : null;
+      if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);
     return () => document.removeEventListener("keydown", global, true);
