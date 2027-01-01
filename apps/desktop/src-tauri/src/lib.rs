@@ -1154,6 +1154,16 @@ pub fn create_dir_impl(root: &Path, relative: &str) -> Result<(), String> {
     std::fs::create_dir(&target).map_err(|e| e.to_string())
 }
 
+/// A name another program took between the check and the copy is the same
+/// refusal the check gave: the words the person sees do not change.
+fn refuse_taken(error: std::io::Error, refusal: &str) -> String {
+    if error.kind() == ErrorKind::AlreadyExists {
+        refusal.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Copy the file or directory at `from_rel` (inside `src_root`) to `to_rel`
 /// (inside `dst_root`). Works within a single root and across two different
 /// workspace roots. Directories are copied recursively. Validates both
@@ -1164,6 +1174,20 @@ pub fn copy_path_impl(
     from_rel: &str,
     dst_root: &Path,
     to_rel: &str,
+) -> Result<(), String> {
+    copy_path_with(src_root, from_rel, dst_root, to_rel, &|_| ())
+}
+
+/// `copy_path_impl` with one seam for the tests: `before_copy` runs after
+/// the checks and the parent folders, when the destination's name was still
+/// free. A test that puts an entry in the name there is the other program
+/// acting in the moment of the copy.
+fn copy_path_with(
+    src_root: &Path,
+    from_rel: &str,
+    dst_root: &Path,
+    to_rel: &str,
+    before_copy: &dyn Fn(&Path),
 ) -> Result<(), String> {
     let from = src_root.join(from_rel);
     let src_root_canon = std::fs::canonicalize(src_root).map_err(|e| e.to_string())?;
@@ -1182,21 +1206,23 @@ pub fn copy_path_impl(
         return Err("cannot copy a folder into itself".into());
     }
     let to = parent.create()?;
+    before_copy(&to);
 
     if from_canon.is_dir() {
         copy_dir_beside_saves(&from_canon, &to)
     } else {
-        std::fs::copy(&from_canon, &to)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        safe_write::copy_file(&from_canon, &to)
+            .map_err(|e| refuse_taken(e, "destination already exists"))
     }
 }
 
 /// Copy a folder while files in it are saved: the saves do not wait for a copy,
 /// which can take long. A save replaces its file in one step, so each file is
-/// copied whole, with the old text or the new one.
+/// copied whole, with the old text or the new one. Each folder is made with
+/// `create_dir`, so a folder or a link another program put under the name is
+/// an error, and not a folder to copy into.
 fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    std::fs::create_dir(to).map_err(|e| refuse_taken(e, "destination already exists"))?;
     let mut entries = std::collections::BTreeMap::new();
     for listed in safe_write::undisturbed(|| {
         std::fs::read_dir(from)?
@@ -1214,19 +1240,26 @@ fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
         if file_type.is_dir() {
             copy_dir_beside_saves(&source, &dest)?;
         } else {
-            copy_saved_file(&source, &dest).map_err(|e| e.to_string())?;
+            copy_saved_file(&source, &dest)
+                .map_err(|e| refuse_taken(e, "destination already exists"))?;
         }
     }
     Ok(())
 }
 
-/// On Windows the name of a file is free, or refused, for a moment while a save
-/// replaces it.
-fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+/// The file of a folder being copied, made only if its name is free. On
+/// Windows the name of a file is free, or refused, for a moment while a save
+/// replaces it, so a failure is tried again for a moment. `AlreadyExists` is
+/// not that moment: the name belongs to another program, and the answer
+/// comes at once, with no new try. A try that failed in the middle took its
+/// own partial copy away, inside the copy, so the next try finds the name
+/// free again.
+fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempts = if cfg!(windows) { 20 } else { 1 };
     loop {
         attempts -= 1;
-        match std::fs::copy(from, to) {
+        match safe_write::copy_file(from, to) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
             Err(_) if attempts > 0 => std::thread::sleep(Duration::from_millis(5)),
             copied => return copied,
         }
@@ -1271,7 +1304,8 @@ pub fn move_path_impl(
         copy_dir_recursive(&from_canon, &to)?;
         std::fs::remove_dir_all(&from_canon).map_err(|e| e.to_string())
     } else {
-        safe_write::copy_file_flushed(&from_canon, &to).map_err(|e| e.to_string())?;
+        safe_write::copy_file_flushed(&from_canon, &to)
+            .map_err(|e| refuse_taken(e, "destination already exists"))?;
         std::fs::remove_file(&from_canon).map_err(|e| e.to_string())
     }
 }
@@ -1279,21 +1313,35 @@ pub fn move_path_impl(
 /// Recursively copy `from` (a directory) to `to`, creating `to` and mirroring
 /// the subtree. Assumes `to` does not yet exist. Each file is flushed to the
 /// disk before the next, each folder after its children (unix), and a failure
-/// takes away everything this copy made, so the caller can keep the source.
+/// takes away only what this copy made, so the caller can keep the source.
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
-    let mut made = Vec::new();
+    // What this copy made, with the file or folder that was under each name
+    // when it made it.
+    let mut made: Vec<(PathBuf, Option<(u64, u64)>)> = Vec::new();
     let copied = copy_tree(from, to, &mut made);
     if copied.is_err() {
-        for path in made.into_iter().rev() {
+        // Take away only an entry this copy made and nobody touched since:
+        // a name another program took in the meantime, or turned into a
+        // link, stays as that program left it. (A folder this copy made that
+        // another program then changes for a link is out of this slice: the
+        // copy would have to take away what it made under it first.)
+        for (path, identity) in made.into_iter().rev() {
+            if safe_write::entry_identity(&path) != identity {
+                continue;
+            }
             let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir_all(&path));
         }
     }
     copied
 }
 
-fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), String> {
-    std::fs::create_dir(to).map_err(|e| e.to_string())?;
-    made.push(to.to_path_buf());
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    made: &mut Vec<(PathBuf, Option<(u64, u64)>)>,
+) -> Result<(), String> {
+    std::fs::create_dir(to).map_err(|e| refuse_taken(e, "destination already exists"))?;
+    made.push((to.to_path_buf(), safe_write::entry_identity(to)));
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -1301,10 +1349,12 @@ fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), Stri
         if file_type.is_dir() {
             copy_tree(&entry.path(), &dest, made)?;
         } else if file_type.is_file() || file_type.is_symlink() {
-            // A link is copied through: `fs::copy` follows it, and a link
+            // A link is copied through: the copy follows it, and a link
             // to a folder or to nothing is an error, not a skip.
-            safe_write::copy_file_flushed(&entry.path(), &dest).map_err(|e| e.to_string())?;
-            made.push(dest);
+            safe_write::copy_file_flushed(&entry.path(), &dest)
+                .map_err(|e| refuse_taken(e, "destination already exists"))?;
+            let identity = safe_write::entry_identity(&dest);
+            made.push((dest, identity));
         } else {
             return Err(format!(
                 "cannot move {}",
@@ -3431,6 +3481,79 @@ mod tests {
         fs::write(dir.path().join("b.md"), b"y").unwrap();
         let err = copy_path_impl(dir.path(), "a.md", dir.path(), "b.md").unwrap_err();
         assert_eq!(err, "destination already exists");
+    }
+
+    /// The other program took the name in the moment between the check and
+    /// the copy: the same refusal, and its entry — a file, a link, a folder
+    /// — stays as it made it, with no copy written into it or through it.
+    #[test]
+    fn a_copy_refuses_a_name_taken_in_the_moment_of_the_copy() {
+        for kind in ["file", "link", "folder"] {
+            let dir = tempdir().unwrap();
+            fs::write(dir.path().join("note.md"), b"the copy").unwrap();
+            fs::write(dir.path().join("outside.md"), b"made elsewhere").unwrap();
+            let dest = dir.path().join("out.md");
+            let take = |path: &Path| match kind {
+                "file" => fs::write(path, b"made elsewhere").unwrap(),
+                "link" => crate::test_links::link_file(dir.path().join("outside.md"), path),
+                "folder" => fs::create_dir(path).unwrap(),
+                other => unreachable!("{other}"),
+            };
+            let err =
+                copy_path_with(dir.path(), "note.md", dir.path(), "out.md", &take).unwrap_err();
+            assert_eq!(err, "destination already exists", "{kind}");
+            match kind {
+                "file" | "link" => {
+                    assert_eq!(fs::read(&dest).unwrap(), b"made elsewhere", "{kind}")
+                }
+                "folder" => assert!(dest.is_dir()),
+                _ => {}
+            }
+        }
+    }
+
+    /// The same moment, with a folder being copied: the copy refuses the
+    /// folder another program made and does not write into it.
+    #[test]
+    fn a_folder_copy_refuses_a_name_taken_in_the_moment_of_the_copy() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        fs::write(dir.path().join("docs/note.md"), b"note").unwrap();
+        let take = |path: &Path| {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("made.md"), b"made").unwrap();
+        };
+        let err = copy_path_with(dir.path(), "docs", dir.path(), "copy", &take).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert_eq!(fs::read(dir.path().join("copy/made.md")).unwrap(), b"made");
+        assert!(!dir.path().join("copy/note.md").exists());
+    }
+
+    /// The place of the copy already holds a folder, or a link to one: the
+    /// copy refuses it, where the folder of before was taken as the place
+    /// to copy into.
+    #[test]
+    fn a_folder_copy_does_not_write_into_a_folder_that_is_there() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/note.md"), b"note").unwrap();
+        fs::create_dir(dir.path().join("dest")).unwrap();
+        fs::write(dir.path().join("dest/theirs.md"), b"theirs").unwrap();
+        let err =
+            copy_dir_beside_saves(&dir.path().join("src"), &dir.path().join("dest")).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert_eq!(
+            fs::read(dir.path().join("dest/theirs.md")).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(fs::read_dir(dir.path().join("dest")).unwrap().count(), 1);
+        crate::test_links::link_dir(dir.path().join("dest"), dir.path().join("alias"));
+        let err =
+            copy_dir_beside_saves(&dir.path().join("src"), &dir.path().join("alias")).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert!(fs::symlink_metadata(dir.path().join("alias"))
+            .unwrap()
+            .is_symlink());
     }
 
     #[test]
