@@ -4090,14 +4090,35 @@ mark.quick-open-hit {
   flex: 1 1 auto;
 }
 
-/* The areas that take the keyboard show the sign the app has for it, in both
-   themes, never with a click. It is drawn on the part that does not scroll:
-   the outline of the scroll container itself would leave the screen. */
-.pane-view .content-panels:has(.content:focus-visible:not(:where(.doc-body *))),
-.pane-view .content-panels:focus-visible,
-.shortcuts-help-panel:has(.shortcuts-help-body:focus-visible:not(:where(.doc-body *))) {
-  outline: 1px solid hsl(var(--ring));
-  outline-offset: -1px;
+/* The areas that the keyboard reached show the sign the app has for it, in both
+   themes, until a click. It is drawn on the part that does not scroll: on the
+   scroll container itself it would leave the screen. In a pane it is a layer of
+   its own, because the panels would cover an outline. Never on paper. */
+.pane-view .content-panels {
+  position: relative;
+}
+
+.pane-view .content-panels:focus,
+.pane-view .content:focus:not(:where(.doc-body *)),
+.shortcuts-help-body:focus:not(:where(.doc-body *)) {
+  outline: none;
+}
+
+@media screen {
+  .pane-view .content-panels:has(.content[data-keyboard-focus]:focus:not(:where(.doc-body *)))::after,
+  .pane-view .content-panels[data-keyboard-focus]:focus::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    border: 1px solid hsl(var(--ring));
+    pointer-events: none;
+  }
+
+  .shortcuts-help-panel:has(.shortcuts-help-body[data-keyboard-focus]:focus:not(:where(.doc-body *))) {
+    outline: 1px solid hsl(var(--ring));
+    outline-offset: -1px;
+  }
 }
 
 .shortcuts-help-group {
