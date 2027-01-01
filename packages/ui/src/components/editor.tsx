@@ -24,6 +24,7 @@ import {
 } from "@codemirror/language";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
 import { closestInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { onEscapeLeft } from "./selection-popover.tsx";
 import { asciidoc } from "../lib/adoc-language.ts";
 
@@ -729,7 +730,7 @@ export function Editor(props: EditorProps) {
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || isInputMethodKey(e)) return;
 
       const active = document.activeElement as HTMLElement | null;
       // The keys are of THIS pane's editor, not of any pane that has one

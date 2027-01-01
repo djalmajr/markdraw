@@ -81,6 +81,27 @@ describe("FindInFiles", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it("leaves the Enter and Escape of an input method to the word, and takes the next Enter (MRK-245)", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(() => (
+      <FindInFiles open rootId="r1" search={makeSearch()} onSelect={onSelect} onClose={onClose} />
+    ));
+    const input = screen.getByPlaceholderText(/Search in files/i) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "かな" } });
+    flush();
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
   it("Enter on the active row calls onSelect with the rootId/path/line tuple", async () => {
     const onSelect = vi.fn();
     render(() => (

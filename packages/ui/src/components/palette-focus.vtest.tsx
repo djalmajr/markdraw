@@ -415,6 +415,7 @@ describe("a Tab that is not for the palette", () => {
     ["Alt+Tab", { altKey: true }],
     ["Meta+Tab", { metaKey: true }],
     ["the Tab of an input method that composes", { isComposing: true }],
+    ["the Tab of an input method that just ended, at keyCode 229", { keyCode: 229 }],
   ])("is left alone: %s", async (_what, init) => {
     const { show } = app();
     await show("quick");

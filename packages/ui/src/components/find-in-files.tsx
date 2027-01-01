@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onSettled, createEffect } from "so
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { PaletteNotice } from "./palette.tsx";
 import type { FindInFilesJump } from "../composables/create-search-state.ts";
@@ -191,6 +192,7 @@ export function FindInFiles(props: FindInFilesProps) {
   );
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (isInputMethodKey(event)) return;
     const length = results().length;
     switch (event.key) {
       case "Escape":

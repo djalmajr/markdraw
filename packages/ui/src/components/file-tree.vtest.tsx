@@ -1698,6 +1698,23 @@ describe("FileTree inline rename with the same name in two folders", () => {
     expect(document.activeElement).toBe(tree.nav);
   });
 
+  it("the Enter and Escape of an input method do not end the name edit, the next Enter does (MRK-245)", async () => {
+    const tree = mountTwoFolders();
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    const name = typeName("かき");
+    fireEvent.keyDown(name, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(name, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(name, { key: "Process", keyCode: 229 });
+    await settle();
+    // The word is still being written: the edit holds the row and the text.
+    expect(tree.editing()).toEqual(["inner:README.md"]);
+    expect(tree.onRename).not.toHaveBeenCalled();
+    fireEvent.keyDown(name, { key: "Enter" });
+    await settle();
+    expect(tree.onRename.mock.calls.map(([, , renamed]) => renamed)).toEqual(["かき"]);
+  });
+
   it("losing the focus renames only the edited file", async () => {
     const tree = mountTwoFolders();
     startRename.F2(tree, tree.row("inner", "README.md"));
@@ -3969,6 +3986,14 @@ describe("from the filter of the tree to its list with the keyboard (MRK-423)", 
         document.activeElement!.dispatchEvent(ev);
         flush();
       },
+      /** WebKit sends the last key after the composition ended: isComposing
+       *  is false there, and only keyCode 229 says whose key it is (MRK-245). */
+      pressEnded: (key: string) => {
+        const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "keyCode", { value: 229 });
+        document.activeElement!.dispatchEvent(ev);
+        flush();
+      },
       inField: () => document.activeElement === t.input(),
     };
   }
@@ -4139,6 +4164,15 @@ describe("from the filter of the tree to its list with the keyboard (MRK-423)", 
       expect(t.inField(), `${key} while composing stayed in the field`).toBe(true);
       expect(t.marked()).toBeUndefined();
       expect(t.opened()).toEqual([]);
+    }
+    // The same keys as WebKit sends them after the composition ended, at
+    // keyCode 229 (MRK-245): still not answered.
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      t.pressEnded(key);
+      expect(t.inField(), `${key} at keyCode 229 stayed in the field`).toBe(true);
+      expect(t.marked()).toBeUndefined();
+      expect(t.opened()).toEqual([]);
+      expect(t.input().value).toBe("read");
     }
     // Escape, as today: the text clears and the field leaves the focus.
     t.press("Escape");

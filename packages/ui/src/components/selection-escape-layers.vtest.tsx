@@ -282,6 +282,25 @@ describe("Escape with something over \"Add to chat\"", () => {
     expect(behind(view)).toEqual({ button: false, selected: [8, 8], bars: [true, true] });
   });
 
+  it("the Escape of a word being written, at keyCode 229, is not for the layers; the next Escape is (MRK-245)", async () => {
+    const view = current = await mount();
+    await palette({ findInFilesOpen: true })(view);
+    flush();
+    await waitFor(() => { flush(); expect(one(".find-in-files-panel"), "the layer is open").toBeTruthy(); });
+    await settle();
+    // WebKit sends the last key after the composition ended: isComposing is
+    // already false, and only keyCode 229 says whose key it is.
+    const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "keyCode", { value: 229 });
+    (document.activeElement ?? document.body).dispatchEvent(ev);
+    flush();
+    await settle();
+    expect(one(".find-in-files-panel"), "the word kept its Escape").toBeTruthy();
+    expect(behind(view)).toEqual(UNTOUCHED);
+    await escape();
+    await waitFor(() => { flush(); expect(one(".find-in-files-panel"), "the next Escape is answered").toBeNull(); });
+  });
+
   /** A layer of the library listens on the window, and only since it opened. */
   const FLOATING = ["a menu of the bar of a pane", "the menu of a file in the tree", "the menu of a chat tab", "the history of the chats",
     "the models of the chat", "the hint of a button", "a question", "an enlarged image", "an enlarged diagram"];

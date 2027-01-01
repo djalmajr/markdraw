@@ -73,6 +73,29 @@ describe("CreateRow", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves the Enter and Escape of an input method to the word, and takes the next Enter (MRK-245)", () => {
+    const onCommit = vi.fn();
+    const onCancel = vi.fn();
+    const { container } = render(() => (
+      <CreateRow kind="file" indent={8} icon={<span />} onCommit={onCommit} onCancel={onCancel} />
+    ));
+    const input = container.querySelector<HTMLInputElement>(".tree-create-input")!;
+    fireEvent.input(input, { target: { value: "かき" } });
+    flush();
+    // The Enter and Escape of a word being written, in both shapes the engines
+    // give them: mid composition, and WebKit's last key at keyCode 229.
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    // The next Enter is the person's: the row commits the name.
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onCommit).toHaveBeenCalledWith("かき");
+  });
+
   it("uses a distinct placeholder for file vs folder", () => {
     // Render one at a time and unmount between — two un-interacted create
     // inputs in the DOM at once would ping-pong focus (each reclaims it on

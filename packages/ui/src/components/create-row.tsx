@@ -6,6 +6,7 @@ import IconFile from "~icons/lucide/file";
 import IconFolder from "~icons/lucide/folder";
 import type { CreatingAt } from "../composables/create-app-state.ts";
 import { useApp } from "../context/app-context.tsx";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { createNameField, type NameField, nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
 
 interface CreateRowProps {
@@ -134,6 +135,7 @@ export function CreateRow(props: CreateRowProps) {
   function onKeyDown(e: KeyboardEvent) {
     e.stopPropagation();
     interacted = true;
+    if (isInputMethodKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       commit();

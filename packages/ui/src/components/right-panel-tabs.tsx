@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, createEffect, onCleanup, untrack }
 import type { JSX } from "@solidjs/web";
 import { PointerSensor } from "@dnd-kit/dom";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { useDragOperation, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import IconCircleQuestionMark from "~icons/lucide/circle-question-mark";
 import IconPin from "~icons/lucide/pin";
@@ -476,6 +477,7 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (isInputMethodKey(e)) return;
                 if (e.key === "Enter") commitRename();
                 else if (e.key === "Escape") setEditingId(null);
               }}

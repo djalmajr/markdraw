@@ -63,6 +63,7 @@ import { AiMessage } from "./ai-message.tsx";
 import { AiPlan, type AiPlanItemModel } from "./ai-plan.tsx";
 import { PillPicker } from "./pill-picker.tsx";
 import { decoded, isExternalLink } from "../lib/html-fragment.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 /** A workspace entry offered by the @-mention autocomplete. `kind: "dir"`
  *  marks a folder (or a workspace root — `path: ""`) whose mention attaches a
@@ -1316,6 +1317,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
+    if (isInputMethodKey(e)) return;
     // Enter kept down is one Enter: it neither chooses twice nor sends.
     if (e.key === "Enter" && !e.shiftKey && e.repeat) {
       e.preventDefault();
