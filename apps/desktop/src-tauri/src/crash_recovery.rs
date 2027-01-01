@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::safe_write::{
-    copy_file_flushed, entry_identity, not_allowed, parse, with_suffix, NEW, OLD,
+    copy_file_flushed, entry_identity, not_allowed, parse, rename_new, with_suffix, NEW, OLD,
 };
 
 /// The pair found, and where its document belongs. All paths are absolute.
@@ -222,8 +222,13 @@ pub fn confirm(found: Vec<CrashRecovery>) -> Vec<CrashRecovery> {
 /// Move `from` to `to` without ever replacing a file that is there. A
 /// hard link refuses to make a second name for an existing file, and
 /// removing the first name leaves the content under `to`. Where the disk
-/// has no links, the plain rename is used after looking once more: a
-/// document created meanwhile is then an error, not an overwrite.
+/// has no links, `rename_new` asks the system to take the name only when
+/// it is free (and looks, then renames, on a system that does not know
+/// the exclusive request): a document created meanwhile is then an error,
+/// not an overwrite. The hard link stays the first choice: a first name
+/// that does not go away (another program has it open) is no failure,
+/// because the content is already under `to`; `rename_new` would answer
+/// the refusal instead.
 /// A first name that does not go away (another program has it open) is no
 /// failure: the content is under `to`, and a save cleans the folder later.
 fn rename_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -233,12 +238,7 @@ fn rename_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
-        Err(error) if no_links(&error) => {
-            if fs::symlink_metadata(to).is_ok() {
-                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
-            }
-            fs::rename(from, to)
-        }
+        Err(error) if no_links(&error) => rename_new(from, to),
         Err(error) => Err(error),
     }
 }

@@ -6,7 +6,7 @@ import { fileManagerKind } from "./utils.ts";
  */
 
 /** `invalid` is the answer of `isEntryName`; the others come from the disk. */
-export type NameRefusalReason = "exists" | "file-in-path" | "invalid" | "not-accepted" | "outside" | "too-long" | "denied" | "failed";
+export type NameRefusalReason = "exists" | "file-in-path" | "invalid" | "not-accepted" | "outside" | "too-long" | "denied" | "failed" | "gone";
 
 /** Why a file or folder did not get the name that was asked for. */
 export class NameRefusal extends Error {
@@ -42,6 +42,9 @@ export function isEntryName(name: string, { path = false } = {}): boolean {
 /** The sentences of our own backend (apps/desktop/src-tauri/src/lib.rs), whole:
  *  a system can use the same words for something else. */
 const BACKEND_SENTENCES: [RegExp, NameRefusalReason][] = [
+  // `file_queue::GONE`: the file was renamed, moved or deleted by an
+  // earlier operation, so this rename/move/delete changed nothing.
+  [/^The file was renamed, moved or deleted before it was saved$/, "gone"],
   [/^(file|directory|destination) already exists$/, "exists"],
   [/^invalid (path|file name|directory name|destination)$/, "not-accepted"],
   [/ escapes workspace root$/, "outside"],
