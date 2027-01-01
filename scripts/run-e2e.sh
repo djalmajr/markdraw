@@ -71,6 +71,8 @@ export MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e
 # password service (gnome-keyring crashes under the suite's page reloads).
 export MARKDRAW_KEYRING_STORE=memory
 
+. scripts/e2e-indexes.sh
+
 mkdir -p .tmp
 LOG_DIR="$(mktemp -d "$PWD/.tmp/e2e-run-XXXXXX")"
 DEV_LOG="$LOG_DIR/dev.log"
@@ -347,6 +349,9 @@ cleanup() {
       fi
     fi
   fi
+  if [ "$teardown_failed" = 0 ]; then
+    clear_e2e_indexes
+  fi
   if [ "${E2E_KEEP_LOGS:-0}" != "1" ]; then
     rm -rf "$LOG_DIR"
   else
@@ -389,10 +394,11 @@ if [ "$(uname -s)" = Linux ]; then
   export GTK_MODULES="$LOG_DIR/libkeep-focus.so"
 fi
 
+hold_e2e_indexes
 echo "▶ Spawning isolated tauri dev (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite $VITE_PORT, logs: $DEV_LOG)"
 # dev.sh execs `tauri` directly; put the desktop app's node_modules/.bin on
 # PATH (what `bun run dev:app` would do) so it resolves without the wrapper.
-(cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" bash scripts/dev.sh --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1) &
+(cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" bash scripts/dev.sh --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1 9>&-) &
 DEV_PID=$!
 DEV_STARTTIME="$(proc_starttime "$DEV_PID")"
 

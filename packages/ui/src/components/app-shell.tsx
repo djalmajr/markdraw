@@ -377,7 +377,9 @@ interface AppShellProps {
    *  the actual cross-pane open + close orchestration. */
   onMoveTab?: (tabId: string, fromPaneIndex: number) => void;
   /** The "Split editor" button, when the host has more to do than open or close
-   *  the second pane. */
+   *  the second pane. Without it, the default opens or closes the second pane
+   *  and, opening, shows the document of the pane in use in it (MRK-207) by
+   *  `onLoadFile`, as a click in the tree would open it there. */
   onToggleSplit?: () => void;
 
   // Platform-specific content (extension: FileAccessWarning wrapper)
@@ -1117,9 +1119,21 @@ export function AppShell(props: AppShellProps) {
                 : props.onToggleSplit ?? (() => {
                     if (s.paneManager.panes().length > 1) {
                       s.paneManager.collapseRightPane();
-                    } else {
-                      s.paneManager.splitFromActive();
+                      return;
                     }
+                    // MRK-207: the new pane shows the document of the pane in use,
+                    // opened through `onLoadFile` as a click in the tree would open
+                    // it there. A draft has no file and an empty tab has nothing to
+                    // show: with them the new pane stays empty, as before.
+                    const source = s.paneManager.activePane();
+                    const file = source.selectedFile();
+                    const rootId = source.selectedRootId();
+                    const tab = source.tabs.getActiveTab();
+                    const openable = file?.kind === "file" && !!file.path && !!rootId
+                      && !file.path.startsWith("scratch://")
+                      && tab !== undefined && !tab.needsLoad && tab.filePath === file.path;
+                    s.paneManager.splitFromActive();
+                    if (openable) props.onLoadFile(file!, rootId!);
                   })
             }
             supportsPreview={s.canPreview()}

@@ -25,6 +25,9 @@ coverage:
   - `packages/ui/src/composables/desktop-drawing-panes.vtest.ts`
   - `tests/e2e/tauri/draft-without-a-folder.e2e.ts`
   - `packages/ui/src/components/desktop-open-document.vtest.tsx`
+  - `packages/ui/src/components/desktop-split-opens-document.vtest.tsx`
+  - `packages/ui/src/components/app-shell-split-opens-document.vtest.tsx`
+  - `tests/e2e/tauri/bugbash/split-editor-empty-pane.e2e.ts`
   - `tests/e2e/tauri/split-typing-after-focus-shortcut.e2e.ts`
   - `tests/e2e/tauri/bugbash/split-find-bars-open-in-both-panes.e2e.ts`
   - `packages/ui/src/components/pane-view-find-two-panes.vtest.tsx`
@@ -50,7 +53,7 @@ files:
 Comparar ou editar dois arquivos lado a lado.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. Na barra de ferramentas, **clicar em "Split editor"** (ou pressionar `Ctrl+\`) → o segundo painel aparece.
+1. Na barra de ferramentas, **clicar em "Split editor"** (ou pressionar `Ctrl+\`, ou escolher "Split Editor" na paleta) → o segundo painel aparece e abre nele o documento que o painel em uso mostrava, como um clique na árvore o abriria ali (MRK-207): com o mesmo texto, no mesmo modo de visualização e no mesmo lugar de leitura. O que estava digitado e ainda não tinha ido para o disco é salvo antes da cópia abrir; um arquivo que o disco não aceita abre com o texto do disco, e o painel de origem continua avisando disso. Um arquivo com imagem, PDF ou desenho também se copia: o desenho mostra nos dois painéis a mesma tela, e um traço dado em um deles aparece nos dois. O painel novo fica ativo e recebe o próximo clique da árvore. A cópia é o lugar de pré-visualização daquele painel: um clique simples em outro arquivo toma o lugar dela, e o que for fixado ou editado fica. Com um rascunho (ainda sem arquivo), uma aba vazia ou um documento ainda não lido no painel em uso, o painel novo aparece vazio, com "Select a file".
 2. **Abrir outro arquivo no segundo painel** → cada painel tem abas e modos próprios.
 3. **Pressionar `Ctrl+1` e `Ctrl+2`** (ou escolher "Focus First Pane" e "Focus Second Pane" na paleta) → o painel fica ativo e o teclado vai para o documento dele: em "Edit" e "Edit & Preview", o que se digita em seguida entra nesse documento; em "Preview", o foco fica na prévia, e nunca no editor escondido. Vale também com o foco na árvore, no chat ou em um campo de busca. Um painel vazio, ou com imagem, PDF, desenho ou página HTML, recebe o foco no próprio painel. Se o documento ainda carrega, o editor recebe o teclado quando o texto chega, a não ser que a pessoa já tenha ido para outro lugar. Com uma paleta, "Settings" ou o visualizador de imagem ou de diagrama aberto, o teclado continua ali e vai para o painel escolhido quando ele fecha, também quando a pessoa escolhe um comando na paleta, a não ser que o próprio comando leve o foco para outro lugar. Um menu aberto fecha, e o painel recebe o teclado.
 4. No menu da aba, **clicar em "Move to Other Pane"** → a aba se move para o outro painel, com o texto, o modo e as edições que dá para desfazer. Um rascunho, ainda sem arquivo, também se move, com os traços, no caso de um desenho: ele nunca está nos dois painéis. Se o outro painel já tem o arquivo, não aparece uma segunda aba dele: a que está lá vai para a tela. Se só uma das duas tinha edição não salva, o texto dela fica; se as duas tinham edições diferentes, ficam as duas abas.

@@ -136,7 +136,7 @@ async function openBoth(screen: TauriTestFixtures["screen"]): Promise<void> {
   await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
   await screen.getByRole("tab", "Edit & Preview").tap();
 
-  // Split: pane 2 opens empty and active.
+  // Split: pane 2 opens with notes.md (MRK-207) and is active.
   await screen.getByRole("button", /split editor/i).tap();
   await nav.getByText("guide.adoc").tap();
   await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();

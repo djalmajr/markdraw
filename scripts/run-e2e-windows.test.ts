@@ -259,7 +259,7 @@ function planOfTheScript(env: Record<string, string>) {
   const script = "scripts/run-e2e.sh";
   const settings = piece(script, /^cd "\$\(dirname "\$0"\)\/\.\."\n([\s\S]*?)^mkdir -p \.tmp$/m);
   const extra = piece(script, /^(EXTRA_CONFIG=\(\)\n[\s\S]*?^fi)$/m);
-  const toDev = piece(script, /^\(cd apps\/desktop && PATH=\S+ bash scripts\/dev\.sh (.*) >"\$DEV_LOG" 2>&1\) &$/m);
+  const toDev = piece(script, /^\(cd apps\/desktop && PATH=\S+ bash scripts\/dev\.sh (.*) >"\$DEV_LOG" 2>&1 9>&-\) &$/m);
   const toTauri = piece("apps/desktop/scripts/dev.sh", /^exec tauri (.*)$/m);
   const names = [...exportsOf(script), ...exportsOf("apps/desktop/scripts/dev.sh")];
   const { stdout, stderr, exitCode } = Bun.spawnSync(

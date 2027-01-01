@@ -481,10 +481,9 @@ export function formatUnsavedTabList(tabs: readonly UnsavedTab[]): string {
  *  - F2 [scratch-scene-unsaved]: `extraUnsaved` lists scene-only scratches;
  *    `onScratchClosed` drops the scene of every closed scratch, as the
  *    single Close does; "Save and close" leaves a listed scratch open.
- *  - F3 [close-all-reopen]: `reopenHistory` false (Close All) closes through
- *    the store WITHOUT the reopen history (baseline closeAllTabs semantics);
- *    true (Close Others / Close to the Right) keeps `closeTabs`'s history,
- *    as at baseline.
+ *  - F3 [close-all-reopen]: every close goes through `closeTabs`, so the
+ *    closed tabs enter the reopen history (MRK-208): after a Close All,
+ *    Ctrl+Shift+T returns the closed file tabs, one by one.
  *  - F4 [duplicate-name-list]: the host's `confirm` renders the list with
  *    formatUnsavedTabList (one entry per file, duplicates labelled). */
 export interface PaneTabsCloseOptions {
@@ -510,8 +509,6 @@ export interface PaneTabsCloseOptions {
   extraUnsaved?: (tab: TabState) => boolean;
   /** F2: a closed scratch tab — the host drops what only memory held. */
   onScratchClosed?: (tab: TabState) => void;
-  /** F3: Close All bypasses the reopen history; the other actions keep it. */
-  reopenHistory: boolean;
   confirm: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">;
   reportSaveFailure: (error: unknown, tab: UnsavedTab) => void;
   /** See `UnsavedCloseGesture.disk`. */
@@ -585,10 +582,9 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
       const scratches = closeable
         .map((id) => opts.originPane.tabs.getTab(id))
         .filter((tab): tab is TabState => tab !== undefined && opts.isDestinationless(tab));
-      // F3: Close All never enters the reopen history; the other actions
-      // keep what the store did at baseline.
-      if (opts.reopenHistory) opts.originPane.tabs.closeTabs(closeable, { discard });
-      else opts.originPane.tabs.closeTabsWithoutReopen(closeable);
+      // MRK-208: every bulk close feeds the reopen history; the store decides
+      // what each record can hold.
+      opts.originPane.tabs.closeTabs(closeable, { discard });
       for (const tab of scratches) opts.onScratchClosed?.(tab);
     },
   });

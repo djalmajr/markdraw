@@ -11,7 +11,7 @@ import {
 import { FIXED_SHORTCUTS } from "@markdraw/core/keybindings.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPaletteFocus, keepTabInside } from "./palette-focus.tsx";
+import { createPaletteFocus, focusInPlace, keepTabInside } from "./palette-focus.tsx";
 import { keysInForce } from "./palette-keys.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
@@ -59,7 +59,7 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
   createEffect(
     () => props.open,
     (open) => {
-      if (open) queueMicrotask(() => bodyRef?.focus({ preventScroll: true }));
+      if (open) queueMicrotask(() => { if (bodyRef) focusInPlace(bodyRef); });
     },
   );
 

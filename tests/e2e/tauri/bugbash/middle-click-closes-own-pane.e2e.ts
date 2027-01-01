@@ -104,7 +104,8 @@ describe("bugbash MRK-137 middle-click closes in its own pane", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       // Pane 1 holds notes.md; pane 2 (active after the split) holds
-      // README.md and the same notes.md. Double taps pin the tabs.
+      // README.md and the same notes.md. Double taps pin the tabs; the copy
+      // that the split opens is a preview, and README.md takes its place.
       await nav.getByText("notes.md").doubleTap();
       await expect
         .poll(() => summary(tauri), { timeout: 10_000 })
