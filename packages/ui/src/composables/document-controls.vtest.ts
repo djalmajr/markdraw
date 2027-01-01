@@ -299,7 +299,8 @@ describe("the keys", () => {
     await press("p", document.body, { ctrlKey: true, code: "KeyP" });
     expect(document.activeElement!.className).toContain("quick-open-input");
     await press("Escape");
-    expect(document.activeElement).toBe(documentAt(1));
+    expect(document.activeElement).toBe(documentAt(1).closest(".content"));
+    expect(document.activeElement).toHaveAttribute("aria-label", "1.md");
   }, TIMEOUT);
 });
 

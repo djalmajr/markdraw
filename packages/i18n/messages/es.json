@@ -309,6 +309,7 @@
   "search_ignore_accents": "Ignorar acentos",
   "search_previous": "Anterior",
   "search_next": "Siguiente",
+  "pane_document_empty": "Panel vacío",
   "pane_splitter_hint": "Arrastra para cambiar el tamaño · doble clic para restablecer",
   "preview_address_held": "No se cargó: esta dirección tiene una contraseña o clave.",
   "preview_address_load": "Cargar de todos modos",

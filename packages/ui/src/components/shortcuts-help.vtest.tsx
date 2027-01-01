@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { ShortcutsHelp } from "./shortcuts-help.tsx";
 
 // ShortcutsHelp uses <Portal> like QuickOpen — query through `screen`.
@@ -34,6 +34,15 @@ describe("ShortcutsHelp", () => {
     const otherKbds = Array.from(otherView.baseElement.querySelectorAll<HTMLElement>("kbd"));
     expect(otherKbds.some((el) => el.textContent === "Ctrl")).toBe(true);
     expect(otherKbds.some((el) => el.textContent === "⌘")).toBe(false);
+  });
+
+  it("opens with the keyboard on the part of the help that scrolls", async () => {
+    render(() => <ShortcutsHelp open onClose={() => {}} platform="mac" />);
+    const body = await screen.findByRole("region", { name: "Keyboard shortcuts" });
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    // Keys scroll the element that has the focus: it is the one that scrolls.
+    expect(body.getAttribute("tabindex")).toBe("0");
+    expect(body.classList.contains("shortcuts-help-body")).toBe(true);
   });
 
   it("Escape calls onClose", () => {

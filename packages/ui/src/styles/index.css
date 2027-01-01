@@ -4085,6 +4085,16 @@ mark.quick-open-hit {
   flex: 1 1 auto;
 }
 
+/* The areas that take the keyboard show the sign the app has for it, in both
+   themes, never with a click. It is drawn on the part that does not scroll:
+   the outline of the scroll container itself would leave the screen. */
+.pane-view .content-panels:has(.content:focus-visible:not(:where(.doc-body *))),
+.pane-view .content-panels:focus-visible,
+.shortcuts-help-panel:has(.shortcuts-help-body:focus-visible:not(:where(.doc-body *))) {
+  outline: 1px solid hsl(var(--ring));
+  outline-offset: -1px;
+}
+
 .shortcuts-help-group {
   margin-top: 18px;
   padding-top: 18px;

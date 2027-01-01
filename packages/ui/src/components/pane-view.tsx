@@ -16,7 +16,7 @@ import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
 import type { FocusablePane } from "./pane-focus.ts";
-import { moveFocus } from "./palette-focus.tsx";
+import { moveFocus, viewerOnScreen } from "./palette-focus.tsx";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { FindInFilesJump } from "../composables/create-search-state.ts";
 import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
@@ -291,6 +291,16 @@ export function PaneView(props: PaneViewProps) {
     });
   }
   const isReading = () => pane().loading() || !!pane().tabs.getActiveTab?.()?.needsLoad;
+  /** What the area of the document says it shows: the file's name, or that the
+   *  pane is empty. The `document` role is only on what takes the keyboard, so
+   *  a screen reader says the name once. */
+  function documentLabel(): string {
+    return pane().selectedFile()?.name ?? (useLocale(), m.pane_document_empty());
+  }
+  /** With a text preview in the pane, its scroll container (`.content`) is
+   *  what takes the keyboard; without one, it is `.content-panels` itself. */
+  const hasTextPreview = () =>
+    !isMedia() && !isExcalidraw() && !isUnsupported() && editorMode() !== "edit";
   /** The keyboard came while the document was still on its way. */
   let focusWaits = false;
   /** Where the keyboard goes in this pane: the editor on the screen, else the
@@ -306,7 +316,6 @@ export function PaneView(props: PaneViewProps) {
     const text = previewPanelRef?.isConnected ? previewPanelRef.querySelector<HTMLElement>(".content") : null;
     const target = text ?? contentPanelsRef;
     target.tabIndex = -1;
-    target.style.outline = "none"; // the active pane has its own mark
     return target;
   }
   (pane() as FocusablePane).focusTarget = focusTarget;
@@ -522,8 +531,10 @@ export function PaneView(props: PaneViewProps) {
   );
 
   /** Whether the Ctrl+F pressed now is of this pane (MRK-73): the focus is on
-   *  its preview, or it is on no panel and this is the pane in use. */
+   *  its preview, or it is on no panel and this is the pane in use. Not while
+   *  a viewer is open: its field would take the keyboard from behind it. */
   const previewFindMine = () => {
+    if (viewerOnScreen()) return false;
     const active = document.activeElement;
     if (active && previewPanelRef?.contains(active)) return true;
     return s.paneManager.activePane() === pane();
@@ -917,7 +928,13 @@ export function PaneView(props: PaneViewProps) {
           <PaneNotice notice={shown()} announce={announcesNotice()} onFocusLost={focusText} />
         )}
       </Show>
-      <div class="content-panels" ref={contentPanelsRef}>
+      <div
+        class="content-panels"
+        ref={contentPanelsRef}
+        role={hasTextPreview() ? undefined : "document"}
+        aria-label={hasTextPreview() ? undefined : (useLocale(), documentLabel())}
+        tabindex={hasTextPreview() ? undefined : -1}
+      >
         <Show when={isExcalidraw()}>
           <div class="preview-panel">
             {renderDrawing(pane().selectedFile()!, docRootId()!)}
@@ -1116,7 +1133,12 @@ export function PaneView(props: PaneViewProps) {
                 }}
               />
             </Show>
-            <div class="content">
+            <div
+              class="content"
+              role="document"
+              aria-label={(useLocale(), documentLabel())}
+              tabindex={-1}
+            >
               {props.contentWrapper
                 ? props.contentWrapper(defaultContent())
                 : defaultContent()}
