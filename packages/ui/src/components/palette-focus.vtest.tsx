@@ -1,4 +1,6 @@
 import { createSignal, flush } from "solid-js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { Command } from "@markdraw/core/command-palette.ts";
@@ -436,6 +438,84 @@ describe("the document that gets the keyboard names itself", () => {
     expect(document.activeElement).toBe(doc);
     expect(doc.getAttribute("role")).toBe("document");
     expect(doc.getAttribute("aria-label")).toBe("Empty pane");
+  });
+});
+
+describe("the sign of the focus", () => {
+  const css = readFileSync(join(import.meta.dirname, "../styles/index.css"), "utf8");
+  /** In the app, the area that scrolls holds the article and is not the article. */
+  function area(): HTMLElement {
+    const target = screen.getByTestId("document");
+    target.classList.remove("doc-body");
+    return target;
+  }
+  /** The parts that the style draws the sign on now. */
+  function shown(): string[] {
+    const rules = Array.from(css.matchAll(/([^{}]*\[data-keyboard-focus\][^{}]*)\{[^}]*1px solid hsl\(var\(--ring\)\)/g), (rule) => rule[1]!);
+    expect(rules).toHaveLength(2);
+    return rules.flatMap((rule) => Array.from(document.querySelectorAll(rule.replaceAll("::after", "")), (el) => el.className));
+  }
+
+  it("a pane that gets the keyboard shows it after a key, also after a click, until the next click", () => {
+    app({ editor: false });
+    const target = area();
+    const manager = { panes: () => [{ focusTarget: () => target }], setActivePane: () => {} } as unknown as PaneManager;
+    fireEvent.pointerDown(target);
+    focusPane(manager, 0);
+    expect(document.activeElement).toBe(target);
+    expect(shown()).toEqual([]);
+    for (let again = 0; again < 2; again += 1) {
+      fireEvent.keyDown(target, { key: "Control" });
+      expect(shown()).toEqual([]);
+      focusPane(manager, 0);
+      expect(shown()).toEqual(["content-panels"]);
+      fireEvent.pointerDown(target);
+      expect(document.activeElement).toBe(target);
+      expect(shown()).toEqual([]);
+    }
+  });
+
+  it("an empty pane shows it too, and not when the keyboard is elsewhere", () => {
+    app({ editor: false });
+    const target = document.querySelector<HTMLElement>(".content-panels")!;
+    target.tabIndex = -1;
+    const manager = { panes: () => [{ focusTarget: () => target }], setActivePane: () => {} } as unknown as PaneManager;
+    fireEvent.keyDown(document.body, { key: "Control" });
+    focusPane(manager, 0);
+    expect(shown()).toEqual(["content-panels"]);
+    opener().focus();
+    expect(shown()).toEqual([]);
+    focusPane(manager, 0);
+    expect(shown()).toEqual(["content-panels"]);
+    fireEvent.pointerDown(target);
+    expect(document.activeElement).toBe(target);
+    expect(shown()).toEqual([]);
+  });
+
+  it("the help shows it when a key opened it, and not when a click did", async () => {
+    const [open, setOpen] = createSignal(false);
+    app();
+    render(() => <ShortcutsHelp open={open()} onClose={() => setOpen(false)} />);
+    for (const key of [false, true]) {
+      if (key) fireEvent.keyDown(opener(), { key: "/", ctrlKey: true });
+      else fireEvent.pointerDown(opener());
+      setOpen(true);
+      flush();
+      await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".shortcuts-help-body")));
+      expect(shown()).toEqual(key ? [document.querySelector(".shortcuts-help-panel")!.className] : []);
+      setOpen(false);
+      flush();
+    }
+  });
+
+  it("the document shows it when a key closed what was over it", async () => {
+    const { show } = app({ editor: false });
+    const target = area();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await show("quick");
+    press("Escape");
+    expect(document.activeElement).toBe(target);
+    expect(shown()).toEqual(["content-panels"]);
   });
 });
 

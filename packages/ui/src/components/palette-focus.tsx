@@ -21,11 +21,31 @@ function rememberOrigin(): Element | null {
   return currentOrigin();
 }
 
+const KEYBOARD_FOCUS = "data-keyboard-focus";
+
+/** The last thing the person did was on the keyboard. `:focus-visible` cannot tell:
+ *  for a focus given by code, the browser looks at how the focus of before came. */
+let byKeyboard = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", () => { byKeyboard = true; }, true);
+  window.addEventListener("pointerdown", () => {
+    byKeyboard = false;
+    for (const el of document.querySelectorAll(`[${KEYBOARD_FOCUS}]`)) el.removeAttribute(KEYBOARD_FOCUS);
+  }, true);
+}
+
+/** Gives the focus without a scroll. The style shows it where the keyboard brought
+ *  it, until the next press of the mouse. */
+export function focusInPlace(target: HTMLElement): void {
+  target.toggleAttribute(KEYBOARD_FOCUS, byKeyboard);
+  target.focus({ preventScroll: true });
+}
+
 function putFocus(target: HTMLElement): void {
   // The editor puts its own caret back; the browser would start from the top.
   const editor = target.matches(".cm-content") ? EditorView.findFromDOM(target) : null;
   if (editor) editor.focus();
-  else target.focus({ preventScroll: true });
+  else focusInPlace(target);
 }
 
 function isNowhere(active: Element | null): boolean {
@@ -129,7 +149,8 @@ function giveBack(origin: Element | null): void {
     putFocus(place);
     if (document.activeElement === place) return;
   }
-  documentKeyboardTarget()?.focus({ preventScroll: true });
+  const target = documentKeyboardTarget();
+  if (target) focusInPlace(target);
 }
 
 /** Is this the last layer that opened? One under it does not take the keyboard. */
