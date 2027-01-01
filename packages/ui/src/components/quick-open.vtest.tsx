@@ -279,6 +279,20 @@ describe("Quick Open row meta stays folder-only on a path match (MRK-95)", () =>
     expect(guideMarks).toHaveLength(1);
     expect(guideMarks[0]?.textContent).toBe("s");
   });
+
+  it("a name with its accents apart has the whole letter marked", () => {
+    render(() => (
+      <QuickOpen open files={[f("r1", "alpha", "cafe\u0301/intro.adoc"), f("r1", "alpha", "src/pa\u0303o.md")]} onSelect={() => {}} onClose={() => {}} />
+    ));
+    const input = screen.getByPlaceholderText(/Type a file name/i);
+    const marked = (query: string) => {
+      fireEvent.input(input, { target: { value: query } });
+      flush();
+      return [...document.querySelectorAll("mark.quick-open-hit")].map((mark) => mark.textContent);
+    };
+    expect(marked("\u00e9")).toEqual(["\u00e9"]);
+    expect(marked("\u00e3o.md")).toEqual(["\u00e3o.md"]);
+  });
 });
 
 // MRK-96 (Q5): the Quick Open file source honours the tree's "Show All

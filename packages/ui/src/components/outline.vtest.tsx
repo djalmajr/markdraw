@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { convertAdoc } from "@markdraw/core/asciidoc.ts";
 import { convertMarkdown } from "@markdraw/core/markdown.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
+import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { sanitizeHtml } from "../lib/html-fragment.ts";
 import { AppShell } from "./app-shell.tsx";
@@ -313,41 +314,46 @@ describe("O2/O3: outline built from rendered headings", () => {
   });
 });
 
-// MRK-121-4: walking the history changes the document of the pane through the
-// same surface a tree click uses (the preview slot). The outline must show the titles of the document
-// that arrives, in each direction and in each pane.
-describe("O7: the outline follows the document across history navigation", () => {
-  it("back and forward over the preview slot swap the titles both ways", async () => {
+// MRK-121-4, with the real history of the app.
+describe("O7: the outline follows Go back and Go forward", () => {
+  it("in each pane, over its own history", async () => {
     const { state, open, outlineState } = mountShell();
-    const pane = state.paneManager.activePane();
-    await open(pane, "a.md", "# Alpha\n\ntext\n");
-    expect(outlineState().list).toEqual(["Alpha"]);
-    await open(pane, "b.md", "# Beta\n\ntext\n");
-    expect(outlineState().list).toEqual(["Beta"]);
-    // "Go back" to a.md: the host reopens it in the preview slot.
-    await open(pane, "a.md", "# Alpha\n\ntext\n");
-    expect(outlineState().list).toEqual(["Alpha"]);
-    // "Go forward" returns to b.md.
-    await open(pane, "b.md", "# Beta\n\ntext\n");
-    expect(outlineState().list).toEqual(["Beta"]);
-  });
+    const TEXT: Record<string, string> = { "a.md": "# Alpha\n", "b.md": "# Beta\n", "c.md": "# Gamma\n", "d.md": "# Delta\n" };
+    const entryOf = (name: string) => ({ kind: "file" as const, name, path: name });
+    state.setRoots(new Map([["/vault", { id: "/vault", name: "vault", collapsed: false, entries: Object.keys(TEXT).map(entryOf) }]]));
+    const load = (entry: { name: string }) => open(state.paneManager.activePane(), entry.name, TEXT[entry.name]!);
+    const nav = createNavigation({
+      state,
+      rootPaths: () => new Map([["/vault", "/vault"]]),
+      loadFileContent: load,
+      onOpenFile: load,
+      tabStore: () => state.paneManager.activePane().tabs,
+      onActivateTab: (id) => { state.paneManager.activePane().tabs.activateTab(id); },
+    });
+    const visit = async (name: string) => {
+      await load({ name });
+      state.pushNavHistory({ entry: entryOf(name), rootId: "/vault" });
+      flush();
+    };
+    const walk = async (step: () => void) => {
+      step();
+      await settle();
+      return outlineState().list;
+    };
 
-  it("a second pane walks its own history, and the outline follows the focus", async () => {
-    const { state, open, outlineState } = mountShell();
-    const first = state.paneManager.activePane();
-    await open(first, "a.md", "# Alpha\n");
-    const second = state.paneManager.splitFromActive()!;
-    await open(second, "c.md", "# Gamma\n");
-    expect(outlineState().list).toEqual(["Gamma"]);
-    await open(second, "d.md", "# Delta\n");
-    expect(outlineState().list).toEqual(["Delta"]);
-    await open(second, "c.md", "# Gamma\n");
-    expect(outlineState().list).toEqual(["Gamma"]);
-    await open(second, "d.md", "# Delta\n");
-    expect(outlineState().list).toEqual(["Delta"]);
-    // The other pane keeps the outline of its own document.
-    state.paneManager.setActivePane(0);
-    await settle();
-    expect(outlineState().list).toEqual(["Alpha"]);
+    await visit("a.md");
+    await visit("b.md");
+    expect(outlineState().list).toEqual(["Beta"]);
+    expect(await walk(nav.handleGoBack)).toEqual(["Alpha"]);
+    expect(await walk(nav.handleGoForward)).toEqual(["Beta"]);
+
+    state.paneManager.splitFromActive();
+    flush();
+    await visit("c.md");
+    await visit("d.md");
+    expect(await walk(nav.handleGoBack)).toEqual(["Gamma"]);
+    expect(await walk(nav.handleGoForward)).toEqual(["Delta"]);
+    // The other pane keeps the one of its own document.
+    expect(await walk(() => state.paneManager.setActivePane(0))).toEqual(["Beta"]);
   });
 });

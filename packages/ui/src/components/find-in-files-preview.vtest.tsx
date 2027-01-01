@@ -334,6 +334,17 @@ describe("MRK-419 S3: the jump waits for the page of that document", () => {
     expect(marks()).toEqual(["needle", "needle", "needle"]);
   });
 
+  it("the jump only reads the tabs: a write there is refused by Solid, with an error", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const view = mount([NOTES, REPEATED], ["/r"]);
+    await view.showModal([matchFor(REPEATED, 2, 5)]);
+    await view.chooseRow(2);
+    await settled();
+    expect(current()).toBe("beta needle two");
+    expect(errors.mock.calls.flat().map(String).filter((said) => said.includes("REACTIVE_WRITE_IN_OWNED_SCOPE"))).toEqual([]);
+    errors.mockRestore();
+  });
+
   it("another document that comes in between does not pay the jump", async () => {
     const view = mount([NOTES, REPEATED], ["/r"]);
     view.holdContent();
