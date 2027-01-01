@@ -2,8 +2,9 @@
 //!
 //! The text is the text of the page: Rust does not read what is in it, and never deletes
 //! a chat by itself. What the page cannot understand it sets aside before it writes over it.
-//! Only the webview `main` may call these commands, nothing is read or written through a
-//! link, and no error has a path of the person in it.
+//! Only the webview `main` may call these commands, and no error has a path of the person
+//! in it. A link in the place of the folder, or of a chat, is refused. One above the folder
+//! is the choice of the person, who can keep the data of the app on another disk.
 use std::{fs, io::ErrorKind, path::PathBuf};
 use tauri::{Manager, Runtime};
 
@@ -46,19 +47,6 @@ fn name_ok(name: &str) -> bool {
     }
 }
 
-/// One chat file the page can read, and the names of those it cannot.
-#[derive(serde::Serialize)]
-pub(crate) struct ChatFile {
-    pub name: String,
-    pub text: String,
-}
-
-#[derive(Default, serde::Serialize)]
-pub(crate) struct ChatFiles {
-    pub files: Vec<ChatFile>,
-    pub unreadable: Vec<String>,
-}
-
 /// `<app_data_dir>/chats`.
 fn folder_of<R: Runtime, M: Manager<R>>(manager: &M) -> Result<PathBuf, String> {
     let dir = manager.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -73,62 +61,55 @@ fn only_main<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
     Ok(())
 }
 
-/// Every chat file, and the names of those that are there and cannot be read
-/// (no permission, not UTF-8, larger than 32 MB, a link, a folder). No folder
-/// yet is an empty answer; a read creates nothing and changes nothing. A name
-/// that is not a chat name — a set-aside, a leftover of a cut save, anything a
-/// person put there — is not a chat and is answered by nothing.
-pub(crate) fn read_at(folder: &std::path::Path) -> Result<ChatFiles, String> {
+/// The names of the chats that are there, whether their files can be read or not. No
+/// folder yet is an empty answer; this creates nothing and changes nothing. What has no
+/// name of a chat (a set-aside, a leftover of a cut save, anything that a person put
+/// there) is not one. A listing that stops in the middle is an error: the page would take
+/// a chat that is missing in it for one that does not exist.
+pub(crate) fn list_at(folder: &std::path::Path) -> Result<Vec<String>, String> {
     match fs::symlink_metadata(folder) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ChatFiles::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.to_string()),
         Ok(found) if found.is_symlink() => return Err(FOLDER_LINK.to_owned()),
         Ok(found) if !found.is_dir() => return Err(NOT_FOLDER.to_owned()),
         Ok(_) => {}
     }
-    let listing = match fs::read_dir(folder) {
-        Ok(listing) => listing,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ChatFiles::default()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut answer = ChatFiles::default();
-    for entry in listing.flatten() {
-        let Some(full) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some(stem) = full.strip_suffix(SUFFIX).map(str::to_owned) else {
-            continue;
-        };
-        if !name_ok(&stem) {
-            continue;
-        }
-        let path = folder.join(&full);
-        // What the file is, before reading anything: a link is never read
-        // through, an oversized one is never read, one gone by now is no chat
-        // to answer.
-        let can_read = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => false,
-            Ok(found) if found.is_symlink() => false,
-            Ok(found) if !found.is_file() => false,
-            Ok(found) if found.len() > MAX_BYTES => false,
-            Ok(_) => true,
-        };
-        if !can_read {
-            answer.unreadable.push(stem);
-            continue;
-        }
-        match fs::read_to_string(&path) {
-            Ok(text) => answer.files.push(ChatFile { name: stem, text }),
-            // Gone in the middle of the read: no chat to answer.
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            // No permission, not UTF-8: the name still came.
-            Err(_) => answer.unreadable.push(stem),
+    let mut names = vec![];
+    for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let file = entry.map_err(|e| e.to_string())?.file_name();
+        let name = file.to_str().and_then(|file| file.strip_suffix(SUFFIX));
+        names.extend(name.filter(|name| name_ok(name)).map(str::to_owned));
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// The text of one chat, or nothing when it is not there. One at a time: all of them in
+/// one answer can be more than the page is able to take. A file that cannot be read (no
+/// permission, not UTF-8, larger than 32 MB, a link, a folder) is an error, so the page
+/// does not take it for an empty one.
+pub(crate) fn read_at(folder: &std::path::Path, name: &str) -> Result<Option<String>, String> {
+    if !name_ok(name) {
+        return Err(BAD_NAME.to_owned());
+    }
+    let path = chat_file(folder, name);
+    for (path, link) in [(folder, FOLDER_LINK), (path.as_path(), FILE_LINK)] {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+            Ok(found) if found.is_symlink() => return Err(link.to_owned()),
+            Ok(found) if found.is_file() && found.len() > MAX_BYTES => {
+                return Err(TOO_LARGE.to_owned())
+            }
+            Ok(_) => {}
         }
     }
-    answer.files.sort_by(|a, b| a.name.cmp(&b.name));
-    answer.unreadable.sort();
-    Ok(answer)
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        // Gone in the middle of the read.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The folder, there and 0700, or made so. A folder that is a link is an
@@ -225,7 +206,7 @@ pub(crate) async fn delete_at(folder: PathBuf, place: Place, name: String) -> Re
 /// free `n`, never over another: the page calls this before it writes over a
 /// file it could not understand. A file that is not there is a success, for
 /// there is nothing to set aside; a link is set aside by its name, as a
-/// rename does not write through it. `read_at` does not answer these names.
+/// rename does not write through it. `list_at` does not answer these names.
 pub(crate) async fn set_aside_at(
     folder: PathBuf,
     place: Place,
@@ -261,12 +242,24 @@ pub(crate) async fn set_aside_at(
 }
 
 #[tauri::command]
-pub(crate) async fn chats_read<R: Runtime>(
+pub(crate) async fn chats_list<R: Runtime>(
     webview: tauri::Webview<R>,
-) -> Result<ChatFiles, String> {
+) -> Result<Vec<String>, String> {
     only_main(&webview)?;
     let folder = folder_of(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || read_at(&folder))
+    tauri::async_runtime::spawn_blocking(move || list_at(&folder))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn chats_read<R: Runtime>(
+    webview: tauri::Webview<R>,
+    name: String,
+) -> Result<Option<String>, String> {
+    only_main(&webview)?;
+    let folder = folder_of(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || read_at(&folder, &name))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -360,6 +353,29 @@ mod tests {
         block(set_aside_at(folder.to_path_buf(), place, name.to_owned()))
     }
 
+    /// What a page that lists the chats and reads each one has in the end.
+    #[derive(Default)]
+    struct ChatFiles {
+        files: Vec<ChatFile>,
+        unreadable: Vec<String>,
+    }
+
+    struct ChatFile {
+        name: String,
+        text: String,
+    }
+
+    fn read_all(folder: &std::path::Path) -> Result<ChatFiles, String> {
+        let mut answer = ChatFiles::default();
+        for name in list_at(folder)? {
+            match read_at(folder, &name) {
+                Ok(text) => answer.files.push(ChatFile { name, text: text.expect("it is listed") }),
+                Err(_) => answer.unreadable.push(name),
+            }
+        }
+        Ok(answer)
+    }
+
     fn names_of(answer: &ChatFiles) -> Vec<String> {
         answer.files.iter().map(|f| f.name.clone()).collect()
     }
@@ -435,7 +451,7 @@ mod tests {
     fn no_folder_yet_is_an_empty_answer_and_a_read_creates_nothing() {
         let dir = tempdir().unwrap();
         let folder = folder_of(dir.path());
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert!(
             answer.files.is_empty() && answer.unreadable.is_empty(),
             "empty answer"
@@ -461,7 +477,7 @@ mod tests {
             .write(true)
             .open(path_of(&folder, "chat-d"))
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(32 * 1024 * 1024 + 1)
             .unwrap();
         // A folder wearing a chat's name cannot be read as text.
         fs::create_dir(path_of(&folder, "chat-dir")).unwrap();
@@ -472,7 +488,7 @@ mod tests {
         fs::write(folder.join("chat-z.set-aside-1.json"), "x").unwrap();
         fs::write(folder.join("notes.txt"), "x").unwrap();
 
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert_eq!(
             names_of(&answer),
             ["chat-a", "chat-e"],
@@ -495,15 +511,15 @@ mod tests {
             .write(true)
             .open(path_of(&folder, "chat-big"))
             .unwrap()
-            .set_len(MAX_BYTES)
+            .set_len(32 * 1024 * 1024)
             .unwrap();
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert_eq!(
             names_of(&answer),
             ["chat-big"],
             "the limit itself is readable"
         );
-        assert_eq!(answer.files[0].text.len(), MAX_BYTES as usize);
+        assert_eq!(answer.files[0].text.len(), 32 * 1024 * 1024);
     }
 
     #[test]
@@ -515,7 +531,7 @@ mod tests {
         let real = dir.path().join("elsewhere.txt");
         fs::write(&real, "SECRET").unwrap();
         std::os::unix::fs::symlink(&real, path_of(&folder, "chat-l")).unwrap();
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert!(answer.files.is_empty(), "nothing came through the link");
         assert_eq!(answer.unreadable, ["chat-l"]);
     }
@@ -535,7 +551,7 @@ mod tests {
             five_megabytes.as_str(),
         ] {
             write(&folder, "chat-round", text).unwrap();
-            let answer = read_at(&folder).unwrap();
+            let answer = read_all(&folder).unwrap();
             assert_eq!(names_of(&answer), ["chat-round"]);
             assert_eq!(answer.files[0].text, text, "round trip");
             // The oracle: the file on the disk, read without the code under test.
@@ -591,7 +607,8 @@ mod tests {
             write(&folder, "chat-x", "x").err(),
             delete(&folder, "chat-x").err(),
             set_aside(&folder, "chat-x").err(),
-            read_at(&folder).err(),
+            list_at(&folder).err(),
+            read_at(&folder, "chat-x").err(),
         ];
         for error in errors
             .into_iter()
@@ -667,11 +684,11 @@ mod tests {
             "chat-mid".to_owned(),
             "new".to_owned(),
         ));
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert_eq!(answer.files[0].text, "old", "the write had not come yet");
         drop(blocker);
         finish(later).unwrap();
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert_eq!(answer.files[0].text, "new");
     }
 
@@ -722,7 +739,7 @@ mod tests {
         write(&folder, "chat-gone", "x").unwrap();
         delete(&folder, "chat-gone").unwrap();
         assert!(!path_of(&folder, "chat-gone").exists());
-        assert_eq!(names_of(&read_at(&folder).unwrap()), Vec::<String>::new());
+        assert_eq!(names_of(&read_all(&folder).unwrap()), Vec::<String>::new());
     }
 
     #[test]
@@ -827,7 +844,7 @@ mod tests {
         let folder = folder_of(dir.path());
         write(&folder, "chat-side", "x").unwrap();
         set_aside(&folder, "chat-side").unwrap();
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert!(
             answer.files.is_empty() && answer.unreadable.is_empty(),
             "not listed"
@@ -921,6 +938,7 @@ mod tests {
                 ("write", write(&folder, name, "x").err()),
                 ("delete", delete(&folder, name).err()),
                 ("set-aside", set_aside(&folder, name).err()),
+                ("read", read_at(&folder, name).err()),
             ] {
                 if answer.as_deref() != Some("bad chat name") {
                     refusals.push(format!("{what} `{name}`"));
@@ -939,7 +957,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let folder = folder_of(dir.path());
         write(&folder, "index", "the index").unwrap();
-        let answer = read_at(&folder).unwrap();
+        let answer = read_all(&folder).unwrap();
         assert_eq!(names_of(&answer), ["index"]);
         assert_eq!(
             fs::read_to_string(path_of(&folder, "index")).unwrap(),
@@ -1001,6 +1019,7 @@ mod tests {
             context.config_mut().identifier = dir.path().to_str().unwrap().to_owned();
             let app = mock_builder()
                 .invoke_handler(crate::file_queue::in_order(tauri::generate_handler![
+                    chats_list,
                     chats_read,
                     chats_write,
                     chats_delete,
@@ -1071,11 +1090,13 @@ mod tests {
         let page = Page::new();
         page.write("chat-1", "one").get().unwrap();
         page.write("index", "{}").get().unwrap();
-        let read = || page.call(&page.main, "chats_read", json!({})).get().unwrap();
-        let chat = |name: &str, text: &str| json!({ "name": name, "text": text });
-        assert_eq!(read(), json!({ "files": [chat("chat-1", "one"), chat("index", "{}")], "unreadable": [] }));
+        let list = || page.call(&page.main, "chats_list", json!({})).get().unwrap();
+        let read = |name: &str| page.named("chats_read", name).get().unwrap();
+        assert_eq!(list(), json!(["chat-1", "index"]));
+        assert_eq!((read("chat-1"), read("index")), (json!("one"), json!("{}")));
         page.named("chats_delete", "chat-1").get().unwrap();
-        assert_eq!(read(), json!({ "files": [chat("index", "{}")], "unreadable": [] }));
+        assert_eq!(list(), json!(["index"]));
+        assert_eq!(read("chat-1"), json!(null));
     }
 
     /// The page does not wait for one call before the next one.
@@ -1121,6 +1142,7 @@ mod tests {
                 page.write(name, "x"),
                 page.named("chats_delete", name),
                 page.named("chats_set_aside", name),
+                page.named("chats_read", name),
             ] {
                 assert_eq!(call.get().unwrap_err(), BAD_NAME, "{name}");
             }
@@ -1132,7 +1154,7 @@ mod tests {
     fn only_the_main_webview_may_reach_the_chats() {
         let page = Page::new();
         page.write("chat-1", "mine").get().unwrap();
-        for command in ["chats_read", "chats_write", "chats_delete", "chats_set_aside"] {
+        for command in ["chats_list", "chats_read", "chats_write", "chats_delete", "chats_set_aside"] {
             let asked = page.call(&page.other, command, json!({ "name": "chat-1", "text": "theirs" }));
             assert_eq!(asked.get().unwrap_err(), NOT_MAIN, "{command}");
         }
@@ -1145,11 +1167,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let folder = folder_of(dir.path());
         write(&folder, "chat-1", "old").unwrap();
-        let most = "x".repeat(MAX_BYTES as usize);
+        let most = "x".repeat(32 * 1024 * 1024);
         assert_eq!(write(&folder, "chat-1", &format!("{most}x")).unwrap_err(), TOO_LARGE);
         assert_eq!(fs::read_to_string(path_of(&folder, "chat-1")).unwrap(), "old");
         write(&folder, "chat-1", &most).unwrap();
-        assert_eq!(read_at(&folder).unwrap().files[0].text.len(), most.len());
+        assert_eq!(read_all(&folder).unwrap().files[0].text.len(), most.len());
     }
 
     // ---- [lifetime] ----
@@ -1159,25 +1181,21 @@ mod tests {
     fn nothing_stays_open_after_the_answer() {
         let dir = tempdir().unwrap();
         let folder = folder_of(dir.path());
-        let open = || fs::read_dir("/proc/self/fd").unwrap().count();
-        write(&folder, "index", "warm").unwrap();
-        // Other tests open and close descriptors on their own threads, so one
-        // clean round proves it; a real leak grows every round and never lets
-        // one end clean.
-        let mut clean = false;
-        for _ in 0..5 {
-            let before = open();
-            for i in 0..10 {
-                write(&folder, "index", &format!("text {i}")).unwrap();
-                read_at(&folder).unwrap();
-                set_aside(&folder, "index").unwrap();
-                delete(&folder, "index").unwrap();
-            }
-            if open() == before {
-                clean = true;
-                break;
-            }
+        // Only what is open in this folder: the other tests open files of their own.
+        let inside = fs::canonicalize(dir.path()).unwrap();
+        let open = || {
+            let links = fs::read_dir("/proc/self/fd").unwrap().flatten();
+            links.filter_map(|fd| fs::read_link(fd.path()).ok()).filter(|at| at.starts_with(&inside)).count()
+        };
+        let held = fs::File::create(dir.path().join("held")).unwrap();
+        assert_eq!(open(), 1, "an open file is seen");
+        drop(held);
+        for i in 0..10 {
+            write(&folder, "index", &format!("text {i}")).unwrap();
+            read_all(&folder).unwrap();
+            set_aside(&folder, "index").unwrap();
+            delete(&folder, "index").unwrap();
         }
-        assert!(clean, "a handle outlived an answer");
+        assert_eq!(open(), 0, "a handle outlived an answer");
     }
 }

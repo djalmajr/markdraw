@@ -124,7 +124,7 @@ mod open_default;
 use open_default::open_in_default_app;
 mod crash_recovery;
 mod chats;
-use chats::{chats_delete, chats_read, chats_set_aside, chats_write};
+use chats::{chats_delete, chats_list, chats_read, chats_set_aside, chats_write};
 mod folder_watch;
 pub use folder_watch::{ALWAYS_IGNORED_DIRS, HIDDEN_TOOL_DIRS, ReadDirOptions};
 pub(crate) use folder_watch::{
@@ -2827,6 +2827,7 @@ pub fn run() {
             page_print_cancel,
             find_crash_recoveries,
             recover_crashed_save,
+            chats_list,
             chats_read,
             chats_write,
             chats_delete,
