@@ -7323,6 +7323,37 @@ describe("a tab goes to the pane that has the file, a draft, or a closed folder"
     expect(source.tabs.reopenClosedTab()).toBeUndefined();
   });
 
+  it.each([["clean", "Saved", 1], ["with another change", "Right edit", 2]] as const)(
+    "the file the other pane has %s, behind another tab: the pane goes to it with its text (MRK-330)",
+    async (_, text, tabs) => {
+      const { actions, folder, paneManager } = fixture();
+      expect(await folder.openFolderPath(workspace)).toBe(true);
+      const source = paneManager.activePane();
+      const id = openDocument(source, alpha, "Saved");
+      source.setEditorContent("Typed more");
+      flush();
+      const target = paneManager.splitFromActive()!;
+      flush();
+      openDocument(target, alpha, "Saved");
+      target.setEditorContent(text);
+      flush();
+      openDocument(target, beta, "Other");
+      flush();
+      expect(target.selectedFile()).toEqual(beta);
+      paneManager.setActivePane(0);
+      flush();
+
+      actions.moveTab(id, 0);
+      flush();
+
+      expect(target.tabs.tabs().filter((tab) => tab.filePath === alpha.path)).toHaveLength(tabs);
+      expect(target.tabs.getActiveTab()).toMatchObject({ filePath: alpha.path, editorContent: "Typed more" });
+      expect(target.editorContent()).toBe("Typed more");
+      expect(target.selectedFile()).toEqual(alpha);
+      expect(target.selectedRootId()).toBe(workspace);
+    },
+  );
+
   it("both panes carrying different unsaved texts: both tabs stay, the moved one on the screen (MRK-330)", async () => {
     const { actions, folder, paneManager } = fixture();
     expect(await folder.openFolderPath(workspace)).toBe(true);
