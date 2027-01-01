@@ -235,6 +235,14 @@ export function askCloseAllWorkspaces(count: number): Promise<boolean> {
   });
 }
 
+/** After a workspace closed: the button that had the focus may have gone with it. With
+ *  none open there is no tree, and the focus goes to the first recent one: left with
+ *  nobody, the dialog gives it to "Clear". */
+export function focusAfterClosing(): void {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  document.querySelector<HTMLElement>("nav.file-tree, .empty-home .recent-item-main")?.focus();
+}
+
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   // MRK-122: the filter text, the focused row and the scroll place live in the
@@ -725,7 +733,9 @@ export function FileTree(props: FileTreeProps) {
   }
 
   async function handleCloseAll() {
-    if (await askCloseAllWorkspaces(props.roots.length)) await props.onCloseAllWorkspaces?.();
+    if (!(await askCloseAllWorkspaces(props.roots.length))) return;
+    await props.onCloseAllWorkspaces?.();
+    focusAfterClosing();
   }
 
   const canReorderRoots = createMemo(() => !!props.onReorderRoots && props.roots.length > 1);

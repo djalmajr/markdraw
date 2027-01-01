@@ -234,7 +234,7 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
-import { askCloseAllWorkspaces } from "@markdraw/ui/components/file-tree.tsx";
+import { askCloseAllWorkspaces, focusAfterClosing } from "@markdraw/ui/components/file-tree.tsx";
 import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
@@ -3568,7 +3568,9 @@ export function App() {
   }
 
   async function closeAllWorkspaces(count: number): Promise<void> {
-    if (await askCloseAllWorkspaces(count)) await folder.requestCloseAllRoots();
+    if (!(await askCloseAllWorkspaces(count))) return;
+    await folder.requestCloseAllRoots();
+    focusAfterClosing();
   }
 
   // Command palette catalog. Built reactively so `when()` predicates can
@@ -3702,7 +3704,7 @@ export function App() {
         id: `workspace.close:${rootId}`,
         group: "Workspace",
         title: `${m.tree_close_workspace()}: ${folderLabel(path)}`,
-        run: () => void folder.requestCloseRoot(rootId),
+        run: () => void folder.requestCloseRoot(rootId).then(focusAfterClosing),
       })),
       {
         id: "workspace.closeAll",

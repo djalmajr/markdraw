@@ -254,10 +254,11 @@ describe("closing the workspaces (MRK-132)", () => {
     expect(all(".workspace-root-block").map((el) => el.querySelector<HTMLElement>("[data-root-id]")!.dataset.rootId)).toEqual(["/other/one"]);
   }, TIMEOUT);
 
-  it.each([
+  const ALL: [string, () => Promise<void>][] = [
     ["the palette", () => runCommand("Close All Workspaces")],
     ["the menu of a workspace", () => runInWorkspace("two", "Close All Workspaces")],
-  ])("all of them from %s, after a question that says how many", async (_, ask) => {
+  ];
+  it.each(ALL)("all of them from %s, after a question that says how many", async (_, ask) => {
     await mount([A, B], [{ path: "README.md" }]);
     await ask();
     expect(question()!.textContent).toContain("2 workspaces will be closed");
@@ -267,6 +268,33 @@ describe("closing the workspaces (MRK-132)", () => {
     await answer("Close All");
     expect(names()).toEqual([]);
     expect(await closing()).toEqual([]);
+  }, TIMEOUT);
+
+  it("the keyboard goes to the tree when the button that had it is gone with its workspace", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect(names()).toEqual(["one"]);
+    expect(document.activeElement).toBe(document.querySelector("nav.file-tree"));
+  }, TIMEOUT);
+
+  it.each(ALL)("with all of them closed from %s, it goes to the first recent one, and not to the button that clears the list", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(document.activeElement!.className).toBe("recent-item-main");
+  }, TIMEOUT);
+
+  it("and stays in the document when it was there", async () => {
+    await mount([A, B], [{ path: "README.md", mode: "edit" }]);
+    const editor = paneAt(0).querySelector<HTMLElement>(".cm-content")!;
+    editor.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), document.activeElement === editor]).toEqual([["one"], true]);
   }, TIMEOUT);
 
   it("with one open, its menu closes only it", async () => {
