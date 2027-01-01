@@ -114,6 +114,14 @@ fn git_common_dir(dir: &Path) -> Option<PathBuf> {
     Some(gitdir)
 }
 
+/// Whether `dir` is a repository of its own: its rules start a new
+/// `.gitignore` stack, and its insides are not shown as a folder. The
+/// partial-tree walk asks this before answering for a change inside a
+/// closed dot folder (the same `git_common_dir` the stack builder uses).
+pub fn is_git_repository(dir: &Path) -> bool {
+    git_common_dir(dir).is_some()
+}
+
 /// One link of the `.gitignore` stack: the files of one folder, and a
 /// reference to the stack above it. A folder shares its parent's stack
 /// instead of copying every ancestor's matcher, so a deep tree costs
@@ -250,6 +258,29 @@ pub fn decide_folder(
     stack: &GitignoreStack,
     opened: &HashSet<&str>,
 ) -> FolderAction {
+    decide_folder_with_limit(
+        name,
+        entry_path,
+        rel_path,
+        options,
+        stack,
+        opened,
+        HIDDEN_ENTRY_LIMIT,
+    )
+}
+
+/// `decide_folder` with the limit for big hidden folders given, so a test
+/// can move the line without building thousands of files. Production
+/// always calls `decide_folder` above, which passes `HIDDEN_ENTRY_LIMIT`.
+pub fn decide_folder_with_limit(
+    name: &str,
+    entry_path: &Path,
+    rel_path: &str,
+    options: &ReadDirOptions,
+    stack: &GitignoreStack,
+    opened: &HashSet<&str>,
+    hidden_entry_limit: usize,
+) -> FolderAction {
     if ALWAYS_IGNORED_DIRS.contains(&name) && options.respect_gitignore {
         return FolderAction::Hidden;
     }
@@ -282,7 +313,7 @@ pub fn decide_folder(
     }
     if options.include_hidden_entries
         && name.starts_with('.')
-        && exceeds_entry_limit(entry_path, HIDDEN_ENTRY_LIMIT)
+        && exceeds_entry_limit(entry_path, hidden_entry_limit)
     {
         return if opened.contains(rel_path) {
             FolderAction::OneLevel
@@ -324,6 +355,31 @@ pub fn read_folder_entries(
     opened: &HashSet<&str>,
     on_entry: &mut impl FnMut(FolderEntry<'_>),
 ) -> Result<(), String> {
+    read_folder_entries_with_limit(
+        dir,
+        base,
+        options,
+        stack,
+        opened,
+        HIDDEN_ENTRY_LIMIT,
+        on_entry,
+    )
+}
+
+/// `read_folder_entries` with the limit for big hidden folders given, so a
+/// test can move the line without building thousands of files. Production
+/// always calls `read_folder_entries` above, which passes
+/// `HIDDEN_ENTRY_LIMIT`. The partial-tree walk (`tree_changes`) calls this
+/// directly so its own walk decides folders with the same one rule.
+pub fn read_folder_entries_with_limit(
+    dir: &Path,
+    base: &Path,
+    options: &ReadDirOptions,
+    stack: &GitignoreStack,
+    opened: &HashSet<&str>,
+    hidden_entry_limit: usize,
+    on_entry: &mut impl FnMut(FolderEntry<'_>),
+) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -359,7 +415,15 @@ pub fn read_folder_entries(
         }
 
         if file_type.is_dir() {
-            let action = decide_folder(&name, &entry_path, &rel_path, options, stack, opened);
+            let action = decide_folder_with_limit(
+                &name,
+                &entry_path,
+                &rel_path,
+                options,
+                stack,
+                opened,
+                hidden_entry_limit,
+            );
             let child_stack = if action == FolderAction::Walk {
                 gitignore_layers(&entry_path, Some(stack.clone()))
             } else {
