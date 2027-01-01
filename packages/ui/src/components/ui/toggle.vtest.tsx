@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 
+import { SearchOverlay } from "../search-overlay.tsx";
 import { Toggle } from "./toggle.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
 
@@ -85,5 +87,40 @@ describe("Toggle", () => {
     fireEvent.click(btn);
     flush();
     expect(log).toEqual([]);
+  });
+});
+
+describe("the mark of a button that is on", () => {
+  const css = readFileSync("src/styles/index.css", "utf8");
+  const rule = /([^{}]*\[aria-pressed="true"\]::after)\s*\{([^}]*)\}/.exec(css)!;
+  const selector = rule[1]!.replaceAll("::after", "").trim();
+  const isMarked = (button: Element) => button.matches(selector);
+
+  it("is a line of the color of the icon, and not only another color", () => {
+    expect(rule[2]).toMatch(/height: 2px;/);
+    expect(rule[2]).toMatch(/background: currentColor;/);
+  });
+
+  it("is on a common button only while it is on", () => {
+    const { getByRole } = render(() => <Toggle>X</Toggle>);
+    const button = getByRole("button");
+    const seen = [isMarked(button)];
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(button);
+      flush();
+      seen.push(isMarked(button));
+    }
+    expect(seen).toEqual([false, true, false]);
+  });
+
+  it.each(["Ignore case", "Ignore accents"])("is on a button of the search only while it is on: %s", (name) => {
+    const view = render(() => <SearchOverlay visible onSearchChange={() => {}} onClose={() => {}} />);
+    const button = view.getByRole("button", { name });
+    const seen = [isMarked(button)];
+    fireEvent.click(button);
+    flush();
+    seen.push(isMarked(button));
+    expect(seen.sort()).toEqual([false, true]);
+    expect(isMarked(button)).toBe(button.getAttribute("aria-pressed") === "true");
   });
 });
