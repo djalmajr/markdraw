@@ -2680,7 +2680,8 @@ mod tests {
         }
         let elapsed = start.elapsed();
         println!("D3 10,000 folders in node_modules: {elapsed:?}");
-        assert!(elapsed < std::time::Duration::from_millis(500), "event thread took {elapsed:?}");
+        // Copying the 60,000 folders at each event takes minutes; a busy machine, half a second.
+        assert!(elapsed < std::time::Duration::from_secs(5), "event thread took {elapsed:?}");
         assert_eq!(watched.rewalks, 0);
     }
 

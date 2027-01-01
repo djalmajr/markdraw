@@ -6,7 +6,7 @@
 
 use serde::Serialize;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 
-use crate::safe_write::{copy_file_flushed, not_allowed, parse, with_suffix, NEW, OLD};
+use crate::safe_write::{
+    copy_file_flushed, entry_identity, not_allowed, parse, with_suffix, NEW, OLD,
+};
 
 /// The pair found, and where its document belongs. All paths are absolute.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -309,10 +311,16 @@ fn recover_with(
     }
     let visible = before_save_name(folder, &document_name);
     steps.publish_old(old, &visible)?;
+    // The file this call made under the visible name, to know it again.
+    let made = entry_identity(&visible);
     if let Err(error) = steps.place_new(new, &document) {
-        // Only the visible file this call made goes away; the `.bak`
-        // name still holds the old content, and the pair is as it was.
-        let _ = fs::remove_file(&visible);
+        // Only the visible file this call made goes away: when another
+        // program took the name in the meantime, what is there now stays.
+        // The `.bak` name still holds the old content, and the pair is as
+        // it was.
+        if entry_identity(&visible) == made {
+            let _ = fs::remove_file(&visible);
+        }
         return Err(error);
     }
     // The document is back and the old text has a visible name. A `.bak` that
@@ -338,25 +346,63 @@ fn publish_old(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `<stem> (before the save)<ext>`, numbered when that is taken.
+/// `<stem> (before the save)<ext>`, numbered when that is taken. The names
+/// another interrupted pair in the same folder waits for — its document and
+/// the before-save name that goes with it — are taken too, even while their
+/// files are gone: each of the pairs then recovers, whichever comes first.
 fn before_save_name(folder: &Path, document_name: &str) -> PathBuf {
-    let (stem, extension) = match document_name.rfind('.') {
-        Some(dot) if dot > 0 => (&document_name[..dot], &document_name[dot..]),
-        _ => (document_name, ""),
-    };
+    let waiting = waiting_names(folder, document_name);
     let mut number = 0;
     loop {
-        let name = if number == 0 {
-            format!("{stem} (before the save){extension}")
-        } else {
-            format!("{stem} (before the save) {number}{extension}")
-        };
+        let name = before_save_candidate(document_name, number);
         let path = folder.join(&name);
-        if fs::symlink_metadata(&path).is_err() {
+        if fs::symlink_metadata(&path).is_err() && !waiting.contains(&name) {
             return path;
         }
         number += 1;
     }
+}
+
+/// The name `before_save_name` would use for `document_name` at `number`.
+fn before_save_candidate(document_name: &str, number: usize) -> String {
+    let (stem, extension) = match document_name.rfind('.') {
+        Some(dot) if dot > 0 => (&document_name[..dot], &document_name[dot..]),
+        _ => (document_name, ""),
+    };
+    if number == 0 {
+        format!("{stem} (before the save){extension}")
+    } else {
+        format!("{stem} (before the save) {number}{extension}")
+    }
+}
+
+/// The names another interrupted pair of this folder waits for: its
+/// document and the before-save name of it. A pair is interrupted when both
+/// of its contents are in the folder and its document is not; the pair
+/// being recovered, and one with the same document, wait for nothing here.
+fn waiting_names(folder: &Path, our_document: &str) -> HashSet<String> {
+    let mut waiting = HashSet::new();
+    let Ok(listed) = fs::read_dir(folder) else {
+        return waiting;
+    };
+    for entry in listed.flatten() {
+        let name = entry.file_name();
+        let Some(parsed) = parse(&name, NEW) else {
+            continue;
+        };
+        let Some(document) = parsed.document else {
+            continue;
+        };
+        if document == our_document
+            || fs::symlink_metadata(folder.join(with_suffix(parsed, OLD))).is_err()
+            || fs::symlink_metadata(folder.join(document)).is_ok()
+        {
+            continue;
+        }
+        waiting.insert(document.to_owned());
+        waiting.insert(before_save_candidate(document, 0));
+    }
+    waiting
 }
 
 #[cfg(test)]
@@ -628,6 +674,126 @@ mod tests {
         assert_eq!(fs::read_to_string(&new).unwrap(), "the new content");
         assert!(!dir.path().join("notes.md").exists());
         assert!(!dir.path().join("notes (before the save).md").exists());
+    }
+
+    /// Steps that publish for real and let another program take the visible
+    /// name in the moment between the steps, when the recovery has already
+    /// recorded its own file there.
+    struct TakingSteps {
+        take: &'static str,
+        order: Vec<&'static str>,
+    }
+    impl RecoverSteps for TakingSteps {
+        fn publish_old(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.order.push("publish");
+            publish_old(from, to)
+        }
+        fn place_new(&mut self, _from: &Path, document: &Path) -> std::io::Result<()> {
+            self.order.push("place");
+            // The other program acts between the steps: its own file takes
+            // the visible name, where the recovery had just left its own.
+            let visible = document.with_file_name("notes (before the save).md");
+            fs::remove_file(&visible).unwrap();
+            match self.take {
+                "file" => fs::write(&visible, "made elsewhere").unwrap(),
+                "link" => {
+                    let outside = visible.with_extension("elsewhere");
+                    fs::write(&outside, "made elsewhere").unwrap();
+                    crate::test_links::link_file(&outside, &visible);
+                }
+                other => unreachable!("{other}"),
+            }
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        }
+        fn drop_old(&mut self, _path: &Path) -> std::io::Result<()> {
+            self.order.push("drop");
+            Ok(())
+        }
+    }
+
+    /// When placing fails and the visible name already holds a file another
+    /// program made — by a name of its own or through a link — the failed
+    /// recovery leaves that file: only what this call made would go away.
+    #[test]
+    fn a_failed_place_leaves_a_file_that_took_the_visible_name() {
+        for take in ["file", "link"] {
+            let dir = tempdir().unwrap();
+            let (new, old) = plant_pair(dir.path(), "notes.md", "0123456789abcdef");
+            let visible = dir.path().join("notes (before the save).md");
+            let mut steps = TakingSteps {
+                take,
+                order: Vec::new(),
+            };
+            let error = recover_with(&new, &old, &mut steps).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{take}");
+            assert_eq!(steps.order, ["publish", "place"], "{take}");
+            assert_eq!(
+                fs::read_to_string(&visible).unwrap(),
+                "made elsewhere",
+                "{take}"
+            );
+            assert_eq!(
+                fs::read_to_string(&old).unwrap(),
+                "the old content",
+                "{take}"
+            );
+            assert_eq!(
+                fs::read_to_string(&new).unwrap(),
+                "the new content",
+                "{take}"
+            );
+            if take == "link" {
+                assert!(fs::symlink_metadata(&visible).unwrap().is_symlink());
+                assert_eq!(
+                    fs::read_to_string(dir.path().join("notes (before the save).elsewhere"))
+                        .unwrap(),
+                    "made elsewhere"
+                );
+            }
+        }
+    }
+
+    /// Two interrupted pairs whose names overlap — one for `notes.md`, one
+    /// for `notes (before the save).md` — are both recovered, whichever
+    /// pair comes first: neither takes a name the other waits for.
+    #[test]
+    fn two_interrupted_pairs_with_overlapping_names_are_both_recovered() {
+        for notes_first in [true, false] {
+            let dir = tempdir().unwrap();
+            let notes = plant_pair(dir.path(), "notes.md", "0123456789abcdef");
+            let before = plant_pair(dir.path(), "notes (before the save).md", "fedcba9876543210");
+            fs::write(&notes.0, "notes new").unwrap();
+            fs::write(&notes.1, "notes old").unwrap();
+            fs::write(&before.0, "before new").unwrap();
+            fs::write(&before.1, "before old").unwrap();
+            let both = [(&notes, &before), (&before, &notes)];
+            let (first, second) = if notes_first { both[0] } else { both[1] };
+            recover(&first.0, &first.1).expect("first recovers");
+            recover(&second.0, &second.1).expect("second recovers");
+            // Each document holds its own new content, each old content a
+            // visible name of its own, and nothing is offered again.
+            assert_eq!(
+                fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+                "notes new"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("notes (before the save).md")).unwrap(),
+                "before new"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("notes (before the save) 1.md")).unwrap(),
+                "notes old"
+            );
+            assert_eq!(
+                fs::read_to_string(
+                    dir.path()
+                        .join("notes (before the save) (before the save).md")
+                )
+                .unwrap(),
+                "before old"
+            );
+            assert!(listed(dir.path()).is_empty());
+        }
     }
 
     /// When dropping the `.bak` name fails, the document already has its

@@ -119,6 +119,26 @@ pub(crate) fn place_on_disk(path: &Path) -> Option<(u64, u64)> {
     Some((found.volume, found.file))
 }
 
+/// Which file or folder the name `path` holds now, or `None` when there is none. A failed
+/// copy takes a name away only while it still holds what that copy made there. A link is
+/// itself on Unix, and what it leads to on Windows.
+pub(crate) fn entry_identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        let found = identity_of(&fs::symlink_metadata(path).ok()?);
+        Some((found.volume, found.file))
+    }
+    #[cfg(windows)]
+    {
+        place_on_disk(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// A name of ours, split: the save's id, and the name of the document it
 /// writes when the temporary carries it. Anonymous names (left by an older
 /// version, or too long to carry a name) have no document.
@@ -419,23 +439,162 @@ fn fill(mut file: File, old: Option<&File>, content: &[u8]) -> Result<(), Stop> 
         .map_err(Stop::Failed)
 }
 
-/// Copy `from` to `to` and put the copy on the disk before answering. A
-/// failed copy or flush leaves no `to` behind. `fs::copy` follows a link,
-/// so a link to a file is copied through, and a link to a folder or to
-/// nothing is an error.
-pub(crate) fn copy_file_flushed(from: &Path, to: &Path) -> io::Result<()> {
-    fs::copy(from, to)?;
-    if let Err(error) = flush_copy(to) {
-        let _ = fs::remove_file(to);
-        return Err(error);
-    }
-    Ok(())
+/// Copy `from` to `to` only if the name is free: an entry that is there, also a link to
+/// nothing, is `AlreadyExists` and stays as it was. A source that is a link is followed. A
+/// failed copy takes away only the file that it made.
+pub(crate) fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    copy_to_free_name(from, to, false, &|_| Ok(()))
 }
 
-/// Flush the copy that `fs::copy` just made, opened for writing:
+/// The same, with the copy on the disk before the answer.
+pub(crate) fn copy_file_flushed(from: &Path, to: &Path) -> io::Result<()> {
+    copy_to_free_name(from, to, true, &|_| Ok(()))
+}
+
+/// The copies of macOS and of Windows refuse a name that is taken, but they write through a
+/// link to nothing.
+#[cfg(any(target_os = "macos", windows))]
+fn refuse_taken_name(to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(_) => Ok(()),
+    }
+}
+
+/// `after_copy` is for the tests: another program that acts at that moment, or a failure.
+#[cfg(not(windows))]
+fn copy_to_free_name(
+    from: &Path,
+    to: &Path,
+    flushed: bool,
+    after_copy: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    let meta = source.metadata()?;
+    // The read of a pipe or of a device could wait forever.
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the source of the copy is not a file",
+        ));
+    }
+    let (mut file, is_cloned) = match clone_to_free_name(&source, to)? {
+        Some(file) => (file, true),
+        None => {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            // Never open to others, not even while it is written.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                options.mode(meta.permissions().mode());
+            }
+            (options.open(to)?, false)
+        }
+    };
+    let copied = (|| {
+        if !is_cloned {
+            copy_content(&mut source, &mut file)?;
+            // The mask of the process took some of them away above.
+            file.set_permissions(meta.permissions())?;
+        }
+        if flushed {
+            flush(&file)?;
+        }
+        after_copy(to)
+    })();
+    let ours = identity(&file).ok().map(|ours| (ours.volume, ours.file));
+    if copied.is_err() && ours.is_some() && entry_identity(to) == ours {
+        let _ = fs::remove_file(to);
+    }
+    copied
+}
+
+/// The copy of the system that takes no time and keeps the tags of the Finder, as
+/// `fs::copy` does; it refuses a name that is taken. `None` where the disk has none.
+#[cfg(target_os = "macos")]
+fn clone_to_free_name(source: &File, to: &Path) -> io::Result<Option<File>> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    refuse_taken_name(to)?;
+    let name = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: the source is open, and the name ends in NUL and lives for the whole call.
+    if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) } == 0 {
+        return File::open(to).map(Some);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EXDEV) => Ok(None),
+        _ => Err(error),
+    }
+}
+
+/// With the tags of the Finder and the other attributes, as `fs::copy` does.
+#[cfg(target_os = "macos")]
+fn copy_content(source: &mut File, file: &mut File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let all = libc::COPYFILE_ACL | libc::COPYFILE_STAT | libc::COPYFILE_XATTR | libc::COPYFILE_DATA;
+    // SAFETY: the two files are open for the whole call, and it takes no state.
+    let copied = unsafe {
+        libc::fcopyfile(source.as_raw_fd(), file.as_raw_fd(), std::ptr::null_mut(), all)
+    };
+    if copied == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn copy_content(source: &mut File, file: &mut File) -> io::Result<()> {
+    io::copy(source, file).map(|_| ())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn clone_to_free_name(_source: &File, _to: &Path) -> io::Result<Option<File>> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn copy_to_free_name(
+    from: &Path,
+    to: &Path,
+    flushed: bool,
+    after_copy: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, COPY_FILE_FAIL_IF_EXISTS};
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    refuse_taken_name(to)?;
+    let (from_name, to_name) = (wide(from), wide(to));
+    // SAFETY: the two names end in NUL and live for the whole call.
+    let copied = unsafe {
+        CopyFileExW(
+            from_name.as_ptr(),
+            to_name.as_ptr(),
+            None,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if copied == 0 {
+        // The system takes away what it had copied. Nothing goes by its name here: the
+        // failure can be of the source, and the name of another program.
+        return Err(io::Error::last_os_error());
+    }
+    let ours = place_on_disk(to);
+    let finished = if flushed { flush_copy(to) } else { Ok(()) }.and_then(|()| after_copy(to));
+    if finished.is_err() && ours.is_some() && place_on_disk(to) == ours {
+        let _ = fs::remove_file(to);
+    }
+    finished
+}
+
+/// Flush the copy that `CopyFileExW` just made, opened for writing:
 /// `FlushFileBuffers` on Windows asks for write access, and a read-only
-/// copy (which `fs::copy` gives a read-only source) is made writable for
-/// the flush and put back as it was.
+/// copy (which it gives a read-only source) is made writable for the flush
+/// and put back as it was.
+#[cfg(windows)]
 fn flush_copy(to: &Path) -> io::Result<()> {
     let perms = fs::metadata(to)?.permissions();
     let was_readonly = perms.readonly();
@@ -452,21 +611,10 @@ fn flush_copy(to: &Path) -> io::Result<()> {
     flushed
 }
 
-#[cfg(unix)]
-fn writable_permissions(perms: fs::Permissions) -> fs::Permissions {
-    use std::os::unix::fs::PermissionsExt;
-    fs::Permissions::from_mode(perms.mode() | 0o200)
-}
-
 #[cfg(windows)]
 #[allow(clippy::permissions_set_readonly_false)]
 fn writable_permissions(mut perms: fs::Permissions) -> fs::Permissions {
     perms.set_readonly(false);
-    perms
-}
-
-#[cfg(not(any(unix, windows)))]
-fn writable_permissions(perms: fs::Permissions) -> fs::Permissions {
     perms
 }
 
@@ -1148,6 +1296,120 @@ mod tests {
         copy_file_flushed(&source, &dest).unwrap();
         assert_eq!(read(&dest), "hi");
         assert!(fs::metadata(&dest).unwrap().permissions().readonly());
+    }
+
+    /// The other program made the name before the copy: the copy refuses,
+    /// and what that program made stays exactly as it made it. Every kind
+    /// of entry the program can have made: a file, a link to a file, a link
+    /// to nothing, a folder.
+    #[test]
+    fn a_name_that_is_taken_is_refused_and_stays_as_it_was() {
+        for kind in ["file", "link", "broken", "folder"] {
+            let dir = tempdir().unwrap();
+            let source = dir.path().join("source.md");
+            fs::write(&source, "the copy's content").unwrap();
+            let dest = dir.path().join("dest.md");
+            let outside = dir.path().join("outside.md");
+            match kind {
+                "file" => fs::write(&dest, "made elsewhere").unwrap(),
+                "folder" => fs::create_dir(&dest).unwrap(),
+                "link" => {
+                    fs::write(&outside, "made elsewhere").unwrap();
+                    link_file(&outside, &dest);
+                }
+                "broken" => link_file(dir.path().join("gone.md"), &dest),
+                other => unreachable!("{other}"),
+            }
+            let error = copy_file_flushed(&source, &dest).expect_err(kind);
+            assert_eq!(error.kind(), ErrorKind::AlreadyExists, "{kind}");
+            match kind {
+                // The copy wrote neither into the file nor through the link.
+                "file" | "link" => assert_eq!(read(&dest), "made elsewhere", "{kind}"),
+                "broken" => {
+                    assert!(fs::symlink_metadata(&dest).unwrap().is_symlink());
+                    assert!(!dir.path().join("gone.md").exists(), "{kind}");
+                }
+                "folder" => assert!(dest.is_dir()),
+                _ => {}
+            }
+            assert_eq!(read(&source), "the copy's content", "{kind}");
+        }
+    }
+
+    /// Also the ones that the mask of the process takes from a new file.
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_has_the_permissions_of_the_source() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o604, 0o666, 0o400] {
+            let dir = tempdir().unwrap();
+            let (source, dest) = (dir.path().join("source.md"), dir.path().join("copied.md"));
+            fs::write(&source, "hi").unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+            copy_file_flushed(&source, &dest).unwrap();
+            let copied = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!((read(&dest).as_str(), copied), ("hi", mode), "{mode:o}");
+        }
+    }
+
+    /// The source is followed when it is a link, as before: its content is
+    /// copied through, and a link to nothing stays an error that makes no
+    /// destination and no target.
+    #[test]
+    fn a_source_that_is_a_link_is_copied_through() {
+        let dir = tempdir().unwrap();
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, "through").unwrap();
+        let source = dir.path().join("link.md");
+        link_file(&outside, &source);
+        let dest = dir.path().join("copied.md");
+        copy_file_flushed(&source, &dest).unwrap();
+        assert_eq!(read(&dest), "through");
+        let broken = dir.path().join("broken.md");
+        link_file(dir.path().join("gone.md"), &broken);
+        let dest2 = dir.path().join("copied2.md");
+        assert!(copy_file_flushed(&broken, &dest2).is_err());
+        assert!(!dest2.exists());
+        assert!(!dir.path().join("gone.md").exists());
+    }
+
+    #[test]
+    fn an_empty_file_is_copied_whole() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("empty.md");
+        fs::write(&source, "").unwrap();
+        let dest = dir.path().join("copied.md");
+        copy_file_flushed(&source, &dest).unwrap();
+        assert_eq!(fs::metadata(&dest).unwrap().len(), 0);
+        assert_eq!(names(dir.path()), ["copied.md", "empty.md"]);
+    }
+
+    /// A copy that fails after making its file takes that file away; when
+    /// another program took the name in the middle, the failure leaves what
+    /// that program made. And a copy that stands answers whole.
+    #[test]
+    fn a_failed_copy_takes_away_only_its_own_file() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source.md");
+        fs::write(&source, "the copy's content").unwrap();
+        let fails = || Err(io::Error::other("the disk stopped"));
+        // Its own file goes away with it.
+        let dest = dir.path().join("copied.md");
+        assert!(copy_to_free_name(&source, &dest, false, &|_| fails()).is_err());
+        assert!(!dest.exists());
+        // The file another program made under the name in the middle of the
+        // copy stays as that program made it.
+        let replaced = |path: &Path| -> io::Result<()> {
+            fs::remove_file(path).unwrap();
+            fs::write(path, "made elsewhere").unwrap();
+            fails()
+        };
+        assert!(copy_to_free_name(&source, &dest, false, &replaced).is_err());
+        assert_eq!(read(&dest), "made elsewhere");
+        // The control: the same seam, content standing: the copy answers.
+        let whole = dir.path().join("whole.md");
+        copy_to_free_name(&source, &whole, false, &|_| Ok(())).unwrap();
+        assert_eq!(read(&whole), "the copy's content");
     }
 
     #[test]
