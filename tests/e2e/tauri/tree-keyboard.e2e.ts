@@ -173,7 +173,9 @@ describe("create-rename-delete-in-tree: the keyboard of the tree", () => {
   test(
     "create-rename-delete-in-tree: from the filter, ArrowDown reaches the file, ArrowUp gives back the field, Enter opens it",
     { platforms: ["tauri"] },
-    async ({ screen, tauri }) => {
+    async ({ screen, tauri, folder }) => {
+      // Asked for only to have a folder of its own.
+      void folder;
       const fieldCaret = async () => JSON.parse(String(await tauri.evalJs(
         `JSON.stringify([document.activeElement.matches('.file-tree-search'), document.activeElement.selectionStart])`,
       ))) as [boolean, number | null];
