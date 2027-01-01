@@ -210,6 +210,7 @@ export function installE2eWebMock(): void {
         return [nextResourceRid++, id];
       }
       case "plugin:menu|set_as_app_menu":
+      case "plugin:menu|set_enabled":
       case "plugin:menu|set_text":
       case "plugin:menu|set_as_window_menu": {
         servedOnce(cmd);

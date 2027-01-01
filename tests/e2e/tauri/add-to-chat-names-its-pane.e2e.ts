@@ -72,10 +72,13 @@ describe("Add to chat names the pane it was selected in (MRK-410)", () => {
     await expect(button).toBeVisible();
 
     // The app splits, the new pane takes the screen, and another document
-    // opens there. The button stays: it is of the text, not of the screen.
+    // opens there, in the mode of the pane: Edit, as the document that was split.
+    // The button stays: it is of the text, not of the screen.
     await screen.getByRole("button", /split editor/i).tap();
     await nav.getByText("guide.adoc").tap();
-    await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+    await expect.poll(() => tauri.evalJs(
+      `document.querySelector('[data-pane-index="1"] .cm-content')?.textContent ?? ''`,
+    )).toContain("Sample guide");
     await expect(button).toBeVisible();
 
     await button.tap();

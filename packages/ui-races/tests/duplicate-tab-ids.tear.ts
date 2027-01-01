@@ -177,7 +177,9 @@ function makeApp() {
       transferReader: noop,
       rekeyReader: noop,
       carryEdit: noop,
+      moveNavHistory: noop,
       pushNavHistory: noop,
+      withoutNavHistory: <T>(run: () => T): T => run(),
       rebindReader: noop,
       autoRefresh: () => false,
       // MRK-126 per-tab undo history hooks: moveTab calls them, and the

@@ -199,7 +199,10 @@ export async function typeThenPaste(tauri: Tauri, text: string, folderPath: stri
     const nav = document.querySelector('nav.file-tree');
     const press = (key, more) => nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
     nav.focus();
+    // The first row is the header of the workspace; the one after it is the first folder.
     press('Home');
+    await pause(50);
+    press('ArrowDown');
     await pause(100);
     const row = nav.querySelector('.tree-item.focused')?.dataset.path;
     if (row !== ${JSON.stringify(folderPath)}) throw new Error('the focus of the tree is on ' + row);
