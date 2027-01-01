@@ -811,7 +811,9 @@ pub(crate) mod tests {
     }
 
     /// Through the real handler, with the answer the Mac's method would have
-    /// written beside the question.
+    /// written beside the question. On Windows the app has another address, and
+    /// the engine asks about the window alone.
+    #[cfg(not(windows))]
     #[test]
     fn the_window_refuses_before_the_other_page_opens() {
         struct Clear;
