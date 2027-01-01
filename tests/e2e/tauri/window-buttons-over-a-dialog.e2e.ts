@@ -169,6 +169,7 @@ describe("the window buttons over a dialog (MRK-196, MRK-444)", () => {
         await expect
           .poll(() => windowState(tauri), { timeout: 10_000 })
           .toMatchObject({ maximized: true });
+        expect(await focusWhere(tauri), "after the press on Maximize").toBe("the dialog");
         expect(await dialogOpen(tauri)).toBe(true);
         await controls().getByRole("button", "Restore").tap();
         await expect

@@ -11,10 +11,18 @@ import { bindPersistentLayer } from "@ui-sdk/core";
  */
 export function bindAboveModals(el: HTMLElement): () => void {
   el.popover = "manual";
-  if (typeof el.showPopover === "function") el.showPopover();
+  // A browser can refuse, and an error here would stop the whole page.
+  const ask = (what: "showPopover" | "hidePopover") => {
+    try {
+      el[what]?.();
+    } catch (error) {
+      console.warn(`[above-modals] ${what}: ${error}`);
+    }
+  };
+  ask("showPopover");
   const release = bindPersistentLayer(el);
   return () => {
     release();
-    if (typeof el.hidePopover === "function") el.hidePopover();
+    ask("hidePopover");
   };
 }

@@ -33,7 +33,8 @@ export function WindowControls(props: { minimize?: boolean; maximize?: boolean }
 
   return (
     <div class="win-controls-layer" ref={layer}>
-      <div class="win-controls" role="group" aria-label={(useLocale(), m.window_controls())}>
+      {/* A press does not take the keyboard from the dialog, or from the text. */}
+      <div class="win-controls" onMouseDown={(e) => e.preventDefault()} role="group" aria-label={(useLocale(), m.window_controls())}>
         <Show when={props.minimize ?? true}>
           <button
             class="win-controls-btn"

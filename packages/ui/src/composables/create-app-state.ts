@@ -901,7 +901,8 @@ export function createAppState(config: AppStateConfig) {
   const isUnsupported = () => html() === UNSUPPORTED_CONTENT;
 
   const canEdit = () => {
-    if (isUnsupported() || paneManager.activePane().tabs.getActiveTab()?.needsLoad) return false;
+    // Also while the file is read: a mode chosen then counts when the text arrives.
+    if (isUnsupported()) return false;
     const k = viewerKind();
     return k === "document" || k === "html" || k === "other";
   };

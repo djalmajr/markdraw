@@ -145,6 +145,8 @@ describe("the window buttons with a dialog open (MRK-196)", () => {
     ));
     await settle();
     const close = container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+    // What the browser would do next is to give the keyboard to the button.
+    expect(fireEvent.mouseDown(close)).toBe(false);
     fireEvent.click(close);
     await settle();
     // The close command went to the window, and the dialog is not dismissed
@@ -152,6 +154,22 @@ describe("the window buttons with a dialog open (MRK-196)", () => {
     // portals the dialog to the body, as `portalTarget` says.)
     expect(invokes.filter((command) => command === "plugin:window|close")).not.toHaveLength(0);
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  });
+
+  it("a browser that refuses the top layer leaves the buttons, and the page goes on", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    popovers.showPopover = () => {
+      throw new DOMException("refused", "InvalidStateError");
+    };
+    const [count, setCount] = createSignal(0);
+    const { container } = render(() => <div><WindowControls /><span class="count" data-count={count()} /></div>);
+    await settle();
+    setCount(1);
+    await settle();
+    expect(container.querySelector<HTMLElement>(".count")!.dataset.count).toBe("1");
+    expect(container.querySelectorAll(".win-controls-btn")).toHaveLength(3);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it("lets the layer go when the buttons leave the page", async () => {

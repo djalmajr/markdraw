@@ -114,6 +114,26 @@ describe("the buttons of the mode while the file is read (MRK-196, MRK-444)", ()
     expect(shell.chosen()["Preview"]).toBe(true);
   });
 
+  it.each([
+    ["Edit", "preview", "edit"],
+    ["Edit & Preview", "edit", "split"],
+    ["Edit & Preview", "preview", "split"],
+    ["Edit", "split", "edit"],
+  ] as const)("a press on %s during the read, from %s, counts when the text arrives", async (name, from, to) => {
+    const shell = await mountShell();
+    const id = reading(shell);
+    shell.pane.setEditorMode(from);
+    await settle();
+    expect(shell.disabled(name)).toBe(false);
+    await shell.pressMode(name);
+    expect(shell.chosen()[name]).toBe(true);
+    // No editor before the text.
+    expect(shell.state.editorMode()).toBe("preview");
+    shell.pane.tabs.updateTabContent(id, { editorContent: "hello", savedContent: "hello", html: "<p>hello</p>", needsLoad: false });
+    await settle();
+    expect(shell.state.editorMode()).toBe(to);
+  });
+
   it("M2 again after the text: the chosen button never changed on the way", async () => {
     const shell = await mountShell();
     const id = reading(shell);
