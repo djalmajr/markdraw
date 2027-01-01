@@ -1093,6 +1093,45 @@ mod tests {
         assert_eq!(read(&dir.path().join("c.md")), "one");
     }
 
+    /// A rename is about the file that its path leads to at its turn, and not about
+    /// one that the path led to while it waited.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_goes_by_the_file_of_its_turn() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for name in ["one", "two"] {
+            fs::create_dir(path(name)).unwrap();
+            fs::write(path(name).join("doc.md"), name).unwrap();
+        }
+        let link = path("link");
+        link_dir(path("one"), &link);
+        let (running, runs) = mpsc::channel();
+        let (moved, was_moved) = mpsc::channel();
+        let (go, goes) = mpsc::channel::<()>();
+        let (one, away) = (path("one"), path("away"));
+        let earlier = spawn(Place::last(&[&path("one")]), move |_| {
+            running.send(()).unwrap();
+            goes.recv().unwrap();
+            fs::rename(&one, &away).map_err(|e| e.to_string())?;
+            moved.send(()).unwrap();
+            goes.recv().unwrap();
+            Ok(())
+        });
+        runs.recv_timeout(DEADLINE).unwrap();
+        let later = page.rename(&link, "doc.md", "moved.md");
+        all_known(dir.path());
+        go.send(()).unwrap();
+        was_moved.recv_timeout(DEADLINE).unwrap();
+        fs::remove_file(&link).unwrap();
+        link_dir(path("two"), &link);
+        go.send(()).unwrap();
+        finish(earlier).unwrap().unwrap();
+        later.get().unwrap();
+        assert_eq!(read(&path("two").join("moved.md")), "two");
+    }
+
     #[test]
     fn a_save_after_a_rename_that_failed_is_done() {
         let page = Page::new();
