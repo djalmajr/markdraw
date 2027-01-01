@@ -147,6 +147,7 @@ describe("keyToken, the key of a shortcut that the person records (MRK-430)", ()
     ["Russian, Ctrl+Alt", "щ", "KeyO", ctrlAlt, "O"],
     ["Polish, AltGr on Windows", "ó", "KeyO", ctrlAlt, "Ó"],
     ["German, AltGr on Windows", "@", "KeyQ", ctrlAlt, "@"],
+    ["German, a letter with no capital of one letter", "ß", "Minus", ctrlAlt, "ß"],
     ["Mac, Option", "ø", "KeyO", option, "O"],
     ["Mac of Germany, Option", "@", "KeyL", option, "L"],
     ["a dead key", "Dead", "KeyE", option, "E"],

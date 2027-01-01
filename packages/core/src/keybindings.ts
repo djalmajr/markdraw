@@ -107,7 +107,8 @@ export function keyToken(e: KeyEventLike): string {
   const isPlain = /^[!-~]$/.test(e.key) && !e.shiftKey && !e.altKey && !/^\d$/.test(place);
   const key = place && countsPlace(e) && !isPlain ? place : e.key;
   if (key === " ") return "Space";
-  return key.length === 1 ? key.toUpperCase() : key[0]!.toUpperCase() + key.slice(1);
+  const upper = key[0]!.toUpperCase() + key.slice(1);
+  return upper.length === key.length ? upper : key; // "ß" would be "SS"
 }
 
 /** True when the event matches the binding EXACTLY — every modifier (meta, ctrl,
