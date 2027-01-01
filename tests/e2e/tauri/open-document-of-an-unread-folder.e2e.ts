@@ -38,6 +38,7 @@ const test = base.extend<{ root: string }>({
 async function toggleRespectGitignore(screen: Screen): Promise<void> {
   await screen.getByRole("button", "Tree options").tap();
   await screen.getByRole("menuitemcheckbox", "Respect .gitignore").tap();
+  await screen.getByRole("menu").press("Escape");
 }
 
 /** The titles the workspace-symbol palette answers, top row first. */
