@@ -1315,30 +1315,31 @@ pub fn move_path_impl(
 /// disk before the next, each folder after its children (unix), and a failure
 /// takes away only what this copy made, so the caller can keep the source.
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
-    // What this copy made, with the file or folder that was under each name
-    // when it made it.
-    let mut made: Vec<(PathBuf, Option<(u64, u64)>)> = Vec::new();
+    let mut made = Vec::new();
     let copied = copy_tree(from, to, &mut made);
     if copied.is_err() {
-        // Take away only an entry this copy made and nobody touched since:
-        // a name another program took in the meantime, or turned into a
-        // link, stays as that program left it. (A folder this copy made that
-        // another program then changes for a link is out of this slice: the
-        // copy would have to take away what it made under it first.)
-        for (path, identity) in made.into_iter().rev() {
-            if safe_write::entry_identity(&path) != identity {
-                continue;
-            }
-            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir_all(&path));
-        }
+        take_away(made);
     }
     copied
+}
+
+/// A file or folder that a copy made, and its identity at that moment.
+type Made = (PathBuf, Option<(u64, u64)>);
+
+/// Takes away what a copy made, the last one first. What another program put under one of
+/// the names or in one of the folders stays, with the folders on the way to it.
+fn take_away(made: Vec<Made>) {
+    for (path, identity) in made.into_iter().rev() {
+        if identity.is_some() && safe_write::entry_identity(&path) == identity {
+            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path));
+        }
+    }
 }
 
 fn copy_tree(
     from: &Path,
     to: &Path,
-    made: &mut Vec<(PathBuf, Option<(u64, u64)>)>,
+    made: &mut Vec<Made>,
 ) -> Result<(), String> {
     std::fs::create_dir(to).map_err(|e| refuse_taken(e, "destination already exists"))?;
     made.push((to.to_path_buf(), safe_write::entry_identity(to)));
@@ -3527,6 +3528,29 @@ mod tests {
         assert_eq!(err, "destination already exists");
         assert_eq!(fs::read(dir.path().join("copy/made.md")).unwrap(), b"made");
         assert!(!dir.path().join("copy/note.md").exists());
+    }
+
+    #[test]
+    fn a_failed_folder_copy_takes_away_only_what_it_made() {
+        let dir = tempdir().unwrap();
+        let (from, to) = (dir.path().join("docs"), dir.path().join("copy"));
+        fs::create_dir_all(from.join("inner")).unwrap();
+        fs::create_dir(from.join("other")).unwrap();
+        for name in ["a.md", "inner/b.md", "inner/c.md", "other/d.md"] {
+            fs::write(from.join(name), b"ours").unwrap();
+        }
+        let mut made = Vec::new();
+        copy_tree(&from, &to, &mut made).unwrap();
+        // Another program takes a name, and puts a file of its own in the folder.
+        fs::write(dir.path().join("theirs.md"), b"theirs").unwrap();
+        fs::rename(dir.path().join("theirs.md"), to.join("inner/b.md")).unwrap();
+        fs::write(to.join("inner/new.md"), b"theirs").unwrap();
+        take_away(made);
+        assert_eq!(fs::read(to.join("inner/b.md")).unwrap(), b"theirs");
+        assert_eq!(fs::read(to.join("inner/new.md")).unwrap(), b"theirs");
+        for gone in ["a.md", "inner/c.md", "other"] {
+            assert!(!to.join(gone).exists(), "{gone}");
+        }
     }
 
     /// The place of the copy already holds a folder, or a link to one: the

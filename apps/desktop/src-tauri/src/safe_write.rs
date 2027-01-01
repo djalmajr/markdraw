@@ -119,10 +119,9 @@ pub(crate) fn place_on_disk(path: &Path) -> Option<(u64, u64)> {
     Some((found.volume, found.file))
 }
 
-/// Which file or folder the name `path` holds now, a link not followed, or
-/// `None` when there is none. A failed copy takes a name away only while it
-/// still holds what that copy made there. On Windows the answer comes from
-/// the same open as `place_on_disk`.
+/// Which file or folder the name `path` holds now, or `None` when there is none. A failed
+/// copy takes a name away only while it still holds what that copy made there. A link is
+/// itself on Unix, and what it leads to on Windows.
 pub(crate) fn entry_identity(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -452,6 +451,16 @@ pub(crate) fn copy_file_flushed(from: &Path, to: &Path) -> io::Result<()> {
     copy_to_free_name(from, to, true, &|_| Ok(()))
 }
 
+/// The copies of macOS and of Windows refuse a name that is taken, but they write through a
+/// link to nothing.
+#[cfg(any(target_os = "macos", windows))]
+fn refuse_taken_name(to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(_) => Ok(()),
+    }
+}
+
 /// `after_copy` is for the tests: another program that acts at that moment, or a failure.
 #[cfg(not(windows))]
 fn copy_to_free_name(
@@ -506,6 +515,7 @@ fn copy_to_free_name(
 #[cfg(target_os = "macos")]
 fn clone_to_free_name(source: &File, to: &Path) -> io::Result<Option<File>> {
     use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    refuse_taken_name(to)?;
     let name = std::ffi::CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: the source is open, and the name ends in NUL and lives for the whole call.
     if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) } == 0 {
@@ -554,6 +564,7 @@ fn copy_to_free_name(
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, COPY_FILE_FAIL_IF_EXISTS};
     let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    refuse_taken_name(to)?;
     let (from_name, to_name) = (wide(from), wide(to));
     // SAFETY: the two names end in NUL and live for the whole call.
     let copied = unsafe {
@@ -569,13 +580,7 @@ fn copy_to_free_name(
     if copied == 0 {
         // The system takes away what it had copied. Nothing goes by its name here: the
         // failure can be of the source, and the name of another program.
-        let error = io::Error::last_os_error();
-        let is_folder = fs::symlink_metadata(to).is_ok_and(|found| found.is_dir());
-        return Err(if is_folder {
-            io::Error::from(io::ErrorKind::AlreadyExists)
-        } else {
-            error
-        });
+        return Err(io::Error::last_os_error());
     }
     let ours = place_on_disk(to);
     let finished = if flushed { flush_copy(to) } else { Ok(()) }.and_then(|()| after_copy(to));
@@ -1315,7 +1320,7 @@ mod tests {
                 "broken" => link_file(dir.path().join("gone.md"), &dest),
                 other => unreachable!("{other}"),
             }
-            let error = copy_file_flushed(&source, &dest).unwrap_err();
+            let error = copy_file_flushed(&source, &dest).expect_err(kind);
             assert_eq!(error.kind(), ErrorKind::AlreadyExists, "{kind}");
             match kind {
                 // The copy wrote neither into the file nor through the link.
