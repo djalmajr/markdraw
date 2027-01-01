@@ -5,7 +5,7 @@
 // cases cannot fail in create-tab-store.test.ts. No test here flushes between
 // the calls of one event.
 import { createRoot, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { createPaneStore, type PaneStore } from "./create-pane-store.ts";
 
@@ -226,4 +226,44 @@ it("of two tabs that took the name of one file, the one on the screen is found",
     event(() => pane.tabs.activateTab(id));
     expect(pane.tabs.findTabByFile("n.md", "r")?.id).toBe(id);
   }
+});
+
+describe("the mode of the tab on the screen is saved as the person changes it (MRK-395)", () => {
+  const KEY = "markdraw-tab-session-undefined"; // the key of `createPaneStore()` with no pane id
+  const savedMode = (id: string) =>
+    (JSON.parse(localStorage.getItem(KEY)!).tabs as { id: string; editorMode: string }[])
+      .find((tab) => tab.id === id)?.editorMode;
+  const waitSave = () => new Promise((resolve) => setTimeout(resolve, 700)); // longer than the wait of the save
+
+  it("one change of mode, with no other action, writes the session once with the new mode", async () => {
+    event(openPinned("a.md"));
+    await waitSave();
+    const writes = vi.spyOn(localStorage, "setItem");
+    event(() => pane.setEditorMode("edit"));
+    await waitSave();
+    expect(pane.editorMode()).toBe("edit");
+    expect(savedMode("r::a.md")).toBe("edit"); // the session carries the mode on the screen
+    expect(writes).toHaveBeenCalledTimes(1);
+    writes.mockRestore();
+  });
+
+  it("two changes in a row write once, with the mode the person ended on", async () => {
+    event(openPinned("a.md"));
+    await waitSave();
+    const writes = vi.spyOn(localStorage, "setItem");
+    event(() => pane.setEditorMode("edit"), () => pane.setEditorMode("split"));
+    await waitSave();
+    expect(savedMode("r::a.md")).toBe("split");
+    expect(writes).toHaveBeenCalledTimes(1);
+    writes.mockRestore();
+  });
+
+  it("a change on the tab of the screen does not move the mode of a background one", async () => {
+    event(openPinned("a.md"), openPinned("b.md"));
+    await waitSave();
+    event(() => pane.setEditorMode("edit")); // b.md is the one on the screen
+    await waitSave();
+    expect(savedMode("r::a.md")).toBe("preview");
+    expect(savedMode("r::b.md")).toBe("edit");
+  });
 });
