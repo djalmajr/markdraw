@@ -75,6 +75,10 @@ describe("FindInFiles", () => {
     expect(document.activeElement).toBe(last);
     expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
     expect(document.activeElement).toBe(input);
+    // A press on an empty place of the panel leaves the focus on nothing.
+    input.blur();
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(input);
   });
 
   it("Enter on the active row calls onSelect with the rootId/path/line tuple", async () => {

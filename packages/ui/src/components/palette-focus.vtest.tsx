@@ -381,6 +381,50 @@ describe("Tab inside an open palette", () => {
   });
 });
 
+describe("Tab with the focus on nothing, as after a press on an empty place of the palette", () => {
+  const nowhere = () => (document.activeElement as HTMLElement | null)?.blur();
+
+  it.each(["command", "quick"] as const)("goes to the field, and not to the page behind: %s", async (which) => {
+    const { show } = app();
+    for (const shiftKey of [false, true]) {
+      await show(which);
+      nowhere();
+      expect(fireEvent.keyDown(document.body, { key: "Tab", shiftKey })).toBe(false);
+      expect(document.activeElement).toBe(field());
+    }
+  });
+
+  it("stays out of the way of a question that opened over the palette", async () => {
+    const { show } = app();
+    await show("quick");
+    nowhere();
+    const question = document.body.appendChild(document.createElement("div"));
+    question.setAttribute("role", "alertdialog");
+    try {
+      expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      question.remove();
+    }
+  });
+});
+
+describe("a Tab that is not for the palette", () => {
+  it.each([
+    ["Ctrl+Tab", { ctrlKey: true }],
+    ["Alt+Tab", { altKey: true }],
+    ["Meta+Tab", { metaKey: true }],
+    ["the Tab of an input method that composes", { isComposing: true }],
+  ])("is left alone: %s", async (_what, init) => {
+    const { show } = app();
+    await show("quick");
+    for (const shiftKey of [false, true]) {
+      expect(fireEvent.keyDown(field(), { key: "Tab", shiftKey, ...init })).toBe(true);
+      expect(document.activeElement).toBe(field());
+    }
+  });
+});
+
 describe("the document that gets the keyboard names itself", () => {
   it("the area of a pane with no editor says the pane is empty", async () => {
     const { show } = app({ editor: false });

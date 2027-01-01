@@ -229,7 +229,7 @@ export function FindInFiles(props: FindInFilesProps) {
         props.onClose();
         return;
       }
-      const panel = event.target instanceof Element ? event.target.closest(".find-in-files-panel") : null;
+      const panel = inputRef?.closest(".find-in-files-panel");
       if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);

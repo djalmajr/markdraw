@@ -131,6 +131,13 @@ function giveBack(origin: Element | null): void {
   documentKeyboardTarget()?.focus({ preventScroll: true });
 }
 
+/** Is this the last layer that opened? One under it does not take the keyboard. */
+function isOnTop(container: Element): boolean {
+  const layers = `${PANEL}, [role="alertdialog"]`;
+  const top = Array.from(document.querySelectorAll(layers)).findLast((el) => closestInApp(el, layers) === el);
+  return !top || top.contains(container);
+}
+
 /** Tab does not leave the layer that keeps the keyboard: at the end of its
  *  ring the key is consumed and goes round. `stops` is the caller's ring (a
  *  palette, the help, a search); without it the container's buttons and links
@@ -140,13 +147,13 @@ export function keepTabInside(
   container: Element | null | undefined,
   stops?: HTMLElement[],
 ): void {
-  if (event.key !== "Tab" || !container) return;
+  if (event.key !== "Tab" || !container || event.isComposing) return;
   const active = document.activeElement;
   let ring: HTMLElement[];
   let at: number;
   if (stops) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!isNowhere(active) && !container.contains(active)) return;
+    if (isNowhere(active) ? !isOnTop(container) : !container.contains(active)) return;
     ring = stops;
     at = ring.indexOf(active as HTMLElement);
     if (at === -1 && !isNowhere(active)) return;

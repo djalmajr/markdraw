@@ -188,7 +188,7 @@ export function Palette<T>(props: PaletteProps<T>) {
         props.onClose();
         return;
       }
-      const panel = event.target instanceof Element ? event.target.closest(".quick-open-panel") : null;
+      const panel = inputRef?.closest(".quick-open-panel");
       if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);
