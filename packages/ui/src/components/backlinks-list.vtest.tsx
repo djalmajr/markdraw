@@ -83,6 +83,22 @@ describe("BacklinksList", () => {
       .toEqual(["one/notes.md", "two/notes.md", "three/notes.md"]);
   });
 
+  it.each([
+    { what: "the folder above tells them apart", ids: ["/work/one", "/other/one"], names: ["work/one", "other/one"] },
+    { what: "only as much as each one needs", ids: ["/work/one", "/other/one", "/work/two"], names: ["work/one", "other/one", "two"] },
+    { what: "two folders above", ids: ["/a/docs/one", "/b/docs/one"], names: ["a/docs/one", "b/docs/one"] },
+    { what: "one address is the end of the other", ids: ["/one", "/work/one"], names: ["/one", "work/one"] },
+    { what: "addresses of Windows", ids: ["C:\\work\\one", "D:\\other\\one"], names: ["work/one", "other/one"] },
+  ])("two open folders of the same name: $what (MRK-409)", ({ ids, names }) => {
+    const { baseElement } = render(() => (
+      <BacklinksList entries={ids.map((rootId) => ({ path: "notes.md", label: "notes.md", rootId }))} onSelect={() => {}} />
+    ));
+    const rows = [...baseElement.querySelectorAll(".backlinks-link")];
+    const shown = names.map((name) => `${name}/notes.md`);
+    expect(rows.map((el) => el.textContent)).toEqual(shown);
+    expect(rows.map((el) => el.getAttribute("aria-label"))).toEqual(shown);
+  });
+
   it("keeps the basename when no name repeats", () => {
     const { baseElement } = render(() => (
       <BacklinksList

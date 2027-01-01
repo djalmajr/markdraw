@@ -53,6 +53,13 @@ const adocCases: Case[] = [
   { filePath: "doc.adoc", content: ":p: a\n:!p:\n\ninclude::{p}/b.adoc[]\n", expected: ["{p}/b.adoc"] },
   { filePath: "doc.adoc", content: "----\n:p: a\n----\n\ninclude::{p}/b.adoc[]\n", expected: ["{p}/b.adoc"] },
   { filePath: "doc.adoc", content: "////\nifdef::x[]\n////\n\ninclude::b.adoc[]\n", expected: ["b.adoc"] },
+  // A condition inside a block, and a block inside a condition.
+  ...["----", "....", "++++", "====", "```"].flatMap((fence) => [
+    { filePath: "doc.adoc", content: `${fence}\nifdef::x[]\ninclude::a.adoc[]\nendif::[]\ninclude::b.adoc[]\n${fence}\n`, expected: ["b.adoc"] },
+    { filePath: "doc.adoc", content: `:x:\n\n${fence}\nifdef::x[]\ninclude::a.adoc[]\nendif::[]\n${fence}\n`, expected: ["a.adoc"] },
+    { filePath: "doc.adoc", content: `ifdef::x[]\n${fence}\ninclude::a.adoc[]\n${fence}\nendif::[]\n\ninclude::b.adoc[]\n`, expected: ["b.adoc"] },
+    { filePath: "doc.adoc", content: `ifdef::x[]\n${fence}\nendif::[]\n\n:p: c\n\ninclude::{p}.adoc[]\n`, expected: ["c.adoc"] },
+  ]),
   { filePath: "doc.adoc", content: "include::a.adoc[lines=1]\ninclude::b.adoc[]", expected: ["a.adoc", "b.adoc"] },
   { filePath: "doc.adoc", content: ":p: partes\r\ninclude::{p}/a.adoc[]\r\ninclude::b.adoc[]\r\n", expected: ["b.adoc", "partes/a.adoc"] },
   { filePath: "doc.adoc", content: "include::um título.adoc[]", expected: ["um título.adoc"] },

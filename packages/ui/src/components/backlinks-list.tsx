@@ -21,11 +21,18 @@ export interface BacklinksListProps {
   onSelect: (entry: BacklinkEntry) => void;
 }
 
-/** The last part of a folder id: the name of the open folder. */
-function folderName(rootId: string | undefined): string | undefined {
-  if (!rootId) return undefined;
-  const parts = rootId.replace(/\/+$/, "").split("/");
-  return parts.at(-1) || undefined;
+const nameOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The name of an open folder, after as many of the folders above it as it takes
+ *  to tell it from the `others`; with none left, its whole address. */
+function folderLabel(rootId: string, others: readonly string[]): string {
+  const partsOf = (id: string) => id.split(/[\\/]+/).filter(Boolean);
+  const parts = partsOf(rootId);
+  for (let count = 1; count <= parts.length; count += 1) {
+    const label = parts.slice(-count).join("/");
+    if (others.every((other) => partsOf(other).slice(-count).join("/") !== label)) return label;
+  }
+  return rootId;
 }
 
 /**
@@ -34,16 +41,11 @@ function folderName(rootId: string | undefined): string | undefined {
  * when the paths are equal too, the name of the open folder goes first.
  */
 export function backlinkRowLabel(entries: readonly BacklinkEntry[], entry: BacklinkEntry): string {
-  const base = entry.path.includes("/")
-    ? entry.path.slice(entry.path.lastIndexOf("/") + 1)
-    : entry.path;
-  if (entries.filter((other) => other.path === entry.path).length === 1
-    && entries.filter((other) =>
-      (other.path.includes("/") ? other.path.slice(other.path.lastIndexOf("/") + 1) : other.path) === base
-    ).length === 1) return entry.label;
-  if (entries.filter((other) => other.path === entry.path).length === 1) return entry.path;
-  const folder = folderName(entry.rootId);
-  return folder ? `${folder}/${entry.path}` : entry.path;
+  if (entries.filter((other) => nameOf(other.path) === nameOf(entry.path)).length === 1) return entry.label;
+  const samePath = entries.filter((other) => other.path === entry.path);
+  if (samePath.length === 1 || !entry.rootId) return entry.path;
+  const others = samePath.flatMap(({ rootId }) => (rootId && rootId !== entry.rootId ? [rootId] : []));
+  return `${folderLabel(entry.rootId, others)}/${entry.path}`;
 }
 
 /**
