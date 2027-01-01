@@ -14,7 +14,6 @@ import { normalizeLineEnds } from "@markdraw/core/line-ends.ts";
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { buildWorkspaceSymbols, type WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
-import { findEntryInTree } from "@markdraw/ui/composables/create-app-state.ts";
 import type { AnchorIndexState } from "./anchor-navigation.ts";
 import { pathMatcher } from "./file-loader.ts";
 import { resolveWrittenTarget } from "./navigation-target.ts";
@@ -60,6 +59,24 @@ function partOf(file: IndexedFile, text: string): Part | null {
   }
 }
 
+/** The entries of a folder by their path, made when a link first looks in it, and gone
+ *  with its list: a document can have a thousand links, and a folder 300,000 files. */
+const entriesByPath = new WeakMap<readonly FSEntry[], ReadonlyMap<string, FSEntry>>();
+
+/** Whether the tree has a file at this path. */
+function hasFile(entries: readonly FSEntry[], path: string): boolean {
+  for (let level = entries, slash = -1; ;) {
+    let byPath = entriesByPath.get(level);
+    if (!byPath) entriesByPath.set(level, byPath = new Map(level.map((entry) => [entry.path, entry])));
+    const found = byPath.get(path);
+    if (found) return found.kind === "file";
+    slash = path.indexOf("/", slash + 1);
+    const children = slash < 0 ? undefined : byPath.get(path.slice(0, slash))?.children;
+    if (!children) return false;
+    level = children;
+  }
+}
+
 /** Whether two trees list the same files in the same order. What did not change is
  *  the same object in both (`reconcileEntries` in create-app-state.ts). */
 function isSameTree(before: readonly FSEntry[], now: readonly FSEntry[]): boolean {
@@ -97,8 +114,7 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
   }
 
   /** Whether the tree of the folder lists a file at this path in it. */
-  const listedFile = (rootId: string, path: string): boolean =>
-    findEntryInTree(trees.get(rootId) ?? [], path)?.kind === "file";
+  const listedFile = (rootId: string, path: string): boolean => hasFile(trees.get(rootId) ?? [], path);
 
   /** The same for a place on the disk. The path of a drive ends in a slash (`D:/`). */
   function listedUnder(rootId: string, place: string): boolean {

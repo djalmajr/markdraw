@@ -764,6 +764,19 @@ describe("what the trees list", () => {
     expect(reads).toEqual(["/one/a.md"]);
   });
 
+  it("a document with many links goes through a folder with many files once, and not for each link", async () => {
+    let reads = 0;
+    const counted = (path: string): FSEntry => Object.defineProperty(entry(path), "path", { get: () => { reads += 1; return path; } });
+    const names = Array.from({ length: 1_000 }, (_, i) => `photo-${i}.png`);
+    disk = new Map([["/w/a.md", names.map((name) => `[x](sub/${name})`).join(" ")], ["/w/sub/b.md", names.map((name) => `[x](../sub/${name})`).join(" ")]]);
+    const app = setup();
+    const sub = dir("sub", entry("sub/b.md"), ...names.map((name) => counted(`sub/${name}`)));
+    await app.open({ id: "/w", name: "w", collapsed: false, entries: [entry("a.md"), sub] } as WorkspaceRoot);
+    expect(app.references("sub/photo-999.png")).toEqual(["a.md", "sub/b.md"]);
+    // Ten times for each file is more than it takes; a walk for each link is a thousand.
+    expect(reads).toBeLessThan(10 * names.length);
+  });
+
   it("the same list again publishes nothing, also of files that are no documents", async () => {
     disk = new Map([["/one/a.md", "[i](photo.png)"], ["/two/photo.png", ""]]);
     const app = setup();

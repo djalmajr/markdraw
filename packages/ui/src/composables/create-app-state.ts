@@ -303,7 +303,7 @@ export { FontFamilies, FontSizes };
 export function findEntryInTree(entries: readonly FSEntry[], path: string): FSEntry | null {
   for (const entry of entries) {
     if (entry.path === path) return entry;
-    if (path.startsWith(`${entry.path}/`)) return findEntryInTree(entry.children ?? [], path);
+    if (path[entry.path.length] === "/" && path.startsWith(entry.path)) return findEntryInTree(entry.children ?? [], path);
   }
   return null;
 }
