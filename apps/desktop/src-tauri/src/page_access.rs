@@ -19,10 +19,15 @@
 //! ## The window
 //! Only the app opens in the window, whatever asks for another address. On
 //! Windows the engine asks about the window alone. On Linux and macOS it asks
-//! about each frame too and does not say which one it is, so there the window is
-//! watched apart: on Linux before the other page replaces the app, on macOS right
-//! after, and then the app is opened again.
+//! about each frame too, and does not say which one it is. On the Mac our
+//! method of the delegate reads from the action which one asks
+//! (`mac_navigation.rs`), and the window refuses a page from outside before it
+//! opens. On Linux the window is watched apart, which takes the app out of it
+//! before the other page settles. What comes by a way the engine does not ask
+//! about — the history, a redirect of the system — is still taken when it
+//! starts to load, and the app is opened again.
 
+use std::cell::Cell;
 use tauri::ipc::{CallbackFn, InvokeResponseBody};
 use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
@@ -141,14 +146,15 @@ fn home(dev_server: Option<Url>) -> Url {
 fn window_guard<R: Runtime>() -> TauriPlugin<R> {
     let plugin = tauri::plugin::Builder::new("window-guard")
         .on_navigation(|webview, url| {
-            if cfg!(windows) {
-                is_app(url, true, dev_server(webview).as_ref())
-            } else {
-                // No frame of the app shows one; a dropped file would.
-                url.scheme() != "file"
-            }
+            let asked = ASKED.with(|asked| asked.get()).unwrap_or(Asked::Nobody);
+            let decision = webview
+                .state::<print_page::PrintPageState>()
+                .decide(webview.label(), url.as_str());
+            navigate(url, dev_server(webview).as_ref(), asked, &decision, cfg!(windows))
         })
         .on_page_load(|webview, payload| {
+            // The net for what the engine does not ask about, the Mac
+            // included: the history, a redirect of the system.
             // `Started` comes when the page is already the one of the window.
             if !cfg!(target_os = "macos") || payload.event() != PageLoadEvent::Started {
                 return;
@@ -180,6 +186,15 @@ fn window_guard<R: Runtime>() -> TauriPlugin<R> {
         let watched =
             webview.with_webview(move |platform| linux::keep_in_app(&platform.inner(), server));
         if let Err(error) = watched {
+            crate::warning::warn(format!("The window is not kept in the app: {error}"));
+        }
+    });
+    // On the Mac, whose method of the delegate answers WebKit is ours
+    // (`mac_navigation`); one line of the log when it could not be put.
+    #[cfg(target_os = "macos")]
+    let plugin = plugin.on_webview_ready(|webview| {
+        if let Err(error) = webview.with_webview(|platform| crate::mac_navigation::watch(platform.inner()))
+        {
             crate::warning::warn(format!("The window is not kept in the app: {error}"));
         }
     });
@@ -215,6 +230,56 @@ fn route(url: &Url, server: Option<&Url>, decision: print_page::Decision) -> Hom
                 Home::Go
             }
         }
+    }
+}
+
+/// Who asked the engine about a page, as the method of the Mac read it from
+/// the action. `Nobody` and `NoTarget` keep the rule of today.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Asked {
+    /// The window itself.
+    Window,
+    // One frame of the page, or an action with no target frame: the method of
+    // the Mac constructs them; on the other systems only the tests do, which
+    // the build of the library here cannot see.
+    #[allow(dead_code)]
+    Frame,
+    #[allow(dead_code)]
+    NoTarget,
+    /// Nothing answered: our method is not on the class, or nothing on this
+    /// system puts it.
+    Nobody,
+}
+
+// Who asked, for the time of one question of the engine. The method of the
+// Mac writes it (`mac_navigation`); elsewhere it stays empty.
+thread_local! {
+    pub(crate) static ASKED: Cell<Option<Asked>> = const { Cell::new(None) };
+}
+
+/// What `on_navigation` answers to the engine.
+///
+/// The window of the app asks for a page: it must already be one of the app,
+/// the rule that `route` has for that window — the other page never takes its
+/// place, not for an instant. The paper keeps its rule: what it loads today it
+/// loads, and `on_page_load` closes the live one on a stranger. A frame, a load
+/// that did not say who asked, an action with no target frame: as today —
+/// Windows knows only the app, and elsewhere a page of the computer would not
+/// open.
+fn navigate(
+    url: &Url,
+    server: Option<&Url>,
+    asked: Asked,
+    decision: &print_page::Decision,
+    windows: bool,
+) -> bool {
+    if asked == Asked::Window && *decision == print_page::Decision::Not {
+        return is_app(url, windows, server);
+    }
+    if windows {
+        is_app(url, true, server)
+    } else {
+        url.scheme() != "file"
     }
 }
 
@@ -581,6 +646,220 @@ pub(crate) mod tests {
             };
             let found = plugin.on_navigation(window.as_ref(), &url);
             assert_eq!(found, expected, "{address}");
+        }
+    }
+
+    /// Who asked, the page, what the window is to `print_page`, and whether the
+    /// engine may let the page open (MRK-404, D2): the window of the app keeps
+    /// the rule that `route` has today, everything else stays as today. The
+    /// live paper and an old one load what they load today — `on_page_load`
+    /// still closes the live one on a stranger.
+    const NAVIGATIONS: &[(&str, Asked, print_page::Decision, bool)] = &[
+        // The window of the app: only a page of the app takes its place.
+        ("tauri://localhost", Asked::Window, print_page::Decision::Not, true),
+        (
+            "tauri://localhost/index.html?a#b",
+            Asked::Window,
+            print_page::Decision::Not,
+            true,
+        ),
+        (
+            "tauri://localhost/excalidraw/index.html",
+            Asked::Window,
+            print_page::Decision::Not,
+            true,
+        ),
+        // The dev server, while the app is developed; and one of another port.
+        (
+            "http://127.0.0.1:2444/",
+            Asked::Window,
+            print_page::Decision::Not,
+            true,
+        ),
+        (
+            "http://127.0.0.1:2445/",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        (
+            "https://example.com/",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        (
+            "tauri://localhost.example/",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        // The preview of an `.html` file, and an empty page, take it neither.
+        (
+            "markdraw-preview://r0/page.html",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        ("about:blank", Asked::Window, print_page::Decision::Not, false),
+        (
+            "about:srcdoc",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        (
+            "file:///etc/hosts",
+            Asked::Window,
+            print_page::Decision::Not,
+            false,
+        ),
+        // A frame: the preview and the sites of a person show in it, as today.
+        (
+            "markdraw-preview://r0/page.html",
+            Asked::Frame,
+            print_page::Decision::Not,
+            true,
+        ),
+        (
+            "https://example.com/",
+            Asked::Frame,
+            print_page::Decision::Not,
+            true,
+        ),
+        ("about:blank", Asked::Frame, print_page::Decision::Not, true),
+        (
+            "file:///etc/hosts",
+            Asked::Frame,
+            print_page::Decision::Not,
+            false,
+        ),
+        // The action with no target frame, and a load that did not say who
+        // asked: as today.
+        (
+            "https://example.com/",
+            Asked::NoTarget,
+            print_page::Decision::Not,
+            true,
+        ),
+        (
+            "file:///etc/hosts",
+            Asked::NoTarget,
+            print_page::Decision::Not,
+            false,
+        ),
+        (
+            "https://example.com/",
+            Asked::Nobody,
+            print_page::Decision::Not,
+            true,
+        ),
+        ("tauri://localhost", Asked::Nobody, print_page::Decision::Not, true),
+        // The live paper: its own origin stays, the stranger loads and the
+        // window closes, as `route` and `on_page_load` do today.
+        (
+            "markdraw-preview://0a1b/page.html",
+            Asked::Window,
+            print_page::Decision::Live(print_page::Load::Stay),
+            true,
+        ),
+        (
+            "tauri://localhost/index.html",
+            Asked::Window,
+            print_page::Decision::Live(print_page::Load::Refuse),
+            true,
+        ),
+        (
+            "https://example.com/",
+            Asked::Window,
+            print_page::Decision::Live(print_page::Load::Refuse),
+            true,
+        ),
+        // An old paper: its loads change nothing.
+        (
+            "https://example.com/",
+            Asked::Window,
+            print_page::Decision::Old,
+            true,
+        ),
+    ];
+
+    #[test]
+    fn the_window_keeps_the_rule_the_page_load_has() {
+        let server: Url = "http://127.0.0.1:2444".parse().unwrap();
+        for (address, asked, decision, others) in NAVIGATIONS {
+            let url: Url = address.parse().unwrap_or_else(|_| panic!("{address}"));
+            let found = navigate(&url, Some(&server), *asked, decision, false);
+            assert_eq!(found, *others, "{address}, asked: {asked:?}");
+            // An installed app knows no server.
+            let installed = *others && !address.starts_with("http://127.");
+            assert_eq!(
+                navigate(&url, None, *asked, decision, false),
+                installed,
+                "{address} without the server"
+            );
+            // Windows answers with the rule of the app whoever asked: only a
+            // page of the app, which on Windows is the address of the dev
+            // server here — a frame's preview is not the app there either.
+            let on_windows = navigate(&url, Some(&server), *asked, decision, true);
+            assert_eq!(
+                on_windows,
+                address.starts_with("http://127.0.0.1:2444"),
+                "{address} on Windows"
+            );
+        }
+    }
+
+    /// Through the real handler, with the answer the Mac's method would have
+    /// written beside the question.
+    #[test]
+    fn the_window_refuses_before_the_other_page_opens() {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                ASKED.with(|asked| asked.set(None));
+            }
+        }
+        let _clear = Clear;
+        let (_app, window) = app();
+        let mut plugin = window_guard::<MockRuntime>();
+        let app_page: Url = "tauri://localhost/index.html".parse().unwrap();
+        let preview: Url = "markdraw-preview://r0/page.html".parse().unwrap();
+        let outside: Url = "https://example.com/".parse().unwrap();
+        let blank: Url = "about:blank".parse().unwrap();
+        let asked = |who| ASKED.with(|asked| asked.set(who));
+
+        // The window itself: only the app may load; the refusal comes before
+        // the other page, which is never asked.
+        asked(Some(Asked::Window));
+        assert!(
+            !plugin.on_navigation(window.as_ref(), &outside),
+            "a page from outside took the window"
+        );
+        assert!(
+            !plugin.on_navigation(window.as_ref(), &preview),
+            "a preview took the window"
+        );
+        assert!(
+            !plugin.on_navigation(window.as_ref(), &blank),
+            "an empty page took the window"
+        );
+        assert!(plugin.on_navigation(window.as_ref(), &app_page));
+
+        // A frame keeps showing the preview and the sites of a person.
+        asked(Some(Asked::Frame));
+        assert!(
+            plugin.on_navigation(window.as_ref(), &preview),
+            "the preview stopped opening in a frame"
+        );
+        assert!(plugin.on_navigation(window.as_ref(), &outside));
+
+        // The action with no target frame, and a load that did not say who
+        // asked, stay as today.
+        for who in [Some(Asked::NoTarget), None] {
+            asked(who);
+            assert!(plugin.on_navigation(window.as_ref(), &outside));
+            assert!(plugin.on_navigation(window.as_ref(), &preview));
         }
     }
 
