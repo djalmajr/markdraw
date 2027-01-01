@@ -16,6 +16,7 @@ import IconColumns from "~icons/lucide/columns-2";
 import IconMenu from "~icons/lucide/menu";
 import IconAppWindow from "~icons/lucide/app-window";
 import IconRefreshCw from "~icons/lucide/refresh-cw";
+import IconSave from "~icons/lucide/save";
 import IconSettings from "~icons/lucide/settings";
 import IconLogOut from "~icons/lucide/log-out";
 import IconMinimize2 from "~icons/lucide/minimize-2";
@@ -44,6 +45,13 @@ import {
 function settingsShortcutHint(): string {
   const platform = detectPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
   return formatBinding(effectiveKeys("app.settings", platform), platform);
+}
+
+/** Display hint for the `file.save` binding, same as above: the menu item
+ *  runs what the key runs, so the key shown is the key that was bound. */
+function saveShortcutHint(): string {
+  const platform = detectPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
+  return formatBinding(effectiveKeys("file.save", platform), platform);
 }
 
 interface ToolbarProps {
@@ -80,7 +88,11 @@ interface ToolbarProps {
    *  close-behaviour menu calls the `tray` choice "Keep the app running"
    *  instead of promising a tray it does not have. */
   showTrayIcon?: boolean;
-  tocVisible: boolean;
+  /** MRK-416: the right panel is open AND its tab in front is the Outline.
+   *  Not "the panel is visible": with the panel open on the chat or the
+   *  references the button is not pressed (the command would front the
+   *  Outline, not repeat what the screen shows). */
+  tocOutlineActive: boolean;
   onEditorModeChange: (mode: "edit" | "split" | "preview") => void;
   onCheckForUpdates?: () => void;
   /** Open the app Settings dialog. Wired to a menu item; if omitted
@@ -97,6 +109,12 @@ interface ToolbarProps {
   onExportPdf?: () => void;
   /** `onExportPdf` saves a copy of the open file, and says so. */
   exportSavesCopy?: boolean;
+  /** Save the document the person is on, as Ctrl+S/⌘S does. When omitted the
+   *  item is hidden (hosts without a file to save). */
+  onSave?: () => void;
+  /** False when the shortcut would do nothing today — nothing to save — and
+   *  the item shows off (MRK-73). */
+  canSave?: boolean;
   onGoBack?: () => void;
   onGoForward?: () => void;
   onOpenFolder?: () => void;
@@ -161,7 +179,7 @@ export function Toolbar(props: ToolbarProps) {
           <Toggle
             {...triggerProps}
             size="sm"
-            pressed={props.tocVisible}
+            pressed={props.tocOutlineActive}
             onChange={props.onToggleToc}
           >
             <IconPanelRight width={14} height={14} />
@@ -349,8 +367,17 @@ export function Toolbar(props: ToolbarProps) {
         {/* Action group — Settings + Export. Theme, Keyboard shortcuts,
             Release notes and About moved into the Settings dialog (their
             own sections); only the genuinely menu-first actions remain. */}
-        <Show when={(props.hasFile && props.onExportPdf) || props.onOpenSettings}>
+        <Show when={props.onSave || (props.hasFile && props.onExportPdf) || props.onOpenSettings}>
           <DropdownMenuSeparator />
+        </Show>
+        {/* Save — the same command as the key, off when the key does nothing
+            (nothing on the active pane can be saved, MRK-73). */}
+        <Show when={props.onSave}>
+          <DropdownMenuItem disabled={!props.canSave} onSelect={props.onSave}>
+            <IconSave width={14} height={14} />
+            {(useLocale(), m.command_save())}
+            <kbd class="menu-shortcut-kbd ml-auto">{saveShortcutHint()}</kbd>
+          </DropdownMenuItem>
         </Show>
         {/* App settings — opens the Settings dialog. Hidden when the host
             doesn't provide a handler (e.g. the Chrome extension). */}
@@ -364,8 +391,7 @@ export function Toolbar(props: ToolbarProps) {
           </DropdownMenuItem>
         </Show>
         <Show when={props.hasFile && props.onExportPdf}>
-          {/* It returns nothing: the menu would stay open until the export ends. */}
-          <DropdownMenuItem onSelect={() => { void props.onExportPdf?.(); }}>
+          <DropdownMenuItem onSelect={props.onExportPdf}>
             <IconFileDown width={14} height={14} />
             {(useLocale(), props.exportSavesCopy ? m.save_failed_copy() : m.menu_export_pdf())}
           </DropdownMenuItem>
@@ -438,7 +464,8 @@ export function Toolbar(props: ToolbarProps) {
       <Show when={!props.minimal && props.showEditorTabs}>
         <div class="toolbar-center" data-tauri-drag-region={props.inWindowFrame ? "" : undefined}>
           <Tabs
-            value={props.editorMode}
+            // With no file every mode is off, and none of them is the one in use.
+            value={props.hasFile ? props.editorMode : ""}
             onChange={(v: unknown) => props.onEditorModeChange(String(v) as "edit" | "split" | "preview")}
           >
             <TabsList>

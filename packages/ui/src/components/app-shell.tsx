@@ -11,8 +11,13 @@ import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
-import { createFileTreeExpansion, type FileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
+import {
+  createFileTreeExpansion,
+  createFileTreeView,
+  type FileTreeExpansion,
+} from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import { Toolbar } from "./toolbar.tsx";
@@ -26,7 +31,7 @@ import type { EditorApi } from "./editor.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
 import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
-import { fromRpTabDndId } from "./right-panel-tabs.tsx";
+import { fromRpTabDndId, restorePanelKeyboard } from "./right-panel-tabs.tsx";
 import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
 import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
@@ -372,7 +377,9 @@ interface AppShellProps {
    *  the actual cross-pane open + close orchestration. */
   onMoveTab?: (tabId: string, fromPaneIndex: number) => void;
   /** The "Split editor" button, when the host has more to do than open or close
-   *  the second pane. */
+   *  the second pane. Without it, the default opens or closes the second pane
+   *  and, opening, shows the document of the pane in use in it (MRK-207) by
+   *  `onLoadFile`, as a click in the tree would open it there. */
   onToggleSplit?: () => void;
 
   // Platform-specific content (extension: FileAccessWarning wrapper)
@@ -396,6 +403,12 @@ interface AppShellProps {
    *  re-fetches; folder mode re-reads from disk). When omitted, the
    *  toolbar Reload button is hidden. */
   onReload?: () => void;
+  /** Save the active document, as the key does (MRK-73). Hidden when the
+   *  host has nothing that answers the key. */
+  onSave?: () => void;
+  /** False when the Save item would do nothing today (nothing on the screen
+   *  can be saved): the menu shows it off, like the key is mute then. */
+  canSave?: boolean;
   /** Copy the source URL of the active document. Used by the extension
    *  in URL mode for share/bookmark workflows. Hidden when omitted. */
   onCopySource?: () => void;
@@ -492,6 +505,10 @@ export function AppShell(props: AppShellProps) {
   // folders (one truth: what is expanded is what is read). The tree
   // reads and writes it through the `expansion` prop below.
   const fileTreeExpansion = props.expansion ?? createFileTreeExpansion();
+  // MRK-122: the filter text, the focused row and the scroll place are kept
+  // beside the expansion, in the same store pattern, so hiding the sidebar
+  // (the `<Show>` below) unmounts the tree but not what the person had open.
+  const fileTreeView = createFileTreeView();
 
   // MRK-116 (review F1): pruning closed roots belongs to the store's owner,
   // not the tree. Closing the LAST workspace empties the roots, which makes
@@ -500,11 +517,14 @@ export function AppShell(props: AppShellProps) {
   // host-owned map kept the closed root's entry; reopening the same folder
   // (root ids ARE the folder path) then rendered the stale expansion. This
   // shell is always mounted, so it prunes here, driven by the same roots
-  // list it passes to the tree.
+  // list it passes to the tree. MRK-122: the view store is pruned with the
+  // same list — what belonged to a closed folder goes with it, and the last
+  // folder closing clears the filter and the scroll place.
   createEffect(
     () => s.rootsList().map((root) => root.id),
     (ids) => {
       fileTreeExpansion.retainRoots(ids);
+      fileTreeView.retainRoots(ids);
     },
   );
 
@@ -678,7 +698,8 @@ export function AppShell(props: AppShellProps) {
   // Workspace files + folders for @-mention autocomplete in the chat composer.
   // Folders (including the workspace roots themselves, as `path: ""`) get a
   // trailing "/" label and attach a subtree listing instead of file content.
-  const mentionFiles = createMemo((): AiMentionEntry[] => {
+  // The chat asks for it when a mention starts: it is not kept (MRK-412).
+  const mentionFiles = (): AiMentionEntry[] => {
     const roots = s.rootsList();
     // rootLabel disambiguates duplicate names across workspaces — only set
     // (and only rendered) when more than one root is open. Root entries
@@ -710,7 +731,8 @@ export function AppShell(props: AppShellProps) {
       walkDirs(root.entries, root.id);
     }
     return entries;
-  });
+  };
+  const workspaceOpen = createMemo(() => s.rootsList().length > 0);
 
   /** "Delete" of a chat, from its tab and from the history: it asks first,
    *  unless there is nothing to lose. */
@@ -728,7 +750,13 @@ export function AppShell(props: AppShellProps) {
         confirmLabel: m.ai_chat_delete(),
         variant: "destructive",
       });
-      if (!confirmed || !find()) return;
+      if (!confirmed) {
+        // The question held the keyboard; it is gone and nothing closed. What
+        // the strip owed the keyboard before the question lands it now (MRK-417).
+        restorePanelKeyboard();
+        return;
+      }
+      if (!find()) return;
     }
     s.deleteChat(id);
   }
@@ -760,33 +788,41 @@ export function AppShell(props: AppShellProps) {
   });
 
   // Find-in-Files match selected → open the file via the host's
-  // `onLoadFile` and bump the active pane's scrollToLine so the line
-  // is centered. The bump is deferred a microtask to give Solid time
-  // to flush the file load (which includes a fetch + convert pass)
-  // before the editor receives the new content. The scrollToLine
-  // setter is attached on the pane by `<PaneView>` itself (so we can
-  // address whichever pane is active when the user picked the match).
+  // `onLoadFile`. In Edit and in Edit & Preview the active pane's
+  // scrollToLine centers the line, as always: the bump is deferred a
+  // microtask to give Solid time to flush the file load (which includes a
+  // fetch + convert pass) before the editor receives the new content. The
+  // scrollToLine setter is attached on the pane by `<PaneView>` itself (so
+  // we can address whichever pane is active when the user picked the match).
+  // In Preview there is no editor to move (MRK-419): the same pane takes the
+  // jump and opens its preview search with the term, which waits for the page
+  // of the document — no timer here, the bar is of that document alone.
   function handleFindInFilesSelect(selection: MatchSelection) {
     const entry = s.findEntryByPath(selection.path, selection.rootId);
     if (entry && entry.kind === "file") {
       props.onLoadFile(entry, selection.rootId);
-      queueMicrotask(() => {
-        setTimeout(() => {
-          const pane = s.paneManager.activePane() as PaneStore & {
-            setScrollToLine?: (line: number) => void;
-          };
-          pane.setScrollToLine?.(selection.line);
-        }, 0);
-      });
+      const target = s.paneManager.activePane() as PaneStore & {
+        setFindInFilesJump?: (jump: FindInFilesJump) => void;
+      };
+      if (fileKind(selection.path) === "document" && target.editorMode() === "preview" && target.setFindInFilesJump) {
+        target.setFindInFilesJump(selection);
+      } else {
+        queueMicrotask(() => {
+          setTimeout(() => {
+            const pane = s.paneManager.activePane() as PaneStore & {
+              setScrollToLine?: (line: number) => void;
+            };
+            pane.setScrollToLine?.(selection.line);
+          }, 0);
+        });
+      }
     }
     props.onFindInFilesClose?.();
   }
 
-  // The right panel lives inside @dnd-kit's <DragDropProvider>, whose internal
-  // re-render re-evaluates its children — an inline <TocPanel/> would be rebuilt
-  // there, leaking a second, detached panel (and its AiPanel) whose effects keep
-  // running. Memoizing it returns the SAME instance across those re-renders.
-  const rightPanelToc = createMemo(() => (
+  // Called once, inside the provider of its drags: a tab made anywhere else finds
+  // no manager, and nothing says that it cannot be dragged (MRK-428).
+  const rightPanelToc = () => (
     <TocPanel
       tocVisible={s.tocVisible()}
       hasRoot={!!props.hasRoot}
@@ -846,7 +882,7 @@ export function AppShell(props: AppShellProps) {
           onRemoveContext={s.removeAiContext}
           onReorderContext={s.reorderAiContext}
           onDismissActiveFile={s.dismissActiveFileContext}
-          mentionFiles={mentionFiles()}
+          mentionFiles={workspaceOpen() ? mentionFiles : undefined}
           slashCommands={props.aiSlashCommands}
           skills={props.aiSkills}
           onMention={(f) => props.onAddFileMention?.(f)}
@@ -884,7 +920,7 @@ export function AppShell(props: AppShellProps) {
         />
       }
     />
-  ));
+  );
 
   return (
     <AppProvider state={props.state}>
@@ -1083,9 +1119,21 @@ export function AppShell(props: AppShellProps) {
                 : props.onToggleSplit ?? (() => {
                     if (s.paneManager.panes().length > 1) {
                       s.paneManager.collapseRightPane();
-                    } else {
-                      s.paneManager.splitFromActive();
+                      return;
                     }
+                    // MRK-207: the new pane shows the document of the pane in use,
+                    // opened through `onLoadFile` as a click in the tree would open
+                    // it there. A draft has no file and an empty tab has nothing to
+                    // show: with them the new pane stays empty, as before.
+                    const source = s.paneManager.activePane();
+                    const file = source.selectedFile();
+                    const rootId = source.selectedRootId();
+                    const tab = source.tabs.getActiveTab();
+                    const openable = file?.kind === "file" && !!file.path && !!rootId
+                      && !file.path.startsWith("scratch://")
+                      && tab !== undefined && !tab.needsLoad && tab.filePath === file.path;
+                    s.paneManager.splitFromActive();
+                    if (openable) props.onLoadFile(file!, rootId!);
                   })
             }
             supportsPreview={s.canPreview()}
@@ -1100,10 +1148,16 @@ export function AppShell(props: AppShellProps) {
             sidebarVisible={s.sidebarVisible()}
             closeBehavior={props.showCloseBehaviorToggle ? s.closeBehavior() : undefined}
             showTrayIcon={props.showTrayIcon}
-            tocVisible={s.tocVisible()}
+            // MRK-416: pressed only when the outline is the tab in front —
+            // an open panel showing the chat or the references is not the
+            // state this button says it puts on the screen. With no folder
+            // open the panel is not on the screen at all.
+            tocOutlineActive={!!props.hasRoot && s.tocVisible() && s.aiActiveTab() === "toc"}
             onEditorModeChange={(m) => s.setEditorMode(m)}
             onExportPdf={props.showPdfExport !== false ? s.handleExportPdf : undefined}
             exportSavesCopy={s.exportSavesCopy()}
+            onSave={props.onSave}
+            canSave={props.canSave !== false}
             onGoBack={props.onGoBack}
             onGoForward={props.onGoForward}
             onOpenFolder={props.onOpenFolder}
@@ -1128,6 +1182,7 @@ export function AppShell(props: AppShellProps) {
                 showItemMenu={props.showFileTreeItemMenu}
                 roots={s.rootsList()}
                 expansion={fileTreeExpansion}
+                view={fileTreeView}
                 selectedPath={s.selectedFile()?.path ?? null}
                 selectedRootId={openRootId()}
                 showHiddenEntries={s.showHiddenEntries()}

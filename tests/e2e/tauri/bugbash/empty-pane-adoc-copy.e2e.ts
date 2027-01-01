@@ -1,10 +1,10 @@
 // Bugbash F1 (stage C2 triage): with no document open, the empty editor
-// pane says "Choose an .adoc file from the sidebar to preview it.", but
+// pane said "Choose an .adoc file from the sidebar to preview it.", but
 // the sidebar also lists and opens .md files (notes.md, README.md).
-// Verdict: app defect (copy) — the hint is the .adoc-era text
+// Verdict: app defect (copy) — the hint was the .adoc-era text
 // (packages/ui/src/components/empty-state.tsx, i18n
-// `empty_select_file_hint`). Kept as an expected failure until the copy
-// is fixed; tagged `bugbash` per node_modules/e2e/docs/explore.mdx.
+// `empty_select_file_hint`). Fixed (MRK-50): the hint speaks of any
+// document; the expected failure came off and what it checks stayed.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,15 +58,13 @@ describe("bugbash F1 empty-pane hint", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F1 app defect (copy): empty hint says 'Choose an .adoc file from the sidebar to preview it.' while .md files open fine",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
       // No document is open: the empty pane is showing.
       await expect(screen.getByText("Select a file")).toBeVisible();
-      // Correct behaviour: the hint must not restrict the choice to
-      // .adoc files when the sidebar lists .md/.adoc/media supported
-      // by the same pane.
+      // The hint must not restrict the choice to .adoc files when the
+      // sidebar lists .md/.adoc/media supported by the same pane.
       await expect(
         screen.getByText(/Choose an \.adoc file from the sidebar/),
       ).toBeHidden();

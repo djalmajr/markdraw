@@ -180,7 +180,7 @@ async function searchedDraft() {
   view.dispatch({ changes: { from: 0, insert: TEXT } });
   flush();
   await wait(500);
-  await runCommand("Editor Mode: Split");
+  await runCommand("Editor Mode: Edit & Preview");
   await wait(500);
   editorOf(0)!.focus();
   editorOf(0)!.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
@@ -216,7 +216,7 @@ describe("the search of a draft that is saved", () => {
 
     // The next document on the screen has neither the term nor a bar.
     await runCommand("New Scratch: Markdown");
-    await runCommand("Editor Mode: Split");
+    await runCommand("Editor Mode: Edit & Preview");
     await wait(300);
     expect(searches()).toEqual([null, null]);
     (document.activeElement as HTMLElement | null)?.blur();

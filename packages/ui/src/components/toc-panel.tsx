@@ -100,7 +100,18 @@ export function TocPanel(props: TocPanelProps) {
     // tab is active (they don't apply to chats or references).
     if (activeTab() === "toc") {
       items.push(
-        { id: "expand", label: m.toc_expand_all(), separatorBefore: true, onSelect: () => props.setTocExpanded(true) },
+        {
+          id: "expand",
+          label: m.toc_expand_all(),
+          separatorBefore: true,
+          // MRK-414: "every title" includes the ones a level filter hides —
+          // expand goes to level 4, the deepest of the menu (no CSS rule
+          // hides a level-4 tree), and the menu's mark moves to it.
+          onSelect: () => {
+            props.setTocLevels(4);
+            props.setTocExpanded(true);
+          },
+        },
         { id: "collapse", label: m.toc_collapse_all(), onSelect: () => props.setTocExpanded(false) },
       );
       for (const lvl of [1, 2, 3, 4] as const) {
@@ -130,6 +141,7 @@ export function TocPanel(props: TocPanelProps) {
       <RightPanelTabs
         tabs={props.tabs ?? []}
         activeId={activeTab()}
+        visible={props.tocVisible && props.hasRoot}
         onSelect={changeTab}
         onClose={(id) => props.onClose?.(id)}
         onCloseOthers={(id) => props.onCloseOthers?.(id)}

@@ -1,5 +1,5 @@
 // Bugbash TB6 (toolbar-menu-and-native-menu explore triage, 2026-12-16,
-// phase 1 static): "Check for updates" appeared to hang on a
+// phase 1 static): "Check for Updates" appeared to hang on a
 // stuck "Loading" status with no result. Verdict: undecidable
 // statically — and what the check answers cannot be seen in e2e.
 // A manual check ends in a native message() dialog for
@@ -62,9 +62,9 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-describe("bugbash TB6 Check for updates inventory", () => {
+describe("bugbash TB6 Check for Updates inventory", () => {
   test(
-    "the Menu lists an enabled Check for updates item (execution is a native dialog, not driven here)",
+    "the Menu lists an enabled Check for Updates item (execution is a native dialog, not driven here)",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, wsRoot }) => {
       void wsRoot;

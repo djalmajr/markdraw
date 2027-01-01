@@ -69,4 +69,42 @@ describe("bugbash F2 folder row click", () => {
       await expect(child).toBeVisible();
     },
   );
+
+  test(
+    "a folder is a button with its name that says open or closed, and opens by the keyboard (MRK-118, MRK-144)",
+    { platforms: ["tauri"], tags: ["tree"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const nav = screen.getByRole("navigation");
+      const child = nav.getByText("arquitetura");
+      const folder = nav.getByRole("button", { name: /^diagramas/ });
+      const said = (selector: string) =>
+        tauri.evalJs(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-expanded') ?? 'nothing'`);
+      const row = '.tree-item[data-path="diagramas"][role="button"]';
+      const press = (key: string) =>
+        tauri.evalJs(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true })); 'pressed'`);
+
+      await expect(folder).toBeVisible();
+      expect(await said(row)).toBe("false");
+      await expect(child).toBeHidden();
+      await folder.tap();
+      await press("ArrowRight");
+      await expect(child).toBeVisible();
+      expect(await said(row)).toBe("true");
+      await press("ArrowLeft");
+      await expect(child).toBeHidden();
+      expect(await said(row)).toBe("false");
+
+      // With a second workspace the name in the header is a button too, and tells the same.
+      const second = join(wsRoot, "partials");
+      await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(second)}); 'opened'`);
+      const header = `.workspace-root-header[data-root-id="${second}"]`;
+      const name = `${header} .workspace-root-name[role="button"]`;
+      await expect.poll(() => said(name)).toBe("true");
+      await tauri.evalJs(`document.querySelector(${JSON.stringify(header)}).querySelector('.tree-chevron').click(); 'closed'`);
+      await expect.poll(() => said(name)).toBe("false");
+      // No button of a header is inside another: a screen reader finds each one.
+      expect(await tauri.evalJs(`document.querySelectorAll('.workspace-root-header [role="button"] button, .workspace-root-header[role="button"] button').length`)).toBe(0);
+      await expect.poll(() => tauri.evalJs(`document.querySelectorAll('.workspace-root-header[aria-roledescription], .workspace-root-header[tabindex]').length`)).toBe(0);
+    },
+  );
 });

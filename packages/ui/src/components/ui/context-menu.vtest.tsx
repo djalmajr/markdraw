@@ -60,6 +60,24 @@ describe("ContextMenu", () => {
     expect(open()).toBe(false);
   });
 
+  it("fecha ao escolher um item, mesmo que o comando dele ainda não tenha terminado", async () => {
+    const onSelect = vi.fn(() => new Promise<void>(() => {}));
+    const [open, setOpen] = createSignal(false);
+    const screen = render(() => (
+      <ContextMenu open={open()} onOpenChange={setOpen} gutter={4}>
+        <ContextMenuTrigger as="div" tabindex="0">Área</ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={onSelect}>Abrir</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    ));
+    fireEvent.contextMenu(screen.getByText("Área"), { clientX: 10, clientY: 10 });
+    flush();
+    fireEvent.click(screen.baseElement.querySelector('[role="menuitem"]')!);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(open()).toBe(false));
+  });
+
   it("abre quando o evento contextmenu tem origem de teclado", () => {
     const [open, setOpen] = createSignal(false);
     const screen = render(() => (

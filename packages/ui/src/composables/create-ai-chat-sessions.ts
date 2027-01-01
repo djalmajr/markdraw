@@ -713,7 +713,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   }
 
   function renameSession(id: string, title: string): void {
-    patchMeta(id, { title: title.trim() });
+    // With no name, a chat has the one of its first message again.
+    const turns = (): readonly ChatTurn[] => {
+      const store = records.get(id)?.store;
+      return store ? durableTurns(store) : closedTurns(id).turns;
+    };
+    const first = title.trim() ? undefined : turns().find((turn) => turn.role === "user");
+    patchMeta(id, { title: title.trim() || (first ? deriveTitle(first.content) : "") });
     bump();
     schedulePersistIndex();
   }

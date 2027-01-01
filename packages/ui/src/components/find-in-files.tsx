@@ -2,8 +2,10 @@ import { For, Show, createMemo, createSignal, onSettled, createEffect } from "so
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPaletteFocus } from "./palette-focus.tsx";
+import { isInputMethodKey } from "../lib/input-method.ts";
+import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { PaletteNotice } from "./palette.tsx";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 
 export interface FileMatch {
   path: string;
@@ -13,11 +15,9 @@ export interface FileMatch {
   column_end: number;
 }
 
-export interface MatchSelection {
-  rootId: string;
-  path: string;
-  line: number;
-}
+/** What was chosen, as it travels to `onSelect`: the pane that opens the
+ *  document turns it into a search of that document's preview bar (MRK-419). */
+export type MatchSelection = FindInFilesJump;
 
 export interface FindInFilesProps {
   open: boolean;
@@ -66,7 +66,18 @@ export function FindInFiles(props: FindInFilesProps) {
     const root = props.rootId;
     if (!root) return;
     focus.leave();
-    props.onSelect({ rootId: root, path: match.path, line: match.line_number });
+    // The term, the options and the place in the line travel with the choice:
+    // in Preview the document is searched in the bar, where the page has no
+    // line of source to point at (MRK-419).
+    props.onSelect({
+      rootId: root,
+      path: match.path,
+      line: match.line_number,
+      column: match.column_start,
+      lineText: match.line_text,
+      query: query(),
+      caseSensitive: caseSensitive(),
+    });
   }
 
   // Group results by file path while preserving the order matches arrived
@@ -181,6 +192,7 @@ export function FindInFiles(props: FindInFilesProps) {
   );
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (isInputMethodKey(event)) return;
     const length = results().length;
     switch (event.key) {
       case "Escape":
@@ -210,13 +222,17 @@ export function FindInFiles(props: FindInFilesProps) {
     props.onClose();
   }
 
-  // Document-level Esc capture (mirror of the palette pattern).
+  // Document-level capture: Esc closes from anywhere; Tab goes round inside.
   onSettled(() => {
     function global(event: KeyboardEvent) {
-      if (props.open && event.key === "Escape" && event.target !== inputRef) {
+      if (!props.open) return;
+      if (event.key === "Escape" && event.target !== inputRef) {
         event.preventDefault();
         props.onClose();
+        return;
       }
+      const panel = inputRef?.closest(".find-in-files-panel");
+      if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);
     return () => document.removeEventListener("keydown", global, true);

@@ -27,6 +27,22 @@ export function quitQuestion(losses: { drafts: boolean; files: readonly UnsavedT
   };
 }
 
+/** `quitQuestion`, for a restart that installs an update. */
+export function updateQuestion(losses: { drafts: boolean; files: readonly UnsavedTab[] }): Question {
+  const list = formatUnsavedTabList(losses.files);
+  const files = losses.files.length > 0;
+  return {
+    title: files ? m.tree_close_unsaved_title() : m.quit_drafts_title(),
+    description: !files
+      ? m.update_drafts_description()
+      : losses.drafts
+        ? m.update_drafts_and_files_description({ list })
+        : m.update_files_description({ list }),
+    confirmLabel: m.update_confirm(),
+    cancelLabel: m.dialog_cancel(),
+  };
+}
+
 /** Closing the tab of a draft that has a text. */
 export function draftQuestion(name: string): Question & { denyLabel: string } {
   return {

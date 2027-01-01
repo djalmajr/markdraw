@@ -163,7 +163,7 @@ async function mountApp() {
     const closeTab = (pane: PaneStore, id: string) => runPaneTabsCloseGesture({
       panes: manager.panes, originPane: pane, tabIds: [id],
       rootPathOf: (tab) => rootPaths().get(tab.rootId), rootNameOf: folder.getPathName,
-      isDestinationless: () => false, scratchHasContent: () => false, reopenHistory: true,
+      isDestinationless: () => false, scratchHasContent: () => false,
       confirm: ask, reportSaveFailure: onFailure, disk: folder.documentDisk,
     });
     return { state, manager, actions, folder, leaving, closeTab, exits, rootPaths, drawings: withOpenDrawings({ folder }) };

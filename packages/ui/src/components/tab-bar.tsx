@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId } from "solid-js";
 import { createMenuController } from "@ui-sdk/core/menu";
 import { PointerActivationConstraints, PointerSensor } from "@dnd-kit/dom";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
@@ -111,6 +111,11 @@ function DraggableTab(props: {
   moveLabel?: string;
 }) {
   const dndId = () => toTabDndId(props.paneIndex, props.tab.id);
+  // Not `tab.id`: two panes can have the same file.
+  const hintId = createUniqueId();
+  const temporaryHint = createMemo(() =>
+    props.tab.isPinned ? "" : (useLocale(), m.tab_temporary_hint()),
+  );
   const draggable = useDraggable({
     get id() { return dndId(); },
     get data() { return { name: props.displayName }; },
@@ -154,6 +159,7 @@ function DraggableTab(props: {
             class={[`tab-bar-item ${props.isActive ? "tab-bar-item-active" : ""}`, { "tab-bar-item-dragging": draggable.isDragging() }]}
             
             data-preview={!props.tab.isPinned ? "true" : undefined}
+            aria-describedby={props.tab.isPinned ? undefined : hintId}
             ref={(el: HTMLDivElement) => {
               tabRef = el;
               draggable.ref(el);
@@ -202,6 +208,9 @@ function DraggableTab(props: {
               <IconX width={12} height={12} />
             </button>
           </ContextMenuTrigger>
+          <Show when={temporaryHint()}>
+            <span id={hintId} class="sr-only">{temporaryHint()}</span>
+          </Show>
         </TooltipTrigger>
         <ContextMenuContent class="min-w-40">
           <Show when={props.onMove}>
@@ -221,6 +230,7 @@ function DraggableTab(props: {
         {props.tab.filePath.startsWith("scratch://")
           ? `${(useLocale(), tabDisplayName(props.tab))} (${m.tab_unsaved_scratch()})`
           : `${props.tab.rootId}/${props.tab.filePath}`}
+        {temporaryHint() ? ` — ${temporaryHint()}` : ""}
       </TooltipContent>
     </Tooltip>
   );

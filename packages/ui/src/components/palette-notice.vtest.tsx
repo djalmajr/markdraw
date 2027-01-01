@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
+import { CommandPalette } from "./command-palette.tsx";
 import { QuickOpen } from "./quick-open.tsx";
 import { SymbolPalette } from "./symbol-palette.tsx";
+import { WorkspaceSymbolPalette } from "./workspace-symbol-palette.tsx";
 
 afterEach(() => {
   cleanup();
@@ -58,5 +60,40 @@ describe("the recent files in Quick Open", () => {
     fireEvent.input(screen.getByRole("combobox"), { target: { value: "readme" } });
     flush();
     expect(screen.getAllByRole("option").map((el) => el.textContent)).toEqual(["README.mdbeta", "README.mdalpha"]);
+  });
+});
+
+describe("a space around the words of a search (MRK-421)", () => {
+  const [first, second] = ["The guide", "Other notes"].map((text, line) => ({ level: 1, line, text }));
+  const at = { rootId: "r1", rootName: "alpha", path: "a.md", fileName: "a.md" };
+  const nothing = () => {};
+  const file = (name: string): IndexedFile => ({ rootId: "r1", rootName: "alpha", path: name, name, parentDir: "" });
+
+  it.each([
+    ["Quick Open", () => <QuickOpen open files={[file("the-guide.md"), file("other.md")]} onSelect={nothing} onClose={nothing} />],
+    ["the headings", () => <SymbolPalette open headings={[first!, second!]} onSelect={nothing} onClose={nothing} />],
+    ["the symbols", () => <WorkspaceSymbolPalette open symbols={[{ ...at, heading: first! }, { ...at, heading: second! }]} onSelect={nothing} onClose={nothing} />],
+    ["the commands", () => (
+      <CommandPalette
+        open
+        commands={[{ id: "a", group: "Help", title: "The guide", run: nothing }, { id: "b", group: "Help", title: "Other", run: nothing }]}
+        onClose={nothing}
+      />
+    )],
+  ])("changes nothing in %s, not even what is marked", (_name, palette) => {
+    render(palette);
+    const field = screen.getByRole<HTMLInputElement>("combobox");
+    const rows = (value: string) => {
+      fireEvent.input(field, { target: { value } });
+      flush();
+      return screen.queryAllByRole("option").map((row) => row.innerHTML);
+    };
+    const all = rows("");
+    const found = rows("guide");
+    expect([all.length, found.length]).toEqual([2, 1]);
+    for (const value of [" guide", "guide ", "  guide\t"]) expect(rows(value)).toEqual(found);
+    // The field keeps what was typed: the next word comes after the space.
+    expect(field.value).toBe("  guide\t");
+    expect(rows("  ")).toEqual(all);
   });
 });

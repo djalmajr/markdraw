@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { EmptyState } from "./empty-state.tsx";
 
@@ -239,5 +239,25 @@ describe("EmptyState", () => {
 
       switchLocale("en");
     });
+  });
+});
+
+describe("EmptyState — the empty pane speaks of any document (MRK-50)", () => {
+  it("says the hint without naming .adoc, in every language of the app", () => {
+    const cases: Array<[locale: string, expected: string]> = [
+      ["en", "Choose a document from the sidebar to preview it."],
+      ["pt-BR", "Escolha um documento na barra lateral para ver aqui."],
+      ["es", "Elige un documento en la barra lateral para verlo aquí."],
+    ];
+    for (const [locale, expected] of cases) {
+      switchLocale(locale);
+      const { container, getByText } = render(() => <EmptyState hasRoot={true} />);
+      expect(getByText(expected)).not.toBeNull();
+      // The old copy promised only .adoc files; the pane previews every
+      // supported document kind (and the sidebar lists them all).
+      expect(container.textContent).not.toContain(".adoc");
+      cleanup();
+    }
+    switchLocale("en");
   });
 });

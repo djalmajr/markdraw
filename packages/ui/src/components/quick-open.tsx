@@ -21,6 +21,14 @@ export interface QuickOpenProps {
 
 const VISIBLE_LIMIT = 50;
 
+/** The list has the files as they are, with no copy of each one: a workspace can have
+ *  hundreds of thousands. Only the rows that `filter` gives are ranked. */
+type PaletteItem = IndexedFile | RankedResult;
+
+function fileOf(item: PaletteItem): IndexedFile {
+  return "file" in item ? item.file : item;
+}
+
 export function QuickOpen(props: QuickOpenProps) {
   // The ranker puts the recent files first, but keeps the order it receives.
   const files = createMemo<readonly IndexedFile[]>(() => {
@@ -30,25 +38,19 @@ export function QuickOpen(props: QuickOpenProps) {
     return [...props.files].sort((a, b) => rankOf(a) - rankOf(b));
   });
   return (
-    <Palette<RankedResult>
+    <Palette<PaletteItem>
       open={props.open}
-      items={
-        // Wrap the file list as ranked results so the filter and the row
-        // renderer share the same shape (with name/path positions).
-        files().map<RankedResult>((file) => ({
-          file,
-          score: 0,
-          namePositions: [],
-          pathPositions: [],
-        }))
-      }
+      items={files()}
       filter={(query) =>
         fuzzyFilter(query, files(), {
           recents: props.recents,
           limit: VISIBLE_LIMIT,
         })
       }
-      getKey={(result) => `${result.file.rootId}::${result.file.path}`}
+      getKey={(item) => {
+        const file = fileOf(item);
+        return `${file.rootId}::${file.path}`;
+      }}
       placeholder={(useLocale(), m.find_placeholder())}
       ariaLabel={(useLocale(), m.find_placeholder())}
       emptyItemsMessage={(useLocale(), m.quick_open_empty())}
@@ -56,8 +58,16 @@ export function QuickOpen(props: QuickOpenProps) {
         ? { text: (useLocale(), m.search_needs_folder()), onOpenFolder: props.onOpenFolder }
         : undefined}
       emptyResultsMessage={(useLocale(), m.find_in_files_no_results())}
-      renderRow={(result) => <Row result={result} />}
-      onSelect={(result) => props.onSelect(result.file)}
+      renderRow={(item) => (
+        <Row
+          result={
+            "file" in item
+              ? item
+              : { file: item, score: 0, namePositions: [], pathPositions: [] }
+          }
+        />
+      )}
+      onSelect={(item) => props.onSelect(fileOf(item))}
       onClose={props.onClose}
     />
   );
@@ -67,7 +77,7 @@ function Row(props: { result: RankedResult }) {
   return (
     <>
       <div class="quick-open-row-name">
-        {renderHighlighted(props.result.file.name, props.result.namePositions)}
+        {renderHighlighted(props.result.file.name.normalize(), props.result.namePositions)}
       </div>
       <div class="quick-open-row-meta">
         {renderRowMeta(props.result)}
@@ -108,21 +118,16 @@ function renderHighlighted(text: string, positions: readonly number[]) {
 
 function renderRowMeta(result: RankedResult) {
   const file = result.file;
-  if (result.pathPositions.length > 0) {
-    return (
-      <>
-        <span class="quick-open-row-root">{file.rootName}</span>
-        <span class="quick-open-row-sep">·</span>
-        {renderHighlighted(file.path, result.pathPositions)}
-      </>
-    );
-  }
+  // The folder alone: the name of the file is already beside it.
+  // The search counts its positions on the composed letters.
+  const folder = file.parentDir.normalize();
+  const folderPositions = result.pathPositions.filter((p) => p < folder.length);
   return (
     <>
       <span class="quick-open-row-root">{file.rootName}</span>
-      <Show when={file.parentDir.length > 0}>
+      <Show when={folder.length > 0}>
         <span class="quick-open-row-sep">·</span>
-        <span>{file.parentDir}</span>
+        <span>{renderHighlighted(folder, folderPositions)}</span>
       </Show>
     </>
   );

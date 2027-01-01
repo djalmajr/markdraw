@@ -573,13 +573,31 @@ describe("createTabStore", () => {
       expect(store.getTab(id)?.previewScrollAnchor).toEqual({ blockIndex: 1, offset: 12 });
     });
   });
+  it("restoreTabState gives the restored tab its mode and pin, and the pane one temporary tab", () => {
+    // MRK-395. Mutation captured: pinning every tab would lose the temporary
+    // one; pinning none would leave two; always pinning the others would take
+    // the place of the person's temporary tab on a restore that is itself fixed.
+    withStore((store) => {
+      store.loadInActiveTab(entry("user.md"), "r"); // the person's temporary tab
+      flush();
+      store.openTab(entry("a.md"), "r", { background: true });
+      store.restoreTabState("r::a.md", { editorMode: "edit", isPinned: true });
+      flush();
+      expect(store.getTab("r::a.md")).toMatchObject({ editorMode: "edit", isPinned: true });
+      expect(store.getTab("r::user.md")?.isPinned).toBe(false);
+      store.openTab(entry("b.md"), "r", { background: true });
+      store.restoreTabState("r::b.md", { editorMode: "split", isPinned: false });
+      flush();
+      expect(store.getTab("r::b.md")).toMatchObject({ editorMode: "split", isPinned: false });
+      expect(store.getTab("r::user.md")?.isPinned).toBe(true); // the older temporary is fixed
+    });
+  });
 });
 
 describe("closeTabsWithoutReopen (MRK-131 F3)", () => {
   it("closes and activates like closeTabs but leaves the reopen stack empty", () => {
-    // Close All's baseline (closeAllTabs) never fed the reopen stack; the
-    // gesture closes a snapshot id-by-id, so it needs the same semantics
-    // with closeTabs' activation/selection handling.
+    // For the tabs that the person did not close: the same activation and
+    // selection as closeTabs, without the stack.
     withStore((store) => {
       store.openTab(entry("a.md"), "root");
       flush();
@@ -993,3 +1011,27 @@ describe("a tab closed by Discard comes back from the disk (MRK-165)", () => {
   });
 });
 
+describe("what the list of closed tabs holds (MRK-208)", () => {
+  it("50 tabs, the last closed first, and not the one before them", () => {
+    withStore((store) => {
+      const ids = Array.from({ length: 51 }, (_, i) => store.openTab(entry(`f${i}.md`), "r"));
+      flush();
+      store.closeTabs(ids);
+      flush();
+      for (const id of ids.slice(1).reverse()) expect(store.reopenClosedTab()?.id).toBe(id);
+      expect(store.reopenClosedTab()).toBeUndefined();
+    });
+  });
+
+  it("a drawing with no file, whose text is elsewhere, and not the empty tab", () => {
+    withStore((store) => {
+      const drawing = store.openTab(entry("scratch://Untitled-1.excalidraw"), "__scratch__");
+      const empty = store.openTab({ name: "New Tab", kind: "file", path: "" }, "r");
+      flush();
+      store.closeTabs([drawing, empty]);
+      flush();
+      expect(store.reopenClosedTab()?.id).toBe(drawing);
+      expect(store.reopenClosedTab()).toBeUndefined();
+    });
+  });
+});

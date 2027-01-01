@@ -119,8 +119,12 @@ export async function isCutPending(tauri: Tauri, path: string): Promise<boolean>
  * (the overlay label) and for the destination to take the drop highlight,
  * and refuses when neither happens: a drop that never engaged must fail
  * here, not pass on the disk of the source.
+ *
+ * `noTargetAfter` is for a row that must not take the drop: the pointer goes
+ * first over that good folder, whose highlight has to come, and then over
+ * `to`, where no row of the tree may keep one. The drop happens there.
  */
-export async function dragRow(tauri: Tauri, from: string, to: string): Promise<void> {
+export async function dragRow(tauri: Tauri, from: string, to: string, options: { noTargetAfter?: string } = {}): Promise<void> {
   const dropped = await tauri.evalJs(`(async () => {
     const row = (path) => document.querySelector('nav.file-tree .tree-item[data-path=' + JSON.stringify(path) + ']');
     const source = row(${JSON.stringify(from)});
@@ -145,12 +149,18 @@ export async function dragRow(tauri: Tauri, from: string, to: string): Promise<v
     await new Promise((resolve) => setTimeout(resolve, 300));
     fire(document, 'pointermove', sx, sy + 8, 1);
     await waitFor(() => document.querySelector('.workspace-root-overlay') !== null, 'pick the row up');
+    const takes = (el) => el.closest('.tree-item-wrapper')?.classList.contains('drop-into') ?? false;
+    const good = ${JSON.stringify(options.noTargetAfter ?? null)};
+    if (good !== null) {
+      const [gx, gy] = centre(row(good));
+      fire(document, 'pointermove', gx, gy, 1);
+      await waitFor(() => takes(row(good)), 'take the drop on ' + good);
+    }
     const [tx, ty] = centre(target);
+    if (!document.elementsFromPoint(tx, ty).some((el) => target.contains(el))) throw new Error('the pointer does not reach ' + ${JSON.stringify(to)});
     fire(document, 'pointermove', tx, ty, 1);
-    await waitFor(
-      () => target.closest('.tree-item-wrapper')?.classList.contains('drop-into') ?? false,
-      'take the drop on ' + ${JSON.stringify(to)},
-    );
+    if (good === null) await waitFor(() => takes(target), 'take the drop on ' + ${JSON.stringify(to)});
+    else await waitFor(() => document.querySelector('.tree-item-wrapper.drop-into') === null, 'lose its highlight on ' + ${JSON.stringify(to)});
     fire(document, 'pointerup', tx, ty, 0);
     return 'dropped';
   })()`);
@@ -189,7 +199,10 @@ export async function typeThenPaste(tauri: Tauri, text: string, folderPath: stri
     const nav = document.querySelector('nav.file-tree');
     const press = (key, more) => nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
     nav.focus();
+    // The first row is the header of the workspace; the one after it is the first folder.
     press('Home');
+    await pause(50);
+    press('ArrowDown');
     await pause(100);
     const row = nav.querySelector('.tree-item.focused')?.dataset.path;
     if (row !== ${JSON.stringify(folderPath)}) throw new Error('the focus of the tree is on ' + row);

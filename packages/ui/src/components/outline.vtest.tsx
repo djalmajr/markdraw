@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { convertAdoc } from "@markdraw/core/asciidoc.ts";
 import { convertMarkdown } from "@markdraw/core/markdown.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
+import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { sanitizeHtml } from "../lib/html-fragment.ts";
 import { AppShell } from "./app-shell.tsx";
@@ -170,7 +171,7 @@ describe("O1d/O5: an .html page's outline comes from the text of the file", () =
     await open(state.paneManager.activePane(), "page.html", "<p>Only text</p>");
     expect(view.container.querySelector(".toc-panel-tree #toc")).toBeNull();
     expect(view.container.querySelector(".toc-panel-empty")?.textContent)
-      .toBe("No headings found in this document.");
+      .toBe("No headings in this document");
   });
 
   it("has the words that the page shows, also of a title with marks in it", async () => {
@@ -310,5 +311,49 @@ describe("O2/O3: outline built from rendered headings", () => {
     expect(Array.from(host.querySelectorAll("#toc li > a"), (a) => a.getAttribute("href")))
       .toEqual(["#top", "#section-a", "#sub", "#section-b"]);
     expect(host.querySelector("#toc > ul > li > ul > li > ul > li > a")?.textContent).toBe("Sub");
+  });
+});
+
+// MRK-121-4, with the real history of the app.
+describe("O7: the outline follows Go back and Go forward", () => {
+  it("in each pane, over its own history", async () => {
+    const { state, open, outlineState } = mountShell();
+    const TEXT: Record<string, string> = { "a.md": "# Alpha\n", "b.md": "# Beta\n", "c.md": "# Gamma\n", "d.md": "# Delta\n" };
+    const entryOf = (name: string) => ({ kind: "file" as const, name, path: name });
+    state.setRoots(new Map([["/vault", { id: "/vault", name: "vault", collapsed: false, entries: Object.keys(TEXT).map(entryOf) }]]));
+    const load = (entry: { name: string }) => open(state.paneManager.activePane(), entry.name, TEXT[entry.name]!);
+    const nav = createNavigation({
+      state,
+      rootPaths: () => new Map([["/vault", "/vault"]]),
+      loadFileContent: load,
+      onOpenFile: load,
+      tabStore: () => state.paneManager.activePane().tabs,
+      onActivateTab: (id) => { state.paneManager.activePane().tabs.activateTab(id); },
+    });
+    const visit = async (name: string) => {
+      await load({ name });
+      state.pushNavHistory({ entry: entryOf(name), rootId: "/vault" });
+      flush();
+    };
+    const walk = async (step: () => void) => {
+      step();
+      await settle();
+      return outlineState().list;
+    };
+
+    await visit("a.md");
+    await visit("b.md");
+    expect(outlineState().list).toEqual(["Beta"]);
+    expect(await walk(nav.handleGoBack)).toEqual(["Alpha"]);
+    expect(await walk(nav.handleGoForward)).toEqual(["Beta"]);
+
+    state.paneManager.splitFromActive();
+    flush();
+    await visit("c.md");
+    await visit("d.md");
+    expect(await walk(nav.handleGoBack)).toEqual(["Gamma"]);
+    expect(await walk(nav.handleGoForward)).toEqual(["Delta"]);
+    // The other pane keeps the one of its own document.
+    expect(await walk(() => state.paneManager.setActivePane(0))).toEqual(["Beta"]);
   });
 });

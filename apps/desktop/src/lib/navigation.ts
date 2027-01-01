@@ -1,7 +1,8 @@
 import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { hasTextBuffer } from "@markdraw/core/utils.ts";
-import { isUnderUnread, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import type { AppState, NavPlace } from "@markdraw/ui/composables/create-app-state.ts";
+import { isScratchPath } from "./scratch.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
@@ -19,7 +20,7 @@ interface NavigationDeps {
    *  function (not a value) so navigation always operates on whichever
    *  pane is in focus when the user fires a back/forward / link click. */
   tabStore?: () => TabStore;
-  onActivateTab?: (tabId: string) => void;
+  onActivateTab?: (tabId: string, paneId: string) => void;
   /** No longer called: since MRK-71 history navigation shows a target
    *  that is not in a tab through `onOpenFile`'s preview path instead of
    *  opening a pinned tab. Kept optional so hosts that still wire it keep
@@ -131,9 +132,8 @@ export function createNavigation(deps: NavigationDeps) {
       const { path, rootId } = targetPath;
       let entry = state.findEntryByPath(path, rootId);
       const rootPath = rootPaths().get(rootId);
-      const entries = state.rootsList().find((root) => root.id === rootId)?.entries ?? [];
-      if (!entry && rootPath && isUnderUnread(entries, path)) {
-        // The tree has not read the way to it: only the disk says that it is not there.
+      if (!entry && rootPath) {
+        // The tree does not list what is ignored, or not read yet: the disk tells.
         const isGone = (await isOnDisk(rootPath, path)) === false;
         if (turn !== lastLink) return;
         if (!isGone) entry = { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path };
@@ -304,30 +304,40 @@ export function createNavigation(deps: NavigationDeps) {
     await followLink(++lastLink, look, () => notFound(visiblePath(resolve().path)), fragment, askAboutReplyLink);
   }
 
-  /** Shows the entry at `at` of the history. */
-  function showHistoryEntry(at: number, { path, rootId }: QualifiedPath, listed: FSEntry | null) {
-    const entry: FSEntry = listed ?? { name: path.slice(path.lastIndexOf("/") + 1), kind: "file", path };
+  /** Shows the entry at `at` of the history in the pane that keeps it: walking
+   *  there takes that pane in use, and one whose pane closed goes to the one in
+   *  use (MRK-202). */
+  function showHistoryEntry(at: number, place: NavPlace, listed: FSEntry | null) {
+    const entry: FSEntry = listed ?? { name: place.path.slice(place.path.lastIndexOf("/") + 1), kind: "file", path: place.path };
     state.setNavIndex(at);
 
-    // If tabs are active, check if the target is already in a tab
+    // The target may already be in a tab: in the pane of the entry first, then in
+    // the other one, which then shows it (MRK-202). The entry goes with its
+    // document, so the history tells where it is.
     if (getTabStore && onActivateTab) {
+      const index = (pane: { paneId: string }) => state.paneManager.panes().findIndex((p) => p.paneId === pane.paneId);
+      const panes = state.paneManager.panes();
+      const home = panes.find((pane) => pane.paneId === place.paneId) ?? state.paneManager.activePane();
       // A tab moved onto the path while another held the name has a suffixed id.
-      const tab = getTabStore().findTabByFile(path, rootId);
-      if (tab) {
-        onActivateTab(tab.id);
-        return;
-      }
-      // MRK-71: target not in a tab — show it through the same surface a
-      // tree click uses (the pane's preview slot: the host's openFile
-      // recycles the single non-pinned tab via `loadInActiveTab`), never
-      // as a new pinned tab, so walking history does not grow the strip.
-      // pushHistory stays false: history navigation moves through the
-      // stack, it does not append to it.
-      void onOpenFile(entry, rootId, false, false);
+      const holder = [home, ...panes].map((pane) => [pane, pane.tabs.findTabByFile(place.path, place.rootId)] as const)
+        .find(([, tab]) => tab !== undefined);
+      state.rehomeNavEntry(at, (holder?.[0] ?? home).paneId);
+      state.withoutNavHistory(() => {
+        const pane = holder?.[0] ?? home;
+        state.paneManager.setActivePane(index(pane));
+        if (holder) onActivateTab(holder[1]!.id, holder[0].paneId);
+        // MRK-71: target not in a tab — show it through the same surface a
+        // tree click uses (the pane's preview slot: the host's openFile
+        // recycles the single non-pinned tab via `loadInActiveTab`), never
+        // as a new pinned tab, so walking history does not grow the strip.
+        // pushHistory stays false: history navigation moves through the
+        // stack, it does not append to it.
+        else void onOpenFile(entry, place.rootId, false, false);
+      });
       return;
     }
 
-    void loadFileContent(entry, false, false, rootId);
+    void loadFileContent(entry, false, false, place.rootId);
   }
 
   /** The look at the disk of "Go back" or "Go forward" that runs now, and whether the
@@ -346,6 +356,10 @@ export function createNavigation(deps: NavigationDeps) {
     const place = stack[at]!;
     const listed = state.findEntryByPath(place.path, place.rootId);
     if (listed?.kind === "file") return showHistoryEntry(at, place, listed);
+    // A draft is no file on any disk: the tree cannot list it and the disk cannot
+    // answer for it. Its tab is open in some pane (the targets are only those the
+    // panes still hold), so showing it is showing its tab (MRK-202).
+    if (isScratchPath(place.path)) return showHistoryEntry(at, place, null);
 
     // Not in the tree: hidden, outside the folder, or gone. The disk tells. A
     // folder that has the name now is not the file.

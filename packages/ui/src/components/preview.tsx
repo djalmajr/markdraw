@@ -23,7 +23,7 @@ import "prismjs/components/prism-markdown";
 import "prismjs/components/prism-toml";
 import "prismjs/components/prism-ini";
 import { SearchOverlay } from "./search-overlay.tsx";
-import type { SearchState } from "../composables/create-search-state.ts";
+import type { FindInFilesJump, SearchState } from "../composables/create-search-state.ts";
 import { DiagramViewer } from "./diagram-viewer.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import IconScan from "~icons/lucide/scan";
@@ -966,6 +966,20 @@ interface PreviewProps {
    *  `onHeadingHandled` so the host can clear the signal without claiming
    *  the jump happened in the newly opened file. */
   onHeadingDiscarded?: (heading: string) => void;
+  /** A result of "Search in files…" chosen for this document while the pane
+   *  shows it in Preview (MRK-419): the bar of this preview searches it as
+   *  soon as the page of the document is on the screen. */
+  pendingFindJump?: FindInFilesJump | null;
+  /** Root of the document on the screen: a file with the same name in another
+   *  folder is another one, and the jump is of one file only. */
+  currentRootId?: string | null;
+  /** Source text of the document on the screen. The line of the chosen source
+   *  becomes a place of the page by the share of the document before it. */
+  sourceText?: string;
+  /** Called after the jump was written into the search bar (to clear the signal). */
+  onFindJumpHandled?: (jump: FindInFilesJump) => void;
+  /** Called with the jump whose document was lost before the page was ready. */
+  onFindJumpDiscarded?: (jump: FindInFilesJump) => void;
   /** Called when user clicks a document link (.adoc/.md); receives the resolved path and optional fragment */
   onNavigate: (path: string, fragment?: string | null) => void;
   /** Called for a `#fragment` link whose target is not in this document. */
@@ -995,6 +1009,10 @@ interface PreviewProps {
   resolveMediaSrc?: ResolveMedia;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
+  /** Whether the Ctrl+F pressed now is of THIS preview: its panel holds the
+   *  focus, or the focus is on no panel and this is the pane in use (MRK-73).
+   *  Absent: one pane alone always answers. */
+  ownsFind?: () => boolean;
   /** What the find bar looks for, kept by the pane. */
   search?: SearchState;
   /** Fired after a mouseup over a non-collapsed DOM selection anchored inside
@@ -1343,6 +1361,7 @@ export function Preview(props: PreviewProps) {
       if ((e.ctrlKey || e.metaKey) && e.key === "f") {
         const activeElement = document.activeElement as HTMLElement | null;
         if (closestInApp(activeElement, ".editor-panel")) return;
+        if (props.ownsFind && !props.ownsFind()) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         props.onSearchOpenChange(!props.searchOpen);
@@ -2093,26 +2112,32 @@ export function Preview(props: PreviewProps) {
   let lastRequestPath: string | null = null;
   let lastFragment: string | null = null;
   let lastHeading: string | null = null;
+  let lastJump: FindInFilesJump | null = null;
   let completedFragment: string | null = null;
   let completedHeading: string | null = null;
+  let completedJump: FindInFilesJump | null = null;
   createEffect(
     () => ({
       path: props.currentFilePath ?? null,
       fragment: props.pendingFragment,
       heading: props.pendingHeadingText ?? null,
+      jump: props.pendingFindJump ?? null,
     }),
-    ({ path, fragment, heading }) => {
+    ({ path, fragment, heading, jump }) => {
       const droppedFragment = lastFragment;
       const droppedHeading = lastHeading;
-      const requestChanged = fragment !== droppedFragment || heading !== droppedHeading;
+      const droppedJump = lastJump;
+      const requestChanged = fragment !== droppedFragment || heading !== droppedHeading || jump !== droppedJump;
       const pathChanged = path !== lastRequestPath;
       if (pathChanged || fragment !== droppedFragment) completedFragment = null;
       if (pathChanged || heading !== droppedHeading) completedHeading = null;
+      if (pathChanged || jump !== droppedJump) completedJump = null;
       lastFragment = fragment;
       lastHeading = heading;
+      lastJump = jump;
       lastRequestPath = path;
       if (requestChanged) {
-        setRequestOwner(fragment || heading ? path : null);
+        setRequestOwner(fragment || heading || jump ? path : null);
       } else if (pathChanged) {
         setRequestOwner(null);
       }
@@ -2123,6 +2148,7 @@ export function Preview(props: PreviewProps) {
         // signal; the host decides by comparing the value before clearing.
         if (droppedFragment) props.onFragmentDiscarded?.(droppedFragment);
         if (droppedHeading) props.onHeadingDiscarded?.(droppedHeading);
+        if (droppedJump) props.onFindJumpDiscarded?.(droppedJump);
       }
     },
   );
@@ -2138,7 +2164,38 @@ export function Preview(props: PreviewProps) {
     if (untrack(requestOwner) === null) return;
     if (lastFragment) props.onFragmentDiscarded?.(lastFragment);
     if (lastHeading) props.onHeadingDiscarded?.(lastHeading);
+    if (lastJump) props.onFindJumpDiscarded?.(lastJump);
   });
+
+  /** Write the chosen line of the source into the search bar of the pane
+   *  (MRK-419). The page has no line of the source to point at: the share of
+   *  the document before that line is what tells the bar where the occurrence
+   *  belongs on the page, and the words around it say which one it is. */
+  function applyFindJump(jump: FindInFilesJump): boolean {
+    const search = props.search;
+    if (!search) return false;
+    const source = props.sourceText ?? "";
+    let before = 0;
+    for (let line = 0; line < jump.line && before < source.length; line += 1) {
+      const next = source.indexOf("\n", before);
+      if (next < 0) { before = source.length; break; }
+      before = next + 1;
+    }
+    const fraction = source.length > 0 ? Math.min(1, before / source.length) : 0;
+    untrack(() => {
+      // The case as it was searched in the files. What the person chose here
+      // for the accents stays: at most the bar marks more.
+      search.setOptions((options) => ({ ...options, ignoreCase: !jump.caseSensitive }));
+      search.setQuery(jump.query);
+      search.place = {
+        key: props.currentTabId ?? null,
+        offset: 0,
+        source: { line: jump.line, column: jump.column, lineText: jump.lineText, query: jump.query, fraction },
+      };
+      search.request();
+    });
+    return true;
+  }
 
   // Navigation requests can arrive while the document is already on
   // screen — choosing a symbol in the current file writes
@@ -2152,12 +2209,16 @@ export function Preview(props: PreviewProps) {
     () => ({
       fragment: props.pendingFragment,
       heading: props.pendingHeadingText,
-      // Only the attached generation can receive a request.
-      ready: !!props.html && renderedHtml() === props.html,
+      jump: props.pendingFindJump,
+      // Only the attached generation can receive a request. The jump of a file
+      // still on its way also waits for the read to end: the page on the screen
+      // while `loading` is the previous document's (MRK-419 S3).
+      ready: !!props.html && renderedHtml() === props.html
+        && (props.pendingFindJump === null || !props.loading),
       settled: settledGen() === renderGen,
       owner: requestOwner(),
     }),
-    ({ fragment, heading, ready, settled, owner }) => {
+    ({ fragment, heading, jump, ready, settled, owner }) => {
       if (!ready || !articleRef) return;
       // A request left over from another file must never be consumed
       // against this article, even when its fragment/heading also exists
@@ -2181,6 +2242,20 @@ export function Preview(props: PreviewProps) {
           completedHeading = heading;
           if (props.onHeadingDiscarded) props.onHeadingDiscarded(heading);
           else props.onHeadingHandled?.();
+        }
+      }
+      if (jump && completedJump !== jump) {
+        // A file with the same name in another folder is another document:
+        // the jump does not belong to this page.
+        if (jump.rootId !== (props.currentRootId ?? null)) {
+          completedJump = jump;
+          props.onFindJumpDiscarded?.(jump);
+        } else if (applyFindJump(jump)) {
+          completedJump = jump;
+          props.onFindJumpHandled?.(jump);
+        } else if (settled) {
+          completedJump = jump;
+          props.onFindJumpDiscarded?.(jump);
         }
       }
     },

@@ -547,6 +547,8 @@ export async function* mapFullStream(
 ): AsyncIterable<AIStreamPart> {
   let usage: { inputTokens?: number; outputTokens?: number } | undefined;
   let toolCalls = 0;
+  // The reply reached the size limit of the model.
+  let cutByLength = false;
   for await (const part of stream) {
     switch (part.type) {
       case "text-delta": {
@@ -614,6 +616,7 @@ export async function* mapFullStream(
         break;
       case "finish":
         usage = (part.usage ?? part.totalUsage) as typeof usage;
+        if (part.finishReason === "length") cutByLength = true;
         break;
       default:
         // Non-mapped parts (text-start/-end, reasoning-start/-end, tool-input-*,
@@ -622,6 +625,7 @@ export async function* mapFullStream(
         break;
     }
   }
+  if (cutByLength) yield { type: "incomplete", reason: "length" };
   const usagePart = buildUsagePart(usage, toolCalls);
   if (usagePart) yield usagePart;
   yield {
@@ -662,7 +666,7 @@ function createProvider(
     // A completion nudge appends its own reasoning/sources here too.
     const bufferedReasoning: string[] = [];
     const bufferedSources: SourcePart[] = [];
-    let incompleteReason: "empty" | "pending" | undefined;
+    let incompleteReason: "empty" | "pending" | "length" | undefined;
     // Structural type for the slice of StepResult we read — keeps the SDK out
     // of the contract while staying assignable from `result.steps`.
     type ToolStep = {
@@ -915,6 +919,8 @@ function createProvider(
           let mainUsage: { inputTokens?: number; outputTokens?: number } | undefined;
           let mainDone = false;
           let terminalError = false;
+          // Told below, just before `usage`, with what the nudge came to.
+          let mainCut = false;
           const mapped = mapFullStream(
             result.stream as AsyncIterable<FullStreamPart>,
             sourceByName,
@@ -927,6 +933,10 @@ function createProvider(
           for await (const part of withInactivityTimeout(mapped, inactivityMs, onTimeout, pause)) {
             if (part.type === "usage") {
               mainUsage = part;
+              continue;
+            }
+            if (part.type === "incomplete") {
+              if (part.reason === "length") mainCut = true;
               continue;
             }
             if (part.type === "done") {
@@ -952,12 +962,14 @@ function createProvider(
           // Completion nudge: the run called tools but ended empty or with
           // a promise. One extra call continues from the run's response
           // messages with toolChoice "none"; its text streams like the
-          // main run's. Usage sums both calls.
+          // main run's. Usage sums both calls. A run cut by the size limit
+          // gets no nudge: it is neither empty nor a promise.
           let nudgeUsage: { inputTokens?: number; outputTokens?: number } | undefined;
           const outcome = classifyCompletion(mainText, mainToolCalls > 0);
           if (
             (outcome === "empty" || outcome === "pending") &&
             mainToolCalls > 0 &&
+            !mainCut &&
             !controller.signal.aborted
           ) {
             // The compacted messages the main call sent, followed by the
@@ -981,6 +993,7 @@ function createProvider(
             let nudgeText = "";
             let nudgeTerminalError = false;
             let nudgeDone = false;
+            let nudgeCut = false;
             const nudgeMapped = mapFullStream(
               nudgeResult.stream as AsyncIterable<FullStreamPart>,
               sourceByName,
@@ -994,6 +1007,10 @@ function createProvider(
             )) {
               if (part.type === "usage") {
                 nudgeUsage = part;
+                continue;
+              }
+              if (part.type === "incomplete") {
+                if (part.reason === "length") nudgeCut = true;
                 continue;
               }
               if (part.type === "done") {
@@ -1018,7 +1035,9 @@ function createProvider(
             if (nudgeOutcome === "empty" || nudgeOutcome === "pending") {
               incompleteReason = nudgeOutcome;
             }
+            if (nudgeCut) incompleteReason = "length";
           }
+          if (mainCut) incompleteReason = "length";
           if (incompleteReason) yield { type: "incomplete", reason: incompleteReason };
           const totalUsage = sumUsage(mainUsage, nudgeUsage);
           const usagePart = buildUsagePart(totalUsage, mainToolCalls);
@@ -1043,6 +1062,7 @@ function createProvider(
       // AI SDK v7 reports total run usage across every step in `usage`.
       usage = result.usage;
       steps = result.steps;
+      const mainCut = result.finishReason === "length";
       if (result.reasoningText) bufferedReasoning.push(result.reasoningText);
       bufferedSources.push(...sourcePartsFrom(result.sources));
       // Completion nudge: a run that called tools but ended empty or with
@@ -1050,13 +1070,16 @@ function createProvider(
       // messages, tools defined but toolChoice "none". Its text becomes
       // the answer; usage sums both calls. A model that ignores
       // toolChoice "none" here throws the same violation as the final
-      // step — the outer catch turns it into the readable error.
+      // step — the outer catch turns it into the readable error. A run
+      // cut by the size limit gets no nudge: it is neither empty nor a
+      // promise.
       const ranTools = steps.some((step) => step.toolCalls.length > 0);
       const outcome = classifyCompletion(text, ranTools);
       if (
         (outcome === "empty" || outcome === "pending") &&
         ranTools &&
         tools &&
+        !mainCut &&
         !chatOpts?.signal?.aborted
       ) {
         const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
@@ -1084,7 +1107,9 @@ function createProvider(
         if (nudgeOutcome === "empty" || nudgeOutcome === "pending") {
           incompleteReason = nudgeOutcome;
         }
+        if (nudge.finishReason === "length") incompleteReason = "length";
       }
+      if (mainCut) incompleteReason = "length";
     } catch (e) {
       // A Stop, a lost connection, or a model that calls a tool on the final,
       // tool-less step makes the SDK throw. What the tools did before it was

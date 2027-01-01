@@ -17,7 +17,7 @@
     },
     "apps/desktop": {
       "name": "@markdraw/desktop",
-      "version": "0.32.0",
+      "version": "0.33.0",
       "dependencies": {
         "@markdraw/ai": "workspace:*",
         "@markdraw/core": "workspace:*",
@@ -208,6 +208,7 @@
     },
   },
   "patchedDependencies": {
+    "@codemirror/view@6.43.15": "patches/@codemirror%2Fview@6.43.15.patch",
     "@dnd-kit/dom@0.5.3": "patches/@dnd-kit%2Fdom@0.5.3.patch",
   },
   "overrides": {

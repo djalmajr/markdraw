@@ -109,7 +109,7 @@ export interface ChatTurn {
   /** URL sources used on this turn, deduped by `url` in arrival order. */
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
-  incomplete?: "empty" | "pending";
+  incomplete?: "empty" | "pending" | "length";
   /** The reply was stopped with a tool call still open. */
   interrupted?: true;
   /** Why this reply failed (assistant turns only). It stays with the reply:
@@ -354,8 +354,8 @@ export interface AiChatStoreConfig {
   documentPlace?: (document: AiOpenDocument) => DocumentPlace;
   /** How many renames and moves there were (`AiOpenDocument.moves`). */
   documentMoves?: () => number;
-  /** Called when an assistant turn finalizes with non-empty text (used by Plan
-   *  mode to persist the produced plan). */
+  /** Called when a reply with text came whole (used by Plan mode to persist the
+   *  produced plan). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** Where the path of a finished tool call is on the disk, or null when the
    *  host cannot tell. `inApp`: the call was to a tool of the app itself. */
@@ -480,7 +480,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   // Per-turn state mirrored outside `runTurn` so `clear()` can drop it even
   // while the turn's finally-append is still pending.
   let turnReasoningMs: number | undefined;
-  let turnIncomplete: "empty" | "pending" | undefined;
+  let turnIncomplete: "empty" | "pending" | "length" | undefined;
   let turnError: AiChatError | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);
@@ -1116,7 +1116,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
           },
         ]);
       }
-      if (finalText.trim().length > 0) config.onAssistantTurn?.(finalText, mode);
+      // What came of a reply that failed, or that the person stopped, stays in
+      // the chat only.
+      const isWhole = !signal.aborted && finalError === undefined && finalIncomplete === undefined;
+      if (isWhole && finalText.trim().length > 0) config.onAssistantTurn?.(finalText, mode);
       setStreamingText("");
       setStreamingReasoning("");
       setStreamingSources([]);

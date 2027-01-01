@@ -61,7 +61,7 @@ export function ContentToolbar(props: ContentToolbarProps) {
 
   return (
     <div class="content-toolbar no-print space-x-0.5">
-      {/* Auto-refresh */}
+      {/* Reload when the file changes on disk */}
       <Tooltip>
         <TooltipTrigger
           aria-label={(useLocale(), m.preview_auto_refresh())}

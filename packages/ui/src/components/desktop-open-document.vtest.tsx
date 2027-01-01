@@ -224,6 +224,106 @@ async function type(text: string) {
   await settle(3_000);
 }
 
+describe("the keys of a French keyboard (MRK-430)", () => {
+  const tabs = () => all("[data-tab-id]").length;
+  const pressed = async (key: string, code: string) => {
+    fireEvent.keyDown(document.activeElement!, { key, code, ctrlKey: true });
+    await settle(400);
+  };
+
+  it("Ctrl+Z undoes and keeps the tab, and Ctrl+W closes it", async () => {
+    await mount([A], [{ path: "README.md", mode: "edit" }, { path: "other.md", mode: "edit" }]);
+    const view = EditorView.findFromDOM(paneAt(0).querySelector<HTMLElement>(".cm-editor")!)!;
+    const before = view.state.doc.toString();
+    view.focus();
+    view.dispatch({ changes: { from: 0, insert: "new " }, userEvent: "input.type" });
+    await pressed("z", "KeyW");
+    expect([tabs(), view.state.doc.toString()]).toEqual([2, before]);
+    await pressed("w", "KeyZ");
+    expect(tabs()).toBe(1);
+  }, TIMEOUT);
+});
+
+describe("closing the workspaces (MRK-132)", () => {
+  const names = () => all(".workspace-root-name").map((el) => el.textContent);
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+  const answer = async (label: string) => {
+    await click(all("button", question()!).find((el) => el.textContent!.trim() === label)!);
+    await settle(400);
+  };
+  /** The commands of the palette that close a workspace, without the name of their
+   *  group, and the palette closed again. */
+  async function closing() {
+    await ctrl("p", true);
+    const found = all('[role="option"]').map((el) => el.textContent!.replace(/Workspace$/, "")).filter((text) => /^Close.*Workspace/.test(text));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await settle(400);
+    return found;
+  }
+
+  it("the palette closes one of them by its name, or by its path when another has the same name", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: one", "Close Workspace: two"]);
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), question()]).toEqual([["one"], null]);
+    await openFolder("/other/one");
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: /other/one", "Close Workspace: /work/one"]);
+    await runCommand("Close Workspace: /work/one");
+    await settle(400);
+    expect(all(".workspace-root-block").map((el) => el.querySelector<HTMLElement>("[data-root-id]")!.dataset.rootId)).toEqual(["/other/one"]);
+  }, TIMEOUT);
+
+  const ALL: [string, () => Promise<void>][] = [
+    ["the palette", () => runCommand("Close All Workspaces")],
+    ["the menu of a workspace", () => runInWorkspace("two", "Close All Workspaces")],
+  ];
+  it.each(ALL)("all of them from %s, after a question that says how many", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    await ask();
+    expect(question()!.textContent).toContain("2 workspaces will be closed");
+    await answer("Cancel");
+    expect([names(), question()]).toEqual([["one", "two"], null]);
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(await closing()).toEqual([]);
+  }, TIMEOUT);
+
+  it("the keyboard goes to the tree when the button that had it is gone with its workspace", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect(names()).toEqual(["one"]);
+    expect(document.activeElement).toBe(document.querySelector("nav.file-tree"));
+  }, TIMEOUT);
+
+  it.each(ALL)("with all of them closed from %s, it goes to the first recent one, and not to the button that clears the list", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(document.activeElement!.className).toBe("recent-item-main");
+  }, TIMEOUT);
+
+  it("and stays in the document when it was there", async () => {
+    await mount([A, B], [{ path: "README.md", mode: "edit" }]);
+    const editor = paneAt(0).querySelector<HTMLElement>(".cm-content")!;
+    editor.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), document.activeElement === editor]).toEqual([["one"], true]);
+  }, TIMEOUT);
+
+  it("with one open, its menu closes only it", async () => {
+    await mount([A], [{ path: "README.md" }]);
+    await click(workspace("one").querySelector<HTMLElement>(".workspace-root-btn")!);
+    expect(all('[role="menuitem"]').map((el) => el.textContent!.trim()).filter((text) => text.startsWith("Close"))).toEqual(["Close Workspace"]);
+  }, TIMEOUT);
+});
+
 describe("the row of the open document (MRK-181)", () => {
   it.each([
     { what: "the folder of the document first", first: A, second: B, open: "README.md" },
@@ -612,6 +712,9 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     await ctrl("2");
     expect(paneAt(1).querySelector(".editor-panel")!.hasAttribute("hidden")).toBe(true);
     expect(document.activeElement).toBe(paneAt(1).querySelector(".content"));
+    // The area says the name of the document on the screen.
+    expect(document.activeElement!.getAttribute("role")).toBe("document");
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("other.md");
   }, TIMEOUT);
 
   it.each([
@@ -624,9 +727,25 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     await ctrl("2");
     expect([activePane(), inPane()]).toEqual(["1", "1"]);
     expect(document.activeElement!.matches(".content, .content-panels")).toBe(true);
+    // The focus is on an area that says what it shows: the file, or that the pane is empty.
+    expect(document.activeElement!.getAttribute("role")).toBe("document");
+    expect(document.activeElement!.getAttribute("aria-label")).toBe(path ?? "Empty pane");
     expect(errors).not.toHaveBeenCalled();
     await ctrl("1");
     expect(editorOf(0).hasFocus).toBe(true);
+  }, TIMEOUT);
+
+  it("the document is announced once in a pane: the role is only on what takes the keyboard", async () => {
+    await mount([A], [{ path: "photo.png" }, { path: "other.md", mode: "preview" }], 1);
+    const image = paneAt(0);
+    expect(image.querySelectorAll('[role="document"]')).toHaveLength(1);
+    expect(image.querySelector(".content-panels")?.getAttribute("role")).toBe("document");
+    expect(image.querySelector(".content-panels")?.getAttribute("aria-label")).toBe("photo.png");
+    const preview = paneAt(1);
+    expect(preview.querySelectorAll('[role="document"]')).toHaveLength(1);
+    expect(preview.querySelector(".content")?.getAttribute("role")).toBe("document");
+    expect(preview.querySelector(".content")?.getAttribute("aria-label")).toBe("other.md");
+    expect(preview.querySelector(".content-panels")?.hasAttribute("role")).toBe(false);
   }, TIMEOUT);
 
   /** Pane 2 has a file whose text did not come yet. */
@@ -853,25 +972,31 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
 
   const DIALOG = '[role="alertdialog"]';
   const PALETTE = ".quick-open-backdrop";
-  const OVER: { what: string; open: () => Promise<void>; over: string }[] = [
-    { what: "Settings", open: () => ctrl(","), over: DIALOG },
-    { what: "About", open: () => runCommand("Help: About Markdraw"), over: DIALOG },
-    { what: "the notice of an update", open: async () => { update = "2.0.0"; await runCommand("Check for Updates"); }, over: DIALOG },
+  // `left`: a Tab at the edge is left to the browser, or by the dialog. The
+  // layers that hold the keyboard consume it to go round inside: a one-stop
+  // panel always, a two-stop one only at the real edges (the browser steps).
+  const OVER: { what: string; open: () => Promise<void>; over: string; left: boolean; stops?: string }[] = [
+    { what: "Settings", open: () => ctrl(","), over: DIALOG, left: true },
+    { what: "About", open: () => runCommand("Help: About Markdraw"), over: DIALOG, left: true },
+    { what: "the notice of an update", open: async () => { update = "2.0.0"; await runCommand("Check for Updates"); }, over: DIALOG, left: true },
     { what: "the confirmation of unsaved text", open: async () => {
+      // Ctrl+W is behind the viewer and does nothing: the press of the tab
+      // brings the same question without a key.
       editorOf(1).dispatch({ changes: { from: 0, insert: "unsaved " } });
       await settle();
-      await ctrl("w");
-    }, over: DIALOG },
-    { what: "the commands", open: () => ctrl("p", true), over: PALETTE },
-    { what: "Quick Open", open: () => ctrl("p"), over: PALETTE },
-    { what: "Find in Files", open: () => ctrl("F", true), over: PALETTE },
+      await click(paneAt(1).querySelector<HTMLElement>(".tab-bar-item-close")!);
+    }, over: DIALOG, left: true },
+    { what: "the commands", open: () => ctrl("p", true), over: PALETTE, left: false },
+    { what: "Quick Open", open: () => ctrl("p"), over: PALETTE, left: false },
+    { what: "Find in Files", open: () => ctrl("F", true), over: PALETTE, left: true },
+    { what: "the help", open: () => runCommand("Show Keyboard Shortcuts"), over: ".shortcuts-help-backdrop", left: false, stops: ".shortcuts-help-body" },
   ];
 
   // happy-dom does not move the focus by Tab: the key that is not canceled is
   // the one that the browser, or the dialog, answers.
   it.each((["image", "diagram"] as const).flatMap((kind) => OVER.map((over) => ({ kind, ...over }))))(
     "Tab is left to what is open over the $kind viewer: $what",
-    async ({ kind, open, over }) => {
+    async ({ kind, open, over, left, stops: stopQuery }) => {
       html = '<p><img src="photo.png"></p>';
       await mount([A], [README, { path: "other.md", mode: "split" }], 1);
       await openViewer(kind);
@@ -880,17 +1005,19 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
       const overlay = document.querySelector<HTMLElement>(over)!;
       expect(viewer()).not.toBeNull();
       try {
-        const stops = all("button:not(:disabled), a[href], input", overlay).filter((el) => el.tabIndex >= 0);
+        const stops = stopQuery
+          ? all(stopQuery, overlay)
+          : all("button:not(:disabled), a[href], input", overlay).filter((el) => el.tabIndex >= 0);
         const tab = (from: HTMLElement, shiftKey: boolean) => {
           from.focus();
           expect(document.activeElement).toBe(from);
           return fireEvent.keyDown(from, { key: "Tab", shiftKey });
         };
-        expect(tab(stops[0]!, false)).toBe(true);
+        expect(tab(stops[0]!, false)).toBe(left);
         expect(document.activeElement).toBe(stops[0]);
-        expect(tab(stops.at(-1)!, true)).toBe(true);
+        expect(tab(stops.at(-1)!, true)).toBe(left);
         expect(document.activeElement).toBe(stops.at(-1));
-        // At its edges a dialog goes around by itself.
+        // At its edges a dialog goes around by itself, a palette goes round inside.
         for (const [edge, shiftKey] of [[stops[0]!, true], [stops.at(-1)!, false]] as const) {
           tab(edge, shiftKey);
           await settle();
@@ -910,8 +1037,8 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     await ctrl("p", true);
     await settle(50);
     (document.activeElement as HTMLElement).blur();
-    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
-    expect(document.activeElement).toBe(document.body);
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toHaveClass("quick-open-input");
   }, TIMEOUT);
 
   it("Tab goes into a viewer that lost the focus", async () => {
@@ -922,6 +1049,43 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
     expect(document.activeElement).toBe(all("button", viewer()!)[0]);
   }, TIMEOUT);
+
+  it.each(["image", "diagram"] as const)(
+    "the %s viewer keeps the class behind it: no tab closes, no key takes the keyboard away",
+    async (kind) => {
+      html = '<p><img src="photo.png"></p>';
+      await mount([A], [README, { path: "other.md", mode: "preview" }], 1);
+      await openViewer(kind);
+      editorOf(1).dispatch({ changes: { from: 0, insert: "unsaved " } });
+      await settle();
+      const tabs = () => all(".tab-bar-item").length;
+      const questions = () => document.querySelectorAll('[role="alertdialog"]').length;
+      const inViewer = () => viewer()!.contains(document.activeElement);
+      expect([tabs(), inViewer()]).toEqual([2, true]);
+      // Ctrl+W closes no tab and does not even bring the question of the
+      // text; the key is swallowed, so the web view does nothing of its own.
+      expect(fireEvent.keyDown(viewer()!, { key: "w", ctrlKey: true })).toBe(false);
+      await settle();
+      expect([tabs(), questions(), inViewer()]).toEqual([2, 0, true]);
+      // Ctrl+L leaves the keyboard where it is.
+      await ctrl("l");
+      expect(inViewer()).toBe(true);
+      // Ctrl+F opens no find behind the viewer, and the key is swallowed.
+      expect(fireEvent.keyDown(viewer()!, { key: "f", ctrlKey: true })).toBe(false);
+      await settle();
+      // The bar exists closed in every pane: none of them opened.
+      expect(document.querySelector(".search-overlay-preview:not(.search-overlay-hidden)")).toBeNull();
+      // Ctrl+S saves: it changes no document, no tab, no pane.
+      expect(disk.get(`${A}/other.md`)).toBe("other of one");
+      await ctrl("s");
+      await settle(400);
+      expect(disk.get(`${A}/other.md`)).toBe("unsaved other of one");
+      expect(inViewer()).toBe(true);
+      // What belongs to the viewer still answers.
+      await CLOSES[0]![1]();
+      expect(viewer()).toBeNull();
+      expect(tabs()).toBe(2);
+    }, TIMEOUT);
 
   it("a palette that lost the focus still keeps the keyboard, and gives it to the pane when it closes", async () => {
     await mount([A], [README, OTHER]);
@@ -938,7 +1102,8 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     expect(editorOf(1).hasFocus).toBe(true);
   }, TIMEOUT);
 
-  // Ctrl+W still answers in a viewer, which leaves with its document.
+  // Behind a viewer Ctrl+W does nothing: the document leaves by the button of
+  // its tab, and the viewer leaves with it.
   it.each([
     { what: "the filter of the tree, where it was", before: async () => document.querySelector<HTMLElement>(".file-tree-search")!.focus(), asked: [], to: () => document.querySelector(".file-tree-search") },
     { what: "the pane, when it was in the document that closed", before: () => ctrl("2"), asked: [], to: () => paneAt(1).querySelector(".content, .content-panels") },
@@ -949,7 +1114,8 @@ describe("Ctrl+1 and Ctrl+2 (MRK-210)", () => {
     await before();
     await openViewer("image");
     for (const key of asked) await ctrl(key);
-    await ctrl("w");
+    // Ctrl+W does nothing behind the viewer: the document leaves by the button of its tab.
+    await click(paneAt(1).querySelector<HTMLElement>(".tab-bar-item-close")!);
     await settle(400);
     expect(viewer()).toBeNull();
     expect(document.body.style.overflow).toBe("");

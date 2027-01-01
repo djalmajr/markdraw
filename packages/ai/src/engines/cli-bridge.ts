@@ -86,6 +86,12 @@ function extractUsage(
   return null;
 }
 
+/** Why Claude Code says that a message, or the whole reply, stopped. */
+function extractStopReason(obj: Record<string, unknown>): string | null {
+  const from = obj.type === "assistant" ? (obj.message as Record<string, unknown> | undefined) : obj.type === "result" ? obj : undefined;
+  return typeof from?.stop_reason === "string" ? from.stop_reason : null;
+}
+
 function createCliProvider(
   kind: CliProviderKind,
   resolved: ResolvedModel,
@@ -104,6 +110,9 @@ function createCliProvider(
     let emittedLen = 0;
     let codexAgentMessages = 0;
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
+    // Only Claude Code says why a reply stopped, in the message and in the result
+    // (https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage).
+    let cutByLength = false;
     const queue: AIStreamPart[] = [];
     let done = false;
     let failed: AIStreamPart | null = null;
@@ -151,6 +160,8 @@ function createCliProvider(
           }
           const u = extractUsage(kind, obj);
           if (u) usage = u;
+          const stopReason = kind === "claude-cli" ? extractStopReason(obj) : null;
+          if (stopReason) cutByLength = stopReason === "max_tokens";
         } catch {
           // ignore non-JSON lines (hooks, stderr leakage)
         }
@@ -199,6 +210,7 @@ function createCliProvider(
       yield failed;
       return;
     }
+    if (cutByLength) yield { type: "incomplete", reason: "length" };
     if (usage) {
       yield {
         type: "usage",

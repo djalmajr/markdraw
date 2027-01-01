@@ -86,6 +86,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, svgWithMermaidStyles } 
 import { flushPendingMermaid } from "../lib/mermaid-flush.ts";
 import { PaneView } from "./pane-view.tsx";
 import type { ImageSizes } from "../composables/create-pane-store.ts";
+import { createSearchState } from "../composables/create-search-state.ts";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
@@ -1320,6 +1321,9 @@ describe("PaneView + Preview — host jump signal lifecycle", () => {
           frontmatter: () => null,
           loading: () => false,
           tableWrap: () => false,
+          // The find bars are of the pane (MRK-73): the real state, closed.
+          editorSearch: createSearchState(),
+          previewSearch: createSearchState(),
           tabs: { tabs: () => [], getActiveTab: () => undefined },
         } as any;
         const state = {

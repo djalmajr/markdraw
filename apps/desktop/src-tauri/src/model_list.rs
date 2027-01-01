@@ -2721,7 +2721,7 @@ echo   - m2"#,
             let bin = fake_cli(
                 dir.path(),
                 "big",
-                &script_with_grandchild(&pidfile, "yes x"),
+                &script_with_grandchild(&pidfile, "yes x; sleep 30"),
             );
             let e = run(&bin, 2_000, Duration::from_secs(10)).await.unwrap_err();
             assert_eq!(e.code, "too_large");
@@ -2779,7 +2779,7 @@ echo   - m2"#,
             let bin = fake_cli(
                 dir.path(),
                 "big",
-                &script_with_grandchild(&pidfile, "yes x"),
+                &script_with_grandchild(&pidfile, "yes x; sleep 30"),
             );
             let e = run_with(&bin, 2_000, Duration::from_secs(10), rec)
                 .await

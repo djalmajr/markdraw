@@ -109,7 +109,8 @@ run the whole again on the new code.
    (`explorations recorded` in `node tools/coverage/coverage.mjs report`);
    the ones never explored go first. A journey with `blocked` in its header
    cannot be explored, so it is not in the queue.
-7. Tear (UI race/state changes): `cd packages/ui-races && bun run test:tear`
+7. Tear (UI race/state changes, and once on the final code of every version,
+   because the CI does not run it): `cd packages/ui-races && bun run test:tear`
    exits 0.
 8. Release smoke (required before a merge to `main`): the CI "Release smoke" job
    green, on the code joined with the base as it is now. For a merge to

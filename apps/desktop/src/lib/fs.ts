@@ -4,7 +4,19 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 export type { FSEntry };
 
 export async function openDirectory(): Promise<string | null> {
-  return await invoke<string | null>("open_directory_dialog");
+  return await invoke<string | null>("open_directory_dialog", { callId: crypto.randomUUID() });
+}
+
+/** Asks where to save a file. The id: see `invoke_once.rs`. */
+export async function saveFileDialog(
+  defaultDir: string | null,
+  defaultName: string,
+): Promise<string | null> {
+  return await invoke<string | null>("save_file_dialog", {
+    callId: crypto.randomUUID(),
+    defaultDir,
+    defaultName,
+  });
 }
 
 export async function readTree(

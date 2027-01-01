@@ -99,6 +99,8 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod memory_back;
 // The rule of a page that ends, one for the three systems.
 mod page_rule;
 // Loads the page again when its process ends, on each system.
@@ -144,6 +146,8 @@ mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
 #[cfg(target_os = "linux")]
 mod linux_quit;
+#[cfg(target_os = "macos")]
+mod mac_navigation;
 #[cfg(target_os = "macos")]
 mod mac_quit;
 mod system_quit;
@@ -403,9 +407,20 @@ fn read_dir_walk(
     Ok(entries)
 }
 
+/// The dialogs already asked for: one that is sent again opens no second window.
+#[derive(Default)]
+struct DialogCalls(invoke_once::Once);
+
 #[tauri::command]
-async fn open_directory_dialog(app: AppHandle) -> Result<Option<String>, String> {
+async fn open_directory_dialog<R: Runtime>(
+    app: AppHandle<R>,
+    calls: tauri::State<'_, DialogCalls>,
+    call_id: String,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    if !calls.0.claim(&call_id) {
+        return Ok(None);
+    }
     let path = app.dialog().file().blocking_pick_folder();
     Ok(path.map(|p| p.to_string()))
 }
@@ -471,12 +486,17 @@ impl SaveDialog {
 }
 
 #[tauri::command]
-async fn save_file_dialog(
-    app: AppHandle,
+async fn save_file_dialog<R: Runtime>(
+    app: AppHandle<R>,
+    calls: tauri::State<'_, DialogCalls>,
+    call_id: String,
     default_dir: Option<String>,
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    if !calls.0.claim(&call_id) {
+        return Ok(None);
+    }
     // `_made` stays until the person answered.
     let SaveDialog {
         filter,
@@ -527,6 +547,13 @@ async fn find_in_files(
 #[tauri::command]
 async fn read_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+/// Do the two paths the page names point at one file, whatever their capitals?
+/// `false` when one of them is not a file that is there.
+#[tauri::command]
+async fn are_one_file(a: String, b: String) -> bool {
+    safe_write::is_same_file(Path::new(&a), Path::new(&b))
 }
 
 /// Bytes of a media file (image/PDF) under an OPEN root, for paths the asset
@@ -598,6 +625,9 @@ async fn write_file(place: Place, path: String, content: String) -> Result<(), S
             // Create parent dirs first so callers can write into not-yet-existing
             // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
             if let Some(parent) = std::path::Path::new(&path).parent() {
+                if file_queue::leads_to_nothing(Path::new(&path)) {
+                    return Err(file_queue::GONE.into());
+                }
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             safe_write::write_beside_copies(Path::new(&path), content.as_bytes(), || {
@@ -616,14 +646,22 @@ async fn rename_file(
     new_relative: String,
 ) -> Result<(), String> {
     place
-        .run(move |_| rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative))
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
+            rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative)
+        })
         .await
 }
 
 #[tauri::command]
 async fn trash_path(place: Place, root: String, relative: String) -> Result<(), String> {
     place
-        .run(move |_| {
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
             let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
             trash::delete(&target_canon).map_err(|e| e.to_string())
         })
@@ -732,7 +770,10 @@ async fn move_path(
     dst_relative: String,
 ) -> Result<(), String> {
     place
-        .run(move |_| {
+        .run(move |turn| {
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
             move_path_impl(
                 &PathBuf::from(&src_root),
                 &src_relative,
@@ -979,11 +1020,61 @@ pub fn rename_file_impl(root: &Path, old_relative: &str, new_relative: &str) -> 
     }
 
     // A link counts, also one to nothing: the rename would replace it.
-    if std::fs::symlink_metadata(&to).is_ok() {
+    let exists = std::fs::symlink_metadata(&to).is_ok();
+    if exists && !renames_onto_itself(&from, &to, &to_parent_canon) {
         return Err("destination already exists".into());
     }
 
-    std::fs::rename(&from, &to).map_err(|e| e.to_string())
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    if exists && has_entry(&to_parent_canon, to.file_name()) == Some(false) {
+        rename_in_two_steps(&from, &to, || {})?;
+    }
+    Ok(())
+}
+
+/// Does the folder list exactly this name? `None` when it cannot be read.
+fn has_entry(folder: &Path, name: Option<&std::ffi::OsStr>) -> Option<bool> {
+    let mut entries = std::fs::read_dir(folder).ok()?.filter_map(Result::ok);
+    Some(entries.any(|entry| Some(entry.file_name().as_os_str()) == name))
+}
+
+/// Linux says yes to a rename between two names of one entry, and does nothing: on a
+/// disk that does not tell capitals apart, the old capitals stay. The name in between
+/// is one that the person can see: after a crash, the file is there.
+fn rename_in_two_steps(from: &Path, to: &Path, meanwhile: impl FnOnce()) -> Result<(), String> {
+    let is_free = |path: &Path| std::fs::symlink_metadata(path).is_err();
+    let mut between = to.as_os_str().to_owned();
+    between.push(".renaming");
+    let between = PathBuf::from(between);
+    if !is_free(&between) {
+        return Err("destination already exists".into());
+    }
+    std::fs::rename(from, &between).map_err(|e| e.to_string())?;
+    meanwhile();
+    let renamed = if is_free(to) {
+        std::fs::rename(&between, to).map_err(|e| e.to_string())
+    } else {
+        Err("destination already exists".into())
+    };
+    if renamed.is_err() && is_free(from) {
+        let _ = std::fs::rename(&between, from);
+    }
+    renamed
+}
+
+/// Is the destination the entry that is being renamed? The disk says which names are
+/// one to it, by their capitals or their accents. Not when the folder lists the file
+/// twice: the destination is then a second name of it, which the rename would take away.
+fn renames_onto_itself(from: &Path, to: &Path, to_folder: &Path) -> bool {
+    let which = safe_write::entry_identity;
+    let folder = from.parent().and_then(|folder| folder.canonicalize().ok());
+    let entry = which(from);
+    entry.is_some()
+        && which(to) == entry
+        && folder.and_then(|folder| which(&folder)) == which(to_folder)
+        && std::fs::read_dir(to_folder).is_ok_and(|listed| {
+            listed.filter_map(Result::ok).filter(|listed| which(&listed.path()) == entry).count() == 1
+        })
 }
 
 /// The place of a new entry, checked by `check_parent_within_root`. Its folder may
@@ -1154,6 +1245,16 @@ pub fn create_dir_impl(root: &Path, relative: &str) -> Result<(), String> {
     std::fs::create_dir(&target).map_err(|e| e.to_string())
 }
 
+/// A name another program took between the check and the copy is the same
+/// refusal the check gave: the words the person sees do not change.
+fn refuse_taken(error: std::io::Error, refusal: &str) -> String {
+    if error.kind() == ErrorKind::AlreadyExists {
+        refusal.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Copy the file or directory at `from_rel` (inside `src_root`) to `to_rel`
 /// (inside `dst_root`). Works within a single root and across two different
 /// workspace roots. Directories are copied recursively. Validates both
@@ -1164,6 +1265,20 @@ pub fn copy_path_impl(
     from_rel: &str,
     dst_root: &Path,
     to_rel: &str,
+) -> Result<(), String> {
+    copy_path_with(src_root, from_rel, dst_root, to_rel, &|_| ())
+}
+
+/// `copy_path_impl` with one seam for the tests: `before_copy` runs after
+/// the checks and the parent folders, when the destination's name was still
+/// free. A test that puts an entry in the name there is the other program
+/// acting in the moment of the copy.
+fn copy_path_with(
+    src_root: &Path,
+    from_rel: &str,
+    dst_root: &Path,
+    to_rel: &str,
+    before_copy: &dyn Fn(&Path),
 ) -> Result<(), String> {
     let from = src_root.join(from_rel);
     let src_root_canon = std::fs::canonicalize(src_root).map_err(|e| e.to_string())?;
@@ -1182,21 +1297,23 @@ pub fn copy_path_impl(
         return Err("cannot copy a folder into itself".into());
     }
     let to = parent.create()?;
+    before_copy(&to);
 
     if from_canon.is_dir() {
         copy_dir_beside_saves(&from_canon, &to)
     } else {
-        std::fs::copy(&from_canon, &to)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        safe_write::copy_file(&from_canon, &to)
+            .map_err(|e| refuse_taken(e, "destination already exists"))
     }
 }
 
 /// Copy a folder while files in it are saved: the saves do not wait for a copy,
 /// which can take long. A save replaces its file in one step, so each file is
-/// copied whole, with the old text or the new one.
+/// copied whole, with the old text or the new one. Each folder is made with
+/// `create_dir`, so a folder or a link another program put under the name is
+/// an error, and not a folder to copy into.
 fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    std::fs::create_dir(to).map_err(|e| refuse_taken(e, "destination already exists"))?;
     let mut entries = std::collections::BTreeMap::new();
     for listed in safe_write::undisturbed(|| {
         std::fs::read_dir(from)?
@@ -1214,19 +1331,26 @@ fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
         if file_type.is_dir() {
             copy_dir_beside_saves(&source, &dest)?;
         } else {
-            copy_saved_file(&source, &dest).map_err(|e| e.to_string())?;
+            copy_saved_file(&source, &dest)
+                .map_err(|e| refuse_taken(e, "destination already exists"))?;
         }
     }
     Ok(())
 }
 
-/// On Windows the name of a file is free, or refused, for a moment while a save
-/// replaces it.
-fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+/// The file of a folder being copied, made only if its name is free. On
+/// Windows the name of a file is free, or refused, for a moment while a save
+/// replaces it, so a failure is tried again for a moment. `AlreadyExists` is
+/// not that moment: the name belongs to another program, and the answer
+/// comes at once, with no new try. A try that failed in the middle took its
+/// own partial copy away, inside the copy, so the next try finds the name
+/// free again.
+fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempts = if cfg!(windows) { 20 } else { 1 };
     loop {
         attempts -= 1;
-        match std::fs::copy(from, to) {
+        match safe_write::copy_file(from, to) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(error),
             Err(_) if attempts > 0 => std::thread::sleep(Duration::from_millis(5)),
             copied => return copied,
         }
@@ -1271,7 +1395,8 @@ pub fn move_path_impl(
         copy_dir_recursive(&from_canon, &to)?;
         std::fs::remove_dir_all(&from_canon).map_err(|e| e.to_string())
     } else {
-        safe_write::copy_file_flushed(&from_canon, &to).map_err(|e| e.to_string())?;
+        safe_write::copy_file_flushed(&from_canon, &to)
+            .map_err(|e| refuse_taken(e, "destination already exists"))?;
         std::fs::remove_file(&from_canon).map_err(|e| e.to_string())
     }
 }
@@ -1279,21 +1404,36 @@ pub fn move_path_impl(
 /// Recursively copy `from` (a directory) to `to`, creating `to` and mirroring
 /// the subtree. Assumes `to` does not yet exist. Each file is flushed to the
 /// disk before the next, each folder after its children (unix), and a failure
-/// takes away everything this copy made, so the caller can keep the source.
+/// takes away only what this copy made, so the caller can keep the source.
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
     let mut made = Vec::new();
     let copied = copy_tree(from, to, &mut made);
     if copied.is_err() {
-        for path in made.into_iter().rev() {
-            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir_all(&path));
-        }
+        take_away(made);
     }
     copied
 }
 
-fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), String> {
-    std::fs::create_dir(to).map_err(|e| e.to_string())?;
-    made.push(to.to_path_buf());
+/// A file or folder that a copy made, and its identity at that moment.
+type Made = (PathBuf, Option<(u64, u64)>);
+
+/// Takes away what a copy made, the last one first. What another program put under one of
+/// the names or in one of the folders stays, with the folders on the way to it.
+fn take_away(made: Vec<Made>) {
+    for (path, identity) in made.into_iter().rev() {
+        if identity.is_some() && safe_write::entry_identity(&path) == identity {
+            let _ = std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path));
+        }
+    }
+}
+
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    made: &mut Vec<Made>,
+) -> Result<(), String> {
+    std::fs::create_dir(to).map_err(|e| refuse_taken(e, "destination already exists"))?;
+    made.push((to.to_path_buf(), safe_write::entry_identity(to)));
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -1301,10 +1441,12 @@ fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<(), Stri
         if file_type.is_dir() {
             copy_tree(&entry.path(), &dest, made)?;
         } else if file_type.is_file() || file_type.is_symlink() {
-            // A link is copied through: `fs::copy` follows it, and a link
+            // A link is copied through: the copy follows it, and a link
             // to a folder or to nothing is an error, not a skip.
-            safe_write::copy_file_flushed(&entry.path(), &dest).map_err(|e| e.to_string())?;
-            made.push(dest);
+            safe_write::copy_file_flushed(&entry.path(), &dest)
+                .map_err(|e| refuse_taken(e, "destination already exists"))?;
+            let identity = safe_write::entry_identity(&dest);
+            made.push((dest, identity));
         } else {
             return Err(format!(
                 "cannot move {}",
@@ -2069,8 +2211,13 @@ fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
 /// The unsaved text of the page before this one. Every system brings a page
 /// back (`page_rule.rs`), so the page sends its list on every one.
 #[tauri::command]
-fn unsaved_text_read(app: tauri::AppHandle) -> Kept {
-    let came_back = app.state::<page_rule::PageEnds>().page_back();
+fn unsaved_text_read<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
+) -> Kept {
+    let came_back = app
+        .state::<page_rule::PageEnds>()
+        .page_back(webview.url().ok());
     app.state::<UnsavedText>().read(came_back)
 }
 
@@ -2180,6 +2327,19 @@ pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
     let mut context: tauri::Context<R> = tauri::generate_context!();
     for window in &mut context.config_mut().app.windows {
         window.browser_accelerator_keys = false;
+    }
+    context
+}
+
+/// The settings that the app starts with.
+fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut context = tauri_context();
+    #[cfg(target_os = "linux")]
+    {
+        disable_main_window_native_drag_drop(context.config_mut());
+        // Before GTK starts: the windows take it as their class.
+        gtk::glib::set_prgname(Some(program_name(&context.config().identifier)));
     }
     context
 }
@@ -2316,6 +2476,14 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
     }
 }
 
+/// The name that the desktop knows the windows by: the one of the program for the app
+/// that people install, and another one for the builds of development and of the tests,
+/// which are another app in the dock.
+#[cfg(target_os = "linux")]
+fn program_name(identifier: &str) -> &str {
+    identifier.strip_prefix("app.").unwrap_or(identifier)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -2339,9 +2507,11 @@ pub fn run() {
         std::env::set_var("GDK_BACKEND", "wayland,x11");
     }
 
-    // After the variables, for it makes threads.
+    // After the variables, for they make threads.
     #[cfg(target_os = "linux")]
     linux_quit::prepare();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    memory_back::watch();
 
     #[allow(unused_mut)]
     let mut builder = page_access::guard(tauri::Builder::default());
@@ -2569,6 +2739,7 @@ pub fn run() {
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
+        .manage(DialogCalls::default())
         .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
@@ -2580,6 +2751,7 @@ pub fn run() {
             save_file_copy,
             read_dir,
             read_file,
+            are_one_file,
             read_file_relative,
             read_files_relative,
             read_file_bytes_confined,
@@ -2654,12 +2826,7 @@ pub fn run() {
             find_crash_recoveries,
             recover_crashed_save,
         ]))
-        .build({
-            let mut context = tauri_context();
-            #[cfg(target_os = "linux")]
-            disable_main_window_native_drag_drop(context.config_mut());
-            context
-        })
+        .build(app_context())
         .expect("error while building tauri application");
 
     #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -2794,6 +2961,22 @@ mod tests {
     /// any future window must keep the native behaviour it was configured
     /// with. The window labels come from `WindowConfig::label`, whose default
     /// is "main" (tauri-utils config).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_installed_app_has_the_name_of_the_program() {
+        let name_in = |settings: &str| {
+            let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+            super::program_name(settings["identifier"].as_str().unwrap()).to_owned()
+        };
+        assert_eq!(name_in(include_str!("../tauri.conf.json")), env!("CARGO_PKG_NAME"));
+        assert_eq!(name_in(include_str!("../tauri.dev.conf.json")), "markdraw-dev");
+        assert_eq!(name_in(include_str!("../tauri.e2e.conf.json")), "markdraw-e2e");
+
+        let context: tauri::Context<tauri::test::MockRuntime> = super::app_context();
+        let given = gtk::glib::prgname().unwrap();
+        assert_eq!(given, super::program_name(&context.config().identifier));
+    }
+
     // Linux only: so is the switch (`disable_main_window_native_drag_drop`).
     #[cfg(target_os = "linux")]
     #[test]
@@ -2907,6 +3090,113 @@ mod tests {
             respect_gitignore: respect,
             opened,
         }
+    }
+
+    /// The dialogs app: no dialog plugin, so touching a dialog panics — which
+    /// is how these tests see whether a call reached one.
+    fn dialog_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(DialogCalls::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    fn mtime(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_re_sent_open_directory_dialog_answers_cancelled_and_opens_nothing() {
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        assert!(calls.0.claim("call-1"), "the first call took the id");
+        let answer = tauri::async_runtime::block_on(open_directory_dialog(
+            app.handle().clone(),
+            calls,
+            "call-1".into(),
+        ));
+        assert_eq!(answer, Ok(None), "a re-send is answered like a cancel");
+    }
+
+    #[test]
+    fn a_re_sent_save_file_dialog_answers_cancelled_and_makes_no_folder() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join(".markdraw/chats");
+        let before = mtime(dir.path());
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        assert!(calls.0.claim("call-1"), "the first call took the id");
+        let answer = tauri::async_runtime::block_on(save_file_dialog(
+            app.handle().clone(),
+            calls,
+            "call-1".into(),
+            Some(missing.display().to_string()),
+            "chat.md".into(),
+        ));
+        assert_eq!(answer, Ok(None), "a re-send is answered like a cancel");
+        assert!(!missing.exists(), "the re-send leaves no folder behind");
+        // `MadeFolders` rolls its folders back on the way out, so the parent's
+        // clock is what shows a folder was made and un-made at all.
+        assert_eq!(mtime(dir.path()), before, "the re-send touches no folder");
+    }
+
+    #[test]
+    fn the_first_call_of_each_dialog_is_not_answered_by_the_guard() {
+        // Without the dialog plugin, reaching a dialog panics: the panic is the
+        // proof that the guard let the first call through.
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(open_directory_dialog(
+                app.handle().clone(),
+                calls.clone(),
+                "call-1".into(),
+            ))
+        }));
+        assert!(reached.is_err(), "the first open call never reached a dialog");
+        let dir = tempdir().unwrap();
+        let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(save_file_dialog(
+                app.handle().clone(),
+                calls,
+                "call-2".into(),
+                Some(dir.path().join("chats").display().to_string()),
+                "chat.md".into(),
+            ))
+        }));
+        assert!(reached.is_err(), "the first save call never reached a dialog");
+    }
+
+    #[test]
+    fn two_sends_of_one_save_at_the_same_time_open_one_dialog() {
+        // The app is leaked so the two tasks own only `Send` pieces, as the
+        // spawn of `ai_http.rs` does: what reaches the dialog panics there,
+        // and the panic travels back as the failure of its join.
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join(".markdraw/chats");
+        let app: &'static tauri::App<tauri::test::MockRuntime> =
+            Box::leak(Box::new(dialog_app()));
+        let sends = [0, 1].map(|_| {
+            tauri::async_runtime::spawn(save_file_dialog(
+                app.handle().clone(),
+                app.state::<DialogCalls>(),
+                "call-1".into(),
+                Some(missing.display().to_string()),
+                "chat.md".into(),
+            ))
+        });
+        let answers: Vec<_> = tauri::async_runtime::block_on(async move {
+            let [first, second] = sends;
+            vec![first.await, second.await]
+        });
+        let reached = answers.iter().filter(|answer| answer.is_err()).count();
+        let cancelled = answers
+            .iter()
+            .filter(|answer| matches!(answer, Ok(Ok(None))))
+            .count();
+        assert_eq!(reached, 1, "exactly one call opened a dialog");
+        assert_eq!(cancelled, 1, "the call at the same time was answered the cancel");
+        assert!(!missing.exists(), "the folder of the canceled window is gone");
     }
 
     #[test]
@@ -3431,6 +3721,102 @@ mod tests {
         fs::write(dir.path().join("b.md"), b"y").unwrap();
         let err = copy_path_impl(dir.path(), "a.md", dir.path(), "b.md").unwrap_err();
         assert_eq!(err, "destination already exists");
+    }
+
+    /// The other program took the name in the moment between the check and
+    /// the copy: the same refusal, and its entry — a file, a link, a folder
+    /// — stays as it made it, with no copy written into it or through it.
+    #[test]
+    fn a_copy_refuses_a_name_taken_in_the_moment_of_the_copy() {
+        for kind in ["file", "link", "folder"] {
+            let dir = tempdir().unwrap();
+            fs::write(dir.path().join("note.md"), b"the copy").unwrap();
+            fs::write(dir.path().join("outside.md"), b"made elsewhere").unwrap();
+            let dest = dir.path().join("out.md");
+            let take = |path: &Path| match kind {
+                "file" => fs::write(path, b"made elsewhere").unwrap(),
+                "link" => crate::test_links::link_file(dir.path().join("outside.md"), path),
+                "folder" => fs::create_dir(path).unwrap(),
+                other => unreachable!("{other}"),
+            };
+            let err =
+                copy_path_with(dir.path(), "note.md", dir.path(), "out.md", &take).unwrap_err();
+            assert_eq!(err, "destination already exists", "{kind}");
+            match kind {
+                "file" | "link" => {
+                    assert_eq!(fs::read(&dest).unwrap(), b"made elsewhere", "{kind}")
+                }
+                "folder" => assert!(dest.is_dir()),
+                _ => {}
+            }
+        }
+    }
+
+    /// The same moment, with a folder being copied: the copy refuses the
+    /// folder another program made and does not write into it.
+    #[test]
+    fn a_folder_copy_refuses_a_name_taken_in_the_moment_of_the_copy() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        fs::write(dir.path().join("docs/note.md"), b"note").unwrap();
+        let take = |path: &Path| {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("made.md"), b"made").unwrap();
+        };
+        let err = copy_path_with(dir.path(), "docs", dir.path(), "copy", &take).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert_eq!(fs::read(dir.path().join("copy/made.md")).unwrap(), b"made");
+        assert!(!dir.path().join("copy/note.md").exists());
+    }
+
+    #[test]
+    fn a_failed_folder_copy_takes_away_only_what_it_made() {
+        let dir = tempdir().unwrap();
+        let (from, to) = (dir.path().join("docs"), dir.path().join("copy"));
+        fs::create_dir_all(from.join("inner")).unwrap();
+        fs::create_dir(from.join("other")).unwrap();
+        for name in ["a.md", "inner/b.md", "inner/c.md", "other/d.md"] {
+            fs::write(from.join(name), b"ours").unwrap();
+        }
+        let mut made = Vec::new();
+        copy_tree(&from, &to, &mut made).unwrap();
+        // Another program takes a name, and puts a file of its own in the folder.
+        fs::write(dir.path().join("theirs.md"), b"theirs").unwrap();
+        fs::rename(dir.path().join("theirs.md"), to.join("inner/b.md")).unwrap();
+        fs::write(to.join("inner/new.md"), b"theirs").unwrap();
+        take_away(made);
+        assert_eq!(fs::read(to.join("inner/b.md")).unwrap(), b"theirs");
+        assert_eq!(fs::read(to.join("inner/new.md")).unwrap(), b"theirs");
+        for gone in ["a.md", "inner/c.md", "other"] {
+            assert!(!to.join(gone).exists(), "{gone}");
+        }
+    }
+
+    /// The place of the copy already holds a folder, or a link to one: the
+    /// copy refuses it, where the folder of before was taken as the place
+    /// to copy into.
+    #[test]
+    fn a_folder_copy_does_not_write_into_a_folder_that_is_there() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/note.md"), b"note").unwrap();
+        fs::create_dir(dir.path().join("dest")).unwrap();
+        fs::write(dir.path().join("dest/theirs.md"), b"theirs").unwrap();
+        let err =
+            copy_dir_beside_saves(&dir.path().join("src"), &dir.path().join("dest")).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert_eq!(
+            fs::read(dir.path().join("dest/theirs.md")).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(fs::read_dir(dir.path().join("dest")).unwrap().count(), 1);
+        crate::test_links::link_dir(dir.path().join("dest"), dir.path().join("alias"));
+        let err =
+            copy_dir_beside_saves(&dir.path().join("src"), &dir.path().join("alias")).unwrap_err();
+        assert_eq!(err, "destination already exists");
+        assert!(fs::symlink_metadata(dir.path().join("alias"))
+            .unwrap()
+            .is_symlink());
     }
 
     #[test]
@@ -6833,6 +7219,215 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // ── rename_file_impl over a name that only changes its capitals ──────
+    //
+    // The disk says which disk it is: `disk_tells_capitals_apart` creates one
+    // name and asks for another. The expectations follow that answer, so each
+    // test passes on a case-folded folder of Linux, on the case-insensitive
+    // folders of the Windows and macOS runners, and on a plain Linux folder.
+
+    /// In a folder of its own inside `root`: create one name and ask for it
+    /// under another capitalization. Does this disk tell them apart?
+    fn disk_tells_capitals_apart(root: &Path) -> bool {
+        let probe = root.join("capitals-probe");
+        fs::create_dir(&probe).unwrap();
+        fs::write(probe.join("probe.md"), "x").unwrap();
+        probe.join("PROBE.md").symlink_metadata().is_err()
+    }
+
+    /// A folder of a disk that does not tell capitals apart, for the run that
+    /// gave one: on Linux, a case-folded folder mounted without root. The disk
+    /// proves itself here: a folder that turns out to tell capitals apart fails
+    /// the run instead of silently skipping the proof it is there to give.
+    fn case_folded_folder(name: &str) -> Option<PathBuf> {
+        let base = std::env::var_os("MARKDRAW_TEST_CASEFOLD_FOLDER")?;
+        let folder = PathBuf::from(base).join(name);
+        fs::create_dir(&folder).unwrap();
+        assert!(
+            !disk_tells_capitals_apart(&folder),
+            "MARKDRAW_TEST_CASEFOLD_FOLDER must name a folder of a disk that does not tell capitals apart"
+        );
+        Some(folder)
+    }
+
+    /// The names of the entries of `folder`, as the disk wrote them.
+    fn entry_names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Q1: a file renamed only in its capitals keeps one entry and its content,
+    /// on either kind of disk. Q3 on a disk that tells capitals apart: with the
+    /// name asked for already held by another file, the rename is refused and
+    /// the two files stay as they were.
+    fn case_only_rename_of_a_file_keeps_one_entry(root: &Path, told: bool) {
+        let root = root.join("file");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("a.md"), "content");
+        if told {
+            write_file(&root.join("A.md"), "other");
+            let result = rename_file_impl(&root, "a.md", "A.md");
+            assert!(matches!(result, Err(ref msg) if msg.contains("destination already exists")));
+            assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "content");
+            assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "other");
+            fs::remove_file(root.join("A.md")).unwrap();
+        }
+        rename_file_impl(&root, "a.md", "A.md").unwrap();
+        assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "content");
+        let names = entry_names(&root);
+        assert_eq!(names, ["A.md"]);
+    }
+
+    #[test]
+    fn rename_file_impl_case_only_rename_renames_the_file_itself() {
+        let dir = tempdir().unwrap();
+        let told = disk_tells_capitals_apart(dir.path());
+        case_only_rename_of_a_file_keeps_one_entry(dir.path(), told);
+        if let Some(folder) = case_folded_folder("file") {
+            case_only_rename_of_a_file_keeps_one_entry(&folder, false);
+        }
+    }
+
+    /// Q1 for a folder: it takes the new capitals, its file stays inside it,
+    /// and the folder is held once, on either kind of disk.
+    fn case_only_rename_of_a_folder_keeps_one_entry(root: &Path) {
+        let root = root.join("folder");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        write_file(&root.join("sub/inner.md"), "inside");
+        rename_file_impl(&root, "sub", "SUB").unwrap();
+        assert_eq!(fs::read_to_string(root.join("SUB/inner.md")).unwrap(), "inside");
+        let names = entry_names(&root);
+        assert_eq!(names, ["SUB"]);
+    }
+
+    #[test]
+    fn rename_file_impl_case_only_rename_renames_the_folder_itself() {
+        let dir = tempdir().unwrap();
+        case_only_rename_of_a_folder_keeps_one_entry(dir.path());
+        if let Some(folder) = case_folded_folder("folder") {
+            case_only_rename_of_a_folder_keeps_one_entry(&folder);
+        }
+    }
+
+    /// Q2 on a disk that does not tell capitals apart: asking `b.md` for the name
+    /// `a.md`, where `A.md` is another file, is refused and nothing changes. On a
+    /// disk that tells them apart, `a.md` is free: the rename is the ordinary one
+    /// and `A.md` stays.
+    fn rename_onto_the_capital_name_of_another_file(root: &Path, told: bool) {
+        let root = root.join("another");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("b.md"), "B");
+        write_file(&root.join("A.md"), "A");
+        let result = rename_file_impl(&root, "b.md", "a.md");
+        if told {
+            assert!(result.is_ok(), "a disk that tells capitals apart sees `a.md` free: {result:?}");
+            assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "B");
+            assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "A");
+        } else {
+            assert!(matches!(result, Err(ref msg) if msg.contains("destination already exists")));
+            assert_eq!(fs::read_to_string(root.join("b.md")).unwrap(), "B");
+            assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "A");
+        }
+    }
+
+    #[test]
+    fn rename_file_impl_refuses_another_file_under_the_capitals_of_one_name() {
+        let dir = tempdir().unwrap();
+        let told = disk_tells_capitals_apart(dir.path());
+        rename_onto_the_capital_name_of_another_file(dir.path(), told);
+        if let Some(folder) = case_folded_folder("another") {
+            rename_onto_the_capital_name_of_another_file(&folder, false);
+        }
+    }
+
+    /// A name with its accent apart, as older disks of macOS wrote it.
+    fn rename_of_a_name_with_its_accent_apart(root: &Path) {
+        let root = root.join("accent");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("e\u{301}.md"), "content");
+        rename_file_impl(&root, "e\u{301}.md", "\u{c9}.md").unwrap();
+        assert_eq!(entry_names(&root), ["\u{c9}.md"]);
+        assert_eq!(fs::read_to_string(root.join("\u{c9}.md")).unwrap(), "content");
+    }
+
+    #[test]
+    fn rename_file_impl_changes_the_capitals_of_a_name_with_its_accent_apart() {
+        rename_of_a_name_with_its_accent_apart(tempdir().unwrap().path());
+        if let Some(folder) = case_folded_folder("accent") {
+            rename_of_a_name_with_its_accent_apart(&folder);
+        }
+    }
+
+    /// `x.md` and `A.md` are two names of one file. Where `a.md` is `A.md`, it is taken.
+    fn rename_onto_the_capitals_of_a_second_name(root: &Path, told: bool) {
+        let root = root.join("second");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("x.md"), "content");
+        fs::hard_link(root.join("x.md"), root.join("A.md")).unwrap();
+        let result = rename_file_impl(&root, "x.md", "a.md");
+        if told {
+            result.unwrap();
+            assert_eq!(entry_names(&root), ["A.md", "a.md"]);
+        } else {
+            assert!(result.unwrap_err().contains("destination already exists"));
+            assert_eq!(entry_names(&root), ["A.md", "x.md"]);
+        }
+    }
+
+    #[test]
+    fn rename_file_impl_takes_no_second_name_of_the_file_away() {
+        let dir = tempdir().unwrap();
+        rename_onto_the_capitals_of_a_second_name(dir.path(), disk_tells_capitals_apart(dir.path()));
+        if let Some(folder) = case_folded_folder("second") {
+            rename_onto_the_capitals_of_a_second_name(&folder, false);
+        }
+    }
+
+    #[test]
+    fn rename_in_two_steps_leaves_the_file_that_another_program_makes_in_between() {
+        let dir = tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.md"), dir.path().join("A.md"));
+        write_file(&from, "mine");
+        let result = rename_in_two_steps(&from, &to, || write_file(&to, "theirs"));
+        assert!(result.unwrap_err().contains("destination already exists"));
+        assert_eq!(fs::read_to_string(&to).unwrap(), "theirs");
+        let all: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(all.contains(&"mine".to_string()), "{all:?}");
+    }
+
+    /// Q3 on a disk that tells capitals apart, with the two names of one file:
+    /// the destination is the same file, but an entry holds the name asked for
+    /// exactly, so the rename would change nothing and is refused. Where the
+    /// disk will not hold the second name, it does not tell capitals apart and
+    /// this case cannot exist there.
+    fn rename_onto_the_other_name_of_one_file(root: &Path) {
+        let root = root.join("link");
+        fs::create_dir(&root).unwrap();
+        write_file(&root.join("a.md"), "content");
+        if let Err(error) = fs::hard_link(root.join("a.md"), root.join("A.md")) {
+            assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+            return;
+        }
+        let result = rename_file_impl(&root, "a.md", "A.md");
+        assert!(matches!(result, Err(ref msg) if msg.contains("destination already exists")));
+        assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "content");
+        assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "content");
+    }
+
+    #[test]
+    fn rename_file_impl_refuses_a_rename_onto_the_hard_link_of_itself() {
+        let dir = tempdir().unwrap();
+        rename_onto_the_other_name_of_one_file(dir.path());
+    }
+
     // `macos_maximize` exists only on macOS.
     #[cfg(target_os = "macos")]
     #[test]
@@ -7159,6 +7754,41 @@ mod tests {
         .unwrap();
         let read_back = fs::read_to_string(&file_path).unwrap();
         assert_eq!(read_back, payload, "Ok(()) mutation would skip the write");
+    }
+
+    #[tokio::test]
+    async fn the_one_file_command_knows_two_names_of_one_file() {
+        let dir = tempdir().unwrap();
+        let name = |path: &Path| path.to_string_lossy().into_owned();
+        let upper = dir.path().join("Plan");
+        write_file(&upper, "a");
+        // One file behind two names: so it is on Windows and macOS. On Linux a hard link
+        // stands for the disk that does not tell capitals apart.
+        let lower = dir.path().join("plan");
+        if !lower.exists() {
+            fs::hard_link(&upper, &lower).unwrap();
+        }
+        assert!(
+            super::are_one_file(name(&upper), name(&lower)).await,
+            "two names of one file"
+        );
+        let gone = dir.path().join("gone");
+        assert!(
+            !super::are_one_file(name(&upper), name(&gone)).await,
+            "a name that is not there"
+        );
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(
+            !super::are_one_file(name(&upper), name(&folder)).await,
+            "a folder is not one file"
+        );
+        let other = dir.path().join("other");
+        write_file(&other, "b");
+        assert!(
+            !super::are_one_file(name(&upper), name(&other)).await,
+            "two files that only share a folder"
+        );
     }
 
     #[tokio::test]
@@ -7680,6 +8310,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         fs::write(root.join("ok/sub/a.md"), "# ok\n").unwrap();
         assert!(saw_event(&events, "ok/sub/a.md", Duration::from_secs(5)), "other folders stopped watching");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_a_folder_made_later_beside_the_refused_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        // `locked` is made first, so a walk that stopped at the folder it cannot
+        // read never reaches `ok/sub` — and loses `later` with it.
+        fs::create_dir_all(root.join("locked")).unwrap();
+        fs::create_dir_all(root.join("ok/sub")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let refused = watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refused, vec![shown(&root.join("locked"))], "only the refused folder");
+        std::thread::sleep(Duration::from_millis(200));
+        let later = root.join("ok/sub/later");
+        fs::create_dir(&later).unwrap();
+        fs::write(later.join("a.md"), "# later\n").unwrap();
+        assert!(
+            saw_event(&events, "ok/sub/later/a.md", Duration::from_secs(5)),
+            "a folder made later beside the refused one was not watched"
+        );
         runtime_stop_dirs(&app);
     }
 

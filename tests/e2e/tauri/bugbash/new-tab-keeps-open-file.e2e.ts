@@ -111,8 +111,10 @@ describe("bugbash Close-17/Split-1 New Tab button", () => {
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       await screen.getByRole("button", /split editor/i).tap();
-      // Since MRK-69 the empty pane 2 keeps its tab strip, so each
-      // pane has its own New Tab button; pane 2's is the second one.
+      // MRK-207 opened guide.adoc in pane 2; since MRK-69 every pane
+      // keeps its tab strip, so each pane has its own New Tab button;
+      // pane 2's is the second one. Pressing it adds the empty tab
+      // whose pane shows the prompt.
       await screen.getByRole("button", { name: "New Tab" }).nth(1).tap();
 
       await expect(screen.getByText("Select a file")).toBeVisible();

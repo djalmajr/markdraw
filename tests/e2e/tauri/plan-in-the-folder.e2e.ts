@@ -33,13 +33,13 @@ const test = base.extend<{ place: { open: string; outside: string } }>({
   },
 });
 
-async function askForAPlan(screen: Screen, tauri: Tauri): Promise<void> {
+async function askForAPlan(screen: Screen, tauri: Tauri, task = "plan the work"): Promise<void> {
   await tauri.evalJs(`(() => { document.querySelector('.ai-composer-bar .ai-mp-trigger').click(); return "opened"; })()`);
   await expect.poll(() => tauri.evalJs(
     `(() => { const row = [...document.querySelectorAll('.ai-mp-popover-compact .ai-mp-row')].find((el) => el.textContent.trim() === "Plan"); row?.click(); return String(!!row); })()`,
   )).toBe("true");
   const composer = screen.getByPlaceholder(/ask about|ask anything/i);
-  await composer.fill("plan the work");
+  await composer.fill(task);
   await composer.press("Enter");
 }
 
@@ -49,6 +49,21 @@ describe("MRK-274 the plan stays in the open folder", () => {
     const plans = join(place.open, ".markdraw/plans");
     await expect.poll(() => (existsSync(plans) ? readdirSync(plans).length : 0), { timeout: 20_000 }).toBe(1);
     await expect.poll(() => readFileSync(join(plans, readdirSync(plans)[0]!), "utf8").length).toBeGreaterThan(0);
+  });
+
+  for (const [what, marker, says] of [
+    ["failed (MRK-424)", "#mock-error", "Response failed."],
+    ["was cut by the size limit (MRK-426)", "#mock-cut", "The response reached the size limit of the model and was cut."],
+  ] as const) test(`ai-plan-mode: a reply that ${what} is no plan, and the next whole one is`, { platforms: ["tauri"] }, async ({ screen, tauri, place }) => {
+    const plans = join(place.open, ".markdraw/plans");
+    const saved = () => (existsSync(plans) ? readdirSync(plans) : []);
+    await askForAPlan(screen, tauri, `plan the work ${marker}`);
+    await expect(screen.getByText(says)).toBeVisible();
+    const composer = screen.getByPlaceholder(/ask about|ask anything/i);
+    await composer.fill("plan the other work");
+    await composer.press("Enter");
+    await expect.poll(() => saved().length, { timeout: 20_000 }).toBe(1);
+    expect(readFileSync(join(plans, saved()[0]!), "utf8")).toContain("plan the other work");
   });
 
   test("ai-plan-mode: a link in the place of the folder gets no plan, and the app says it", { platforms: ["tauri"] }, async ({ screen, tauri, place }) => {

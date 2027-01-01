@@ -32,6 +32,7 @@ import {
   formatBinding,
   getStoredKeybindings,
   keybindingConflicts,
+  keyToken,
   resetStoredKeybinding,
   setStoredKeybinding,
   type KeybindingConflict,
@@ -2259,7 +2260,7 @@ function IndexingSection(props: SettingsDialogProps): JSX.Element {
 const NON_REMAPPABLE = new Set(["file.openFolder", "file.save"]);
 
 /** Build display key-tokens for both platforms from a recorded keydown. */
-function eventToKeys(e: KeyboardEvent): { mac: string[]; other: string[] } | null {
+function eventToKeys(e: KeyboardEvent): { mac: string[]; other: string[] } {
   const mac: string[] = [];
   const other: string[] = [];
   if (e.metaKey) {
@@ -2279,31 +2280,9 @@ function eventToKeys(e: KeyboardEvent): { mac: string[]; other: string[] } | nul
     other.push("Shift");
   }
   const key = keyToken(e);
-  if (!key) return null;
   mac.push(key);
   other.push(key);
   return { mac, other };
-}
-
-function keyToken(e: KeyboardEvent): string {
-  const code = e.code;
-  if (code.startsWith("Key")) return code.slice(3);
-  if (code.startsWith("Digit")) return code.slice(5);
-  const punct: Record<string, string> = {
-    Slash: "/",
-    Backslash: "\\",
-    Comma: ",",
-    Period: ".",
-    Semicolon: ";",
-    Minus: "-",
-    Equal: "=",
-    Tab: "Tab",
-    Enter: "Enter",
-    Space: "Space",
-  };
-  if (punct[code]) return punct[code];
-  if (e.key === "Meta" || e.key === "Control" || e.key === "Shift" || e.key === "Alt") return "";
-  return e.key.length === 1 ? e.key.toUpperCase() : e.key;
 }
 
 interface PendingKeybinding {
@@ -2372,7 +2351,7 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
       }
       if (e.key === "Meta" || e.key === "Control" || e.key === "Shift" || e.key === "Alt") return;
       const keys = eventToKeys(e);
-      if (keys) request(id, keys, keys, e);
+      request(id, keys, keys, e);
       stop();
     };
     function stop(): void {

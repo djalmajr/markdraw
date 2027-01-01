@@ -72,7 +72,7 @@ describe("bugbash CP-5 sidebar filter case handling", () => {
 
       await filter.fill("GUIS");
       await expect(nav.getByText("guide.adoc")).toBeHidden();
-      await expect(screen.getByText(/no supported files found/i)).toBeVisible();
+      await expect(screen.getByText("No file matches the filter")).toBeVisible();
     },
   );
 });

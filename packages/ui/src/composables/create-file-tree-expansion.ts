@@ -114,3 +114,56 @@ export function createFileTreeExpansion(): FileTreeExpansion {
     },
   };
 }
+
+/** A row of the tree. The header of a workspace has the path "", which no file
+ *  or folder has. */
+export interface FileTreeRowRef {
+  path: string;
+  rootId: string;
+}
+
+/** The current row of the tree. */
+export interface FileTreeCurrentRow extends FileTreeRowRef {
+  /** It is there because its document opened: nobody chose it. */
+  byDocument: boolean;
+}
+
+/**
+ * What the person had in the tree (MRK-122), kept beside the expansion: hiding
+ * the sidebar takes FileTree off the page, and the next one starts from here.
+ * Only the filter is a signal. The rest is read when a tree starts, and it
+ * changes at each scroll and at each arrow key: as signals they would filter a
+ * large tree again each time.
+ */
+export interface FileTreeView {
+  filterText(): string;
+  setFilterText(text: string): void;
+  focused: FileTreeCurrentRow | null;
+  /** The place of the scroll of the list, in pixels. */
+  scrollTop: number;
+  /** The document the tree went to last: the same one does not move the scroll
+   *  when the tree comes back. */
+  revealed: FileTreeRowRef | null;
+  /** Forgets what is of a closed workspace, and everything with the last one. */
+  retainRoots(liveRootIds: Iterable<string>): void;
+}
+
+export function createFileTreeView(): FileTreeView {
+  const [filterText, setFilterText] = createSignal("");
+  const view: FileTreeView = {
+    filterText,
+    setFilterText: (text) => { setFilterText(text); },
+    focused: null,
+    scrollTop: 0,
+    revealed: null,
+    retainRoots(liveRootIds) {
+      const live = new Set(liveRootIds);
+      if (view.focused && !live.has(view.focused.rootId)) view.focused = null;
+      if (view.revealed && !live.has(view.revealed.rootId)) view.revealed = null;
+      if (live.size > 0) return;
+      view.scrollTop = 0;
+      setFilterText("");
+    },
+  };
+  return view;
+}

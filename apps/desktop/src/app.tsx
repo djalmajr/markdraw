@@ -146,8 +146,7 @@ import { modelRefOnConnect } from "./lib/ai-default-model.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { AppShell, toggleTocPanel } from "@markdraw/ui/components/app-shell.tsx";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
-import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
-import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/core/keybindings.ts";
+import { findShortcut } from "@markdraw/core/keybindings.ts";
 import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
@@ -182,19 +181,19 @@ import { chatReadFailureToast, fileKind, fileManagerLabel, hasTextBuffer, isChat
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
-import type { ExternalOpenReason } from "./lib/external-open.ts";
+import type { ExternalOpenResult } from "./lib/external-open.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
-import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
-import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
+import { createWorkspaceIndices, supportedFilesOf } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
-import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
+import { createDir, createFile, readFileByPath, readFileContent, readTree, saveFileDialog, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imagePath } from "./lib/image-address.ts";
 import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
 import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
+import { ANSWERS_BEHIND_THE_VIEWER, viewerOnScreen } from "@markdraw/ui/components/palette-focus.tsx";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
@@ -207,7 +206,7 @@ import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
-import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
+import { draftQuestion, drawingSaveFailure, quitQuestion, updateQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
 import {
@@ -234,11 +233,12 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
+import { askCloseAllWorkspaces, focusAfterClosing } from "@markdraw/ui/components/file-tree.tsx";
 import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
-import { createSaveFailures, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, folderOpenFailureText, isRefusedFolder, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -260,6 +260,13 @@ const cliHost = createCliHost();
 // skeleton keeps the file well-formed even if the guest never saves.
 const EMPTY_EXCALIDRAW_SCENE =
   '{"type":"excalidraw","version":2,"source":"markdraw","elements":[]}';
+
+/** The accelerator of a menu item never reaches handleKeyDown: it has the same gate. */
+function gatedByViewer<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) => void {
+  return (...args: A) => {
+    if (!viewerOnScreen()) void fn(...args);
+  };
+}
 
 export function App() {
   // AI provider catalog (ai.json merged over builtins). Starts with builtins so
@@ -1180,6 +1187,10 @@ export function App() {
       updatePlan: (items) => (items === null ? state.clearAiPlan() : state.setAiPlanItems(items)),
       applyExcalidrawMermaid,
       generateExcalidrawDiagram,
+      // MRK-328: an edit of a drawing by the assistant takes its turn on the
+      // file through the queue of the drawing files, as every action on the
+      // file does; a generation that starts meanwhile waits.
+      holdDrawingWrite: drawingFiles.holdQuiet,
       // Workspace-indexing search: Off → grep; Fast → keyword index; Complete →
       // hybrid (embed the query, fuse with vectors). See app__search_workspace.
       getIndexingTier: () => indexingTier(),
@@ -1255,8 +1266,7 @@ export function App() {
       const path = await exportChatArtifact(
         {
           restoreSecrets: fileTextAi,
-          saveFileDialog: (defaultDir, defaultName) =>
-            invoke<string | null>("save_file_dialog", { defaultDir, defaultName }),
+          saveFileDialog,
           writeFile,
         },
         root,
@@ -1274,7 +1284,7 @@ export function App() {
     const root = rootPaths().get(rootId);
     if (!root) return;
     const defaultDir = `${root}/${path}`.slice(0, -name.length - 1);
-    const target = await invoke<string | null>("save_file_dialog", { defaultDir, defaultName: name });
+    const target = await saveFileDialog(defaultDir, name);
     if (!target) return;
     try {
       await invoke("save_file_copy", { root, relativePath: path, target });
@@ -1822,10 +1832,16 @@ export function App() {
     rootPaths,
     state,
     tabStore,
-    onActivateTab: (tabId) => { void handleActivateTab(tabId); },
+    onActivateTab: (tabId, paneId) => {
+      const index = state.paneManager.panes().findIndex((pane) => pane.paneId === paneId);
+      void handleActivateTab(tabId, index >= 0 ? index : undefined);
+    },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
-    onOpenFolder: (path) => folder.openFolderPath(path),
+    // A link that cannot be followed is told by the navigation itself ("File
+    // not found", with the path): the folder of it asks for no notice of its
+    // own (MRK-397).
+    onOpenFolder: (path) => folder.openFolderPath(path, { tell: false }),
     confirm,
   });
 
@@ -1923,7 +1939,7 @@ export function App() {
   }
 
   const saveAsDeps: SaveAsDeps = {
-    pick: (defaultName) => invoke<string | null>("save_file_dialog", { defaultDir: null, defaultName }),
+    pick: (defaultName) => saveFileDialog(null, defaultName),
     write: writeFile,
     tell: (title) => showToast({ title, variant: "error", duration: 8000 }),
     platform: navigator.platform,
@@ -2000,6 +2016,20 @@ export function App() {
       console.error("Could not close workspace: MCP authorization update failed", error);
       showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
     },
+    // MRK-397: a folder the person chose that does not open says why, once,
+    // with its name and the reason in plain words (folder.ts openRootPath);
+    // a folder that was open and did not answer a reading says it in the
+    // words of a reading, not of an opening.
+    onRootOpenFailed: (error, rootId, again) => {
+      showToast({
+        title: again
+          ? m.folder_read_again_failed({ name: folder.getPathName(rootId) })
+          : m.folder_open_failed({ name: folder.getPathName(rootId) }),
+        description: folderOpenFailureText(error, navigator.platform),
+        variant: "error",
+        duration: 8000,
+      });
+    },
     // Every way a folder opens publishes through here, so the check
     // for a save a crash left without its name runs on each of them.
     onRootOpened: (root) => {
@@ -2010,7 +2040,7 @@ export function App() {
   function toggleShowHiddenEntries() {
     const includeHiddenEntries = !state.showHiddenEntries();
     state.setShowHiddenEntries(includeHiddenEntries);
-    return folder.refreshAllRoots({ includeHiddenEntries });
+    return folder.refreshAllRoots({ includeHiddenEntries, told: true });
   }
 
   setupTauriDnd({
@@ -2162,12 +2192,13 @@ export function App() {
       const pane = state.paneManager.activePane();
       const tab = pane?.tabs.getActiveTab();
       const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
+      // The content watcher tells the indices nothing.
+      indices.changedOnDisk(eventPaths(event.payload));
       const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
         ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
         : []);
       if (paths.length === 0) return;
       void refreshWatchedFiles(paths, "recursive");
-      indices.changedOnDisk(paths);
       void navigation.lookAtHistory(folder.changedIn(paths).names);
     });
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
@@ -2228,8 +2259,9 @@ export function App() {
     rootNameOf: folder.getPathName,
     waiting: () => unsavedBack.waiting(),
     disk: folder.documentDisk,
-    ask: async (losses) => {
-      const accepted = await confirm({ ...quitQuestion(losses), variant: "destructive" });
+    ask: async (losses, reason) => {
+      const question = reason === "update" ? updateQuestion(losses) : quitQuestion(losses);
+      const accepted = await confirm({ ...question, variant: "destructive" });
       // The question named a text that only the notice opens.
       if (!accepted) showSafeNotice?.();
       return accepted;
@@ -2262,15 +2294,16 @@ export function App() {
     void traySync.sync(showTrayIcon);
   });
 
-  // The words of the export in the native menu, which are set once it is there.
+  // The words of the export in the native menu, which are set once it is there;
+  // Save follows the active document, off when the key would do nothing (MRK-73).
   const [exportMenuItem, setExportMenuItem] = createSignal<Awaited<ReturnType<typeof setupAppMenu>> | null>(null);
   createEffect(
     () => ({
-      item: exportMenuItem(),
+      items: exportMenuItem(),
       text: (useLocale(), state.exportSavesCopy() ? m.save_failed_copy() : m.menu_export_pdf()),
     }),
-    ({ item, text }) => {
-      item?.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
+    ({ items, text }) => {
+      items?.exportItem.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
     },
   );
 
@@ -2316,23 +2349,26 @@ export function App() {
         },
       },
       onCheckForUpdates: gated(() => checkForAppUpdates(false)),
-      onCloseTab: gated(() => {
+      onCloseTab: gated(gatedByViewer(() => {
         const activeTab = tabStore().activeTabId();
         if (activeTab) handleCloseTab(activeTab);
-      }),
-      onEditorMode: gated((m: "edit" | "split" | "preview") => state.setEditorMode(m)),
+      })),
+      onEditorMode: gated(gatedByViewer((m: "edit" | "split" | "preview") => state.setEditorMode(m))),
       onToggleSidebar: gated(() => state.setSidebarVisible((v) => !v)),
       // MRK-80: same single implementation as the toolbar button — front the
       // Outline tab (opening it when closed) instead of only flipping the
       // panel, whose default tab is the AI chat.
       onToggleToc: gated(() => toggleTocPanel(state)),
       onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
-      onFind: gated(() => state.triggerPreviewFind()),
+      // The find of the document would take the keyboard to a field behind a viewer.
+      onFind: gated(gatedByViewer(() => state.triggerPreviewFind())),
+      // Save changes no document, tab or pane: it answers with a viewer open too.
+      onSave: gated(saveActiveDocument),
       // Not gated: `quit` itself never opens a question over another dialog.
       onQuit: () => { void leaving.quit(); },
     })
-      .then((exportItem) => {
-        setExportMenuItem(exportItem);
+      .then((items) => {
+        setExportMenuItem(items);
         return hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined;
       })
       .catch((e) => console.error("Failed to set up app menu:", e));
@@ -2356,11 +2392,6 @@ export function App() {
             platform: navigator.platform,
             isUpdating: isUpdating(),
           });
-      if (action === "let-close") {
-        // Updater bypass: relaunch() handles the actual exit of
-        // the old process; we just let the close proceed.
-        return;
-      }
       event.preventDefault();
       if (action === "exit") {
         // User picked "Quit app". Tauri's default close-window
@@ -2391,11 +2422,16 @@ export function App() {
   // draft, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | ExternalOpenReason> {
+  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<ExternalOpenResult> {
     const normalized = absolutePath.replace(/\\/g, "/").replace(/(?<=[^/:])\/+$/, "");
     // A folder opens as a workspace, as one that is dropped on the window.
-    if (!draft && await readTree(normalized).then(() => true, () => false)) {
-      return (await folder.openFolderPath(normalized)) || "unreadable";
+    // One the system does not let the app read says so itself, with its name
+    // and the reason (MRK-397): the batch of outside files adds nothing.
+    if (!draft) {
+      const probe = await readTree(normalized).then(() => null, (error) => error);
+      if (probe === null || isRefusedFolder(normalized.slice(normalized.lastIndexOf("/") + 1), probe, navigator.platform)) {
+        return (await folder.openFolderPath(normalized)) || "told";
+      }
     }
     const lastSlash = normalized.lastIndexOf("/");
     if (lastSlash < 0) return draft ? false : "unreadable";
@@ -2432,13 +2468,16 @@ export function App() {
       // It was read after all, or the person is there and sees the refusal.
       const now = pane.tabs.getTab(tab.id);
       if (now && !now.needsLoad && now.diskChange !== saved) return true;
-      if (!before && now && pane.tabs.activeTabId() !== now.id) pane.tabs.closeTabsWithoutReopen([now.id]);
+      if (!before && now && pane.tabs.activeTabId() !== now.id) {
+        state.withoutNavHistory(() => pane.tabs.closeTabsWithoutReopen([now.id]));
+      }
       return false;
     }
     if (draft && tab && pane.tabs.activeTabId() === tab.id) {
-      if (!before) pane.tabs.closeTabsWithoutReopen([tab.id]);
+      if (!before) state.withoutNavHistory(() => pane.tabs.closeTabsWithoutReopen([tab.id]));
       draft.onBack();
-      tabActions.activateTab(pane, draft.tab.id);
+      // The draft came back with the page: showing it again is not a gesture (MRK-202).
+      state.withoutNavHistory(() => { tabActions.activateTab(pane, draft.tab.id); });
     }
     return draft ? false : "unreadable";
   }
@@ -2470,7 +2509,10 @@ export function App() {
       // Hidden or ignored there: only a workspace of its own can show it.
       if (rootId === dirPath) return await notListed();
     }
-    if (!(await folder.openFolderPath(dirPath))) return "unreadable";
+    // The outside open answers for the file — the batch reporter tells a
+    // refused one once for the batch: the folder of it asks for no notice
+    // (MRK-397). Three files of one unreadable folder are one notice.
+    if (!(await folder.openFolderPath(dirPath, { tell: false }))) return "unreadable";
     const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
     let entry = entryNow();
     if (!entry) {
@@ -2999,6 +3041,10 @@ export function App() {
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
     ({ roots, paths }) => indices.setTree(roots, paths),
   );
+  createEffect(
+    () => state.paneManager.panes().flatMap((pane) => pane.tabs.tabs()).map(({ filePath, rootId }) => ({ path: filePath, rootId })),
+    (documents) => indices.setTabs(documents),
+  );
 
   // The trees tell what is in the folders: what they do not list is looked for on
   // the disk when it is new, not when the buttons are drawn. A change on the disk
@@ -3079,11 +3125,7 @@ export function App() {
     getRoots: () => Array.from(rootPaths().values()),
     listSupportedFiles: async (rootAbs) => {
       const entry = [...rootPaths().entries()].find(([, abs]) => abs === rootAbs);
-      if (!entry) return [];
-      const rootId = entry[0];
-      return flattenWorkspace(state.rootsList())
-        .filter((f) => f.rootId === rootId && isSupportedFile(f.path))
-        .map((f) => ({ path: f.path, mtime: 0 }));
+      return entry ? supportedFilesOf(state.rootsList(), entry[0]) : [];
     },
     readFile: (rootAbs, path) => readFileContent(`${rootAbs}/${path}`),
     computeSha,
@@ -3211,13 +3253,17 @@ export function App() {
   // The roots those sessions use are parked before the folders write a list.
   folder.adoptSessionRoots(sessionRestores.flatMap(({ restore }) => restore.rootIds()));
 
-  /** Activate in the pane that owns the tab; the focus stays where it is. */
+  /** Activate in the pane that owns the tab; the focus stays where it is. The
+   *  tab came back with the session, not with a gesture of the person: it does
+   *  not enter the history of "Go back" (MRK-202). */
   function activateRestoredTab(pane: PaneStore, id: string | null) {
     if (!id) return;
     // Let the session batch publish before the regular activation handler
     // resolves the tab and loads the selected file.
     queueMicrotask(() => {
-      if (state.paneManager.panes().includes(pane)) void tabActions.activateTab(pane, id);
+      state.withoutNavHistory(() => {
+        if (state.paneManager.panes().includes(pane)) void tabActions.activateTab(pane, id);
+      });
     });
   }
 
@@ -3239,7 +3285,7 @@ export function App() {
     isRootOpen: (rootId) => rootPaths().has(rootId),
     adoptClosedRoot: folder.adoptClosedRoot,
     lookAtReturned: folder.lookAtReturned,
-    activateTab: (pane, tabId) => tabActions.activateTab(pane, tabId),
+    activateTab: (pane, tabId) => state.withoutNavHistory(() => tabActions.activateTab(pane, tabId)),
     drafts: {
       isOnDisk: (pane, tab) => {
         draftsVersion();
@@ -3500,7 +3546,10 @@ export function App() {
     if (!anchorEl?.closest(".doc-body")) return false;
     const text = sel.toString();
     if (!text.trim()) return false;
-    state.addPreviewSelectionToContext(text);
+    // The text can be of the pane that is not in use (MRK-410).
+    const index = Number(anchorEl.closest<HTMLElement>("[data-pane-index]")?.dataset.paneIndex ?? Number.NaN);
+    const pane = state.paneManager.panes()[index];
+    state.addPreviewSelectionToContext(text, pane && state.selectionDocOf(pane));
     return true;
   }
 
@@ -3537,6 +3586,12 @@ export function App() {
     await handleOpenInNewTab(entry, file.rootId);
   }
 
+  async function closeAllWorkspaces(count: number): Promise<void> {
+    if (!(await askCloseAllWorkspaces(count))) return;
+    await folder.requestCloseAllRoots();
+    focusAfterClosing();
+  }
+
   // Command palette catalog. Built reactively so `when()` predicates can
   // see live signals (hasFile, hasRoot, …). Each command's `run` calls
   // straight into the host's existing handlers — no new logic, just
@@ -3545,7 +3600,13 @@ export function App() {
     // Track the locale signal so the memo recomputes — and the palette
     // re-renders — whenever the user switches language.
     useLocale();
-    const hasRoot = rootPaths().size > 0;
+    const openFolders = Array.from(rootPaths());
+    const hasRoot = openFolders.length > 0;
+    /** The name of a folder or, when another one has it too, its path. */
+    const folderLabel = (path: string): string => {
+      const name = folder.getPathName(path);
+      return openFolders.filter(([, other]) => folder.getPathName(other) === name).length > 1 ? path : name;
+    };
     const hasFile = !!state.selectedFile();
     return [
       {
@@ -3653,10 +3714,23 @@ export function App() {
         title: m.command_refresh_workspace(),
         when: () => hasRoot,
         run: () => {
-          void folder.refreshAllRoots();
+          void folder.refreshAllRoots({ told: true });
           // The tree says nothing about a text that changed in a file it already has.
           indices.changedOnDisk([...rootPaths().values()]);
         },
+      },
+      ...openFolders.map(([rootId, path]): Command => ({
+        id: `workspace.close:${rootId}`,
+        group: "Workspace",
+        title: `${m.tree_close_workspace()}: ${folderLabel(path)}`,
+        run: () => void folder.requestCloseRoot(rootId).then(focusAfterClosing),
+      })),
+      {
+        id: "workspace.closeAll",
+        group: "Workspace",
+        title: m.tree_close_all_workspaces(),
+        when: () => hasRoot,
+        run: () => void closeAllWorkspaces(openFolders.length),
       },
       {
         id: "nav.goToSymbol",
@@ -4001,15 +4075,76 @@ export function App() {
     void folder.handleEditorSave();
   }
 
-  /** The button, the key and the command: opens the second pane, or closes it. The
-   *  document it was showing comes to pane 1 when that one shows none (MRK-277).
-   *  False when there is nothing to do. */
+  /** Whether Save has something to do now (MRK-73): the same target the key
+   *  answers to, with something to write — the change of a drawing, a scratch
+   *  document that can pick a place, or an edit of a file whose buffer speaks
+   *  for it. Off otherwise, as the key is mute then. */
+  const canSaveActiveDocument = createMemo(() => {
+    const pane = state.paneManager.activePane();
+    const tab = pane.tabs.getActiveTab();
+    if (!tab) return false;
+    if (fileKind(tab.fileName) === "excalidraw") return true;
+    if (tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)) return true;
+    const entry = pane.selectedFile();
+    if (!entry?.path || entry.path !== tab.filePath || tab.needsLoad) return false;
+    return pane.editorContent() !== pane.savedContent();
+  });
+  createEffect(
+    () => ({
+      items: exportMenuItem(),
+      enabled: canSaveActiveDocument(),
+      text: (useLocale(), m.command_save()),
+    }),
+    ({ items, enabled, text }) => {
+      items?.saveItem.setEnabled(enabled).catch((e) => console.error("Failed to change the app menu:", e));
+      items?.saveItem.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
+    },
+  );
+
+  /** The button, the key and the command: opens the second pane with the document of
+   *  the pane in use (MRK-207), or closes it. The document it was showing comes to
+   *  pane 1 when that one shows none (MRK-277). False when there is nothing to do. */
   function toggleSplit(): boolean {
     const [left, right] = state.paneManager.panes();
     const isOpen = (rootId: string) => rootPaths().has(rootId);
     if (!right) {
       if (rootPaths().size === 0) return false;
-      state.paneManager.splitFromActive();
+      const source = state.paneManager.activePane();
+      const tab = source.tabs.getActiveTab();
+      const entry = source.selectedFile();
+      const rootId = source.selectedRootId();
+      // A draft has no file, an empty tab has nothing to show, and a tab that was not
+      // read yet has no place of its own: with those the new pane stays empty.
+      const openable = tab !== undefined && entry?.kind === "file" && !!rootId
+        && !tab.needsLoad && tab.filePath === entry.path
+        && tab.rootId !== SCRATCH_ROOT_ID && !isScratchPath(entry.path);
+      // What was typed shows there too: it is saved first, as when its tab is left. A
+      // file that cannot be saved opens with the text of the disk, and its pane says so.
+      // What is typed while the disk answers is saved as well; a text that was
+      // refused is not tried again.
+      const saveTyped = async () => {
+        let tried: string | undefined;
+        while (source.tabs.activeTabId() === tab!.id && source.editorContent() !== source.savedContent()
+          && source.editorContent() !== tried) {
+          tried = source.editorContent();
+          await autosave({ pane: source, tabId: tab!.id }).catch(() => {});
+        }
+      };
+      const saved = openable ? saveTyped() : Promise.resolve();
+      const pane = state.paneManager.splitFromActive();
+      if (openable && pane) {
+        const mode = source.editorMode();
+        const place = source.tabs.placeOf(tab!.id);
+        void saved.then(async () => {
+          // A disk can be slow: meanwhile the person closed the pane, or chose a file for it.
+          if (!state.paneManager.panes().includes(pane) || pane.tabs.getActiveTab()) return;
+          await tabActions.openFile(entry!, rootId!, false, true, pane);
+          const copy = pane.tabs.getActiveTab();
+          if (copy?.filePath !== entry!.path || copy.rootId !== rootId) return;
+          pane.setEditorMode(mode);
+          pane.tabs.updateTabContent(copy.id, place);
+        });
+      }
       return true;
     }
     // With no folder, only a second pane with a document is on the screen (MRK-276).
@@ -4115,7 +4250,7 @@ export function App() {
       // check covers the stale-pane close of the capture-before-await code
       // (a layout change during the prompt closes nothing). The reopen
       // history keeps the closed tab, as closeTabs does today.
-      runUnsavedTabsClose(pane, [tabId], true);
+      runUnsavedTabsClose(pane, [tabId]);
       return;
     }
 
@@ -4166,9 +4301,9 @@ export function App() {
    *  ids are unique only within a pane, so a same-id tab in another pane is
    *  never touched — and a layout change during the gesture (split, collapse,
    *  merge) closes nothing: after the prompt every tab stays as it is, after
-   *  a write the files already written stay written. Close All
-   *  (reopenHistory false) keeps the baseline no-reopen semantics. */
-  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[], reopenHistory: boolean): void {
+   *  a write the files already written stay written. Every bulk close feeds
+   *  the reopen history (MRK-208). */
+  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[]): void {
     void runPaneTabsCloseGesture({
       panes: () => state.paneManager.panes(),
       originPane: pane,
@@ -4182,7 +4317,6 @@ export function App() {
       scratchHasContent: paneScratchHasContent,
       extraUnsaved: scratchSceneHasContent,
       onScratchClosed: (tab) => { forgetDraft(tab.filePath); },
-      reopenHistory,
       disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
       reportSaveFailure: (error, tab) => {
@@ -4197,11 +4331,9 @@ export function App() {
   function handleTabBarCloseOthers(tabId: string, paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    // Close Others keeps the baseline reopen history for what it closes.
     runUnsavedTabsClose(
       pane,
       pane.tabs.tabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id),
-      true,
     );
   }
 
@@ -4211,16 +4343,13 @@ export function App() {
     const tabs = pane.tabs.tabs();
     const index = tabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
-    // Close to the Right keeps the baseline reopen history, too.
-    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id), true);
+    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id));
   }
 
   function handleTabBarCloseAll(paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    // Close All keeps its baseline semantics: the closed tabs do not enter
-    // the reopen history (create-tab-store.ts closeAllTabs at 99d9807).
-    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id), false);
+    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id));
   }
 
   // Keyboard shortcuts for tabs
@@ -4234,6 +4363,9 @@ export function App() {
       if (!appShortcutAllowed()) return;
       const isMac = navigator.platform.startsWith("Mac");
       const platform: "mac" | "other" = isMac ? "mac" : "other";
+      // With a viewer on the screen it keeps the keyboard; commands that are
+      // not on the answers list do nothing.
+      const viewerHolds = viewerOnScreen();
 
       // Inline AI-diff review keys are CONTEXTUAL: they take precedence only
       // while a diff is pending (so ⌘N still means "new file" otherwise).
@@ -4241,22 +4373,15 @@ export function App() {
       {
         const diffApi = activeEditorApi();
         const diffMod = isMac ? e.metaKey : e.ctrlKey;
-        if (diffApi?.hasPendingDiffs() && diffMod && !e.shiftKey && !e.altKey) {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            diffApi.keepAllDiffs();
-            return;
+        const diffKey = e.key === "Enter" || e.key === "y" || e.key === "Y" || e.key === "n" || e.key === "N";
+        if (diffApi?.hasPendingDiffs() && diffMod && diffKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          if (!viewerHolds) {
+            if (e.key === "Enter") diffApi.keepAllDiffs();
+            else if (e.key === "y" || e.key === "Y") diffApi.keepNearestDiff();
+            else diffApi.undoNearestDiff();
           }
-          if (e.key === "y" || e.key === "Y") {
-            e.preventDefault();
-            diffApi.keepNearestDiff();
-            return;
-          }
-          if (e.key === "n" || e.key === "N") {
-            e.preventDefault();
-            diffApi.undoNearestDiff();
-            return;
-          }
+          return;
         }
       }
 
@@ -4411,15 +4536,14 @@ export function App() {
         },
       };
 
-      // Single configurable dispatch: first catalog shortcut whose effective
-      // keys match the event wins.
-      const overrides = getStoredKeybindings();
-      for (const sc of SHORTCUTS) {
-        const cmd = keyCommands[sc.id];
-        if (cmd && matchBinding(e, effectiveKeys(sc.id, platform, overrides))) {
-          cmd(e);
-          return;
-        }
+      // Single configurable dispatch, with the keys the person chose.
+      const shortcut = findShortcut(e, platform, (id) => id in keyCommands);
+      if (shortcut) {
+        // With the viewer on screen, what does not answer is swallowed whole:
+        // the web view does not do its own thing with the key.
+        if (viewerHolds && !ANSWERS_BEHIND_THE_VIEWER.has(shortcut.id)) e.preventDefault();
+        else keyCommands[shortcut.id]!(e);
+        return;
       }
 
       // ── Shortcuts NOT in the catalog (not user-remappable) ──────────────────
@@ -4427,15 +4551,22 @@ export function App() {
       // Cmd/Ctrl+N: new file; Cmd/Ctrl+Shift+N: new folder (inline in the tree).
       if (mod && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
-        if (rootPaths().size === 0) return;
+        if (viewerHolds || rootPaths().size === 0) return;
         startInlineCreate(e.shiftKey ? "folder" : "file");
+        return;
+      }
+      // Ctrl+F: behind a viewer the find stays shut (previewFindMine); the key
+      // is the app's, so the web view does not answer with its own search.
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F") && viewerHolds) {
+        e.preventDefault();
         return;
       }
       // F11: Reader/Zen fallback (the catalog binding ⌘. is handled above). F11
       // is hijacked by macOS Mission Control, so ⌘. is the primary chord.
       if (e.key === "F11" && !mod && !e.shiftKey) {
         e.preventDefault();
-        state.setReaderMode((v) => !v);
+        if (!viewerHolds) state.setReaderMode((v) => !v);
+        return;
       }
     }
 
@@ -4471,6 +4602,8 @@ export function App() {
       onAiSkillsMenuOpen={refreshDiscoveredSkills}
       onSelectAiModel={selectAiModel}
       onOpenSettings={() => setSettingsOpen(true)}
+      onSave={() => saveActiveDocument()}
+      canSave={canSaveActiveDocument()}
       settingsOpen={settingsOpen()}
       settingsSectionRequest={settingsSectionRequest()}
       onSettingsSectionShown={() => setSettingsSectionRequest(undefined)}
@@ -4674,8 +4807,8 @@ export function App() {
           </Show>
         );
       }}
-      onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries })}
-      onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}
+      onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries, told: true })}
+      onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore, told: true })}
       onOpenUnreadFolder={(rootId, path) => folder.openUnreadFolder(rootId, path)}
       onCollapseOnDemand={(rootId, path) => folder.collapseOnDemand(rootId, path)}
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}

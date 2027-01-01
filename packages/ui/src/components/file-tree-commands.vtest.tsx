@@ -454,6 +454,32 @@ describe("the place of a new entry (MRK-174)", () => {
     expect(selectedCreatePlace()).toEqual({ rootId: "two", parentPath: "" });
   });
 
+  it("is the top of the workspace whose menu is open: the menu shows the keys of New File and New Folder", async () => {
+    const tree = mount();
+    tree.click("media");
+    fireEvent.click(tree.block("two").querySelector(".workspace-root-btn")!, { detail: 1 });
+    flush();
+    const menu = await screen.findByRole("menu");
+    expect(selectedCreatePlace()).toEqual({ rootId: "two", parentPath: "" });
+    fireEvent.keyDown(menu, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(selectedCreatePlace()).toEqual({ rootId: "two", parentPath: "" });
+  });
+
+  it("stays at the row from before when the menu closes another workspace", async () => {
+    const tree = mount({ onCloseRoot: (id: string) => tree.state.removeRoot(id) });
+    tree.click("media");
+    fireEvent.click(tree.block("two").querySelector(".workspace-root-btn")!, { detail: 1 });
+    flush();
+    await screen.findByRole("menu");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close Workspace" }), { detail: 1 });
+    flush();
+    await waitFor(() => expect(tree.state.roots().has("two")).toBe(false));
+    expect(tree.current()).toBe("one/media");
+    expect(selectedCreatePlace()).toEqual({ rootId: "one", parentPath: "media" });
+  });
+
   it("is not told with nothing selected, with the selected entry gone, or without a tree", () => {
     const tree = mount();
     expect(selectedCreatePlace()).toBeNull();

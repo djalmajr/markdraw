@@ -2,17 +2,18 @@
 // phase 1 static): while Split editor stayed pressed, clicking
 // "Show line numbers" re-enabled the Edit tab (Edit selected) and
 // brought back the status bar. Verdict: NOT a defect — model
-// misreading of the active-pane model. Split opens a new empty
-// pane and activates it (splitFromActive in
-// packages/ui/src/composables/create-pane-manager.ts), so the
-// banner tabs (supportsEdit/supportsPreview read the ACTIVE pane
-// in packages/ui/src/components/app-shell.tsx) disable and the
-// footer (active pane's file) disappears. Any mousedown in the
-// first pane re-activates it (PaneView onMouseDown ->
+// misreading of the active-pane model. Split activates the new pane
+// (splitFromActive in
+// packages/ui/src/composables/create-pane-manager.ts), and since
+// MRK-207 it opens the document of the pane in use, so the banner
+// tabs (supportsEdit/supportsPreview read the ACTIVE pane in
+// packages/ui/src/components/app-shell.tsx) stay enabled and each
+// pane shows its own editor toolbar. Any mousedown in the first
+// pane re-activates it (PaneView onMouseDown ->
 // setActivePane in app-shell.tsx) — the line-numbers toggle lives
-// in pane 1's editor toolbar, so clicking it activates pane 1:
-// tabs and footer follow the active pane, while Split stays
-// pressed because two panes still exist. Each surface is correct
+// in each pane's editor toolbar, so clicking pane 1's activates
+// pane 1: the active pane moves, while Split stays pressed because
+// two panes still exist. Each surface is correct
 // under the active-pane model. This test pins that model.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
@@ -64,21 +65,28 @@ describe("bugbash TB4 split pane activation", () => {
   test(
     "clicking in the first split pane reactivates it (tabs + footer follow, split stays pressed)",
     { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
+      const activePane = () =>
+        tauri.evalJs(`document.querySelector('.pane-view-active')?.dataset.paneIndex ?? null`);
       await nav.getByText("notes.md").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
       await screen.getByRole("tab", "Edit").tap();
 
       await screen.getByRole("button", /split editor/i).tap();
-      // The new empty pane is active: banner tabs disable.
-      await expect(screen.getByRole("tab", "Edit")).toBeDisabled();
+      // MRK-207: the new pane opens WITH notes.md and is active: the
+      // banner tabs stay enabled and each pane now has its editor toolbar.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await expect.poll(activePane).toBe("1");
 
       // The mousedown that reaches pane 1's line-numbers toggle
       // activates pane 1 (PaneView onMouseDown) before the click.
-      await screen.getByRole("button", /show line numbers/i).tap();
+      // Both panes show the toolbar now; pane 1 is the leftmost, and
+      // the active-pane read below proves which pane the click moved.
+      await screen.getByRole("button", /show line numbers/i).nth(0).tap();
 
+      await expect.poll(activePane).toBe("0");
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await expect(screen.getByText(/^\d+ words?$/)).toBeVisible();
       await expect(

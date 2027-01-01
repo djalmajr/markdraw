@@ -5,6 +5,7 @@ import { useLocale } from "@markdraw/i18n/solid";
 import IconSparkles from "~icons/lucide/sparkles";
 import { INLINE_ACTIONS } from "@markdraw/ai/actions.ts";
 import type { AiInlineStore } from "../composables/create-ai-inline-store.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { Button } from "./ui/button.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
@@ -41,7 +42,7 @@ export function AiInlineOverlay(props: AiInlineOverlayProps): JSX.Element {
     (open) => {
       if (!open) return;
       const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !isInputMethodKey(e)) {
           e.preventDefault();
           s.close();
         }
@@ -83,6 +84,7 @@ export function AiInlineOverlay(props: AiInlineOverlayProps): JSX.Element {
               value={diagramPrompt()}
               onInput={(e) => setDiagramPrompt(e.currentTarget.value)}
               onKeyDown={(e) => {
+                if (isInputMethodKey(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   if (diagramPrompt().trim()) void s.runDiagram(diagramPrompt());

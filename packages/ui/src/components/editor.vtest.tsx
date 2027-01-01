@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { EditorState } from "@codemirror/state";
@@ -461,6 +461,96 @@ describe("Editor content swap stays out of undo history (MRK-75)", () => {
     setUndoTrigger((n) => n + 1);
     flush();
     expect(view.state.doc.toString()).toBe("file-b content");
+  });
+});
+
+/** MRK-420: the other pane, or another program, saved the document of this tab. */
+describe("The document of a tab that changes from outside keeps what was written here", () => {
+  // happy-dom sends this event inside the update of the editor; a browser, after it.
+  const hold = (event: Event) => event.stopImmediatePropagation();
+  beforeEach(() => document.addEventListener("selectionchange", hold, true));
+  afterEach(() => document.removeEventListener("selectionchange", hold, true));
+
+  function open(start: string, documentKey: string | null = "tab-a") {
+    const [content, setContent] = createSignal(start);
+    const [trigger, setTrigger] = createSignal({ redo: 0, undo: 0 });
+    const onChange = vi.fn();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({ content: content(), onChange, redoTrigger: trigger().redo, undoTrigger: trigger().undo })}
+        documentKey={documentKey}
+      />
+    ));
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const step = (key: "redo" | "undo") => () => {
+      setTrigger((now) => ({ ...now, [key]: now[key] + 1 }));
+      flush();
+      return view.state.doc.toString();
+    };
+    return {
+      onChange,
+      redo: step("redo"),
+      undo: step("undo"),
+      view,
+      comes(text: string, shown = text) {
+        setContent(text);
+        flush();
+        expect(view.state.doc.toString()).toBe(shown);
+      },
+      type(at: number, insert: string) {
+        view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input.type" });
+      },
+    };
+  }
+
+  it("Undo and Redo act on what was written here, in the same line and in others", () => {
+    const pane = open("start\nmiddle\nend\n");
+    pane.type(0, "one ");
+    pane.comes("one start\nmiddle\nend\n");
+    pane.comes("two one start\nmiddle\nthe end\n");
+    expect(pane.undo()).toBe("two start\nmiddle\nthe end\n");
+    expect(pane.redo()).toBe("two one start\nmiddle\nthe end\n");
+  });
+
+  it("Undo survives a text from outside that changed far above and far below", () => {
+    const lines = Array.from({ length: 2_000 }, (_, i) => `line ${i}`);
+    const pane = open(lines.join("\n"));
+    const written = [...lines];
+    written[10] = "line 10, longer";
+    pane.type(lines.slice(0, 11).join("\n").length, ", longer");
+    pane.comes(["new", ...written.slice(1, -1), "end"].join("\n"));
+    expect(pane.undo()).toBe(["new", ...lines.slice(1, -1), "end"].join("\n"));
+  });
+
+  it("the steps that were undone can still be made again", () => {
+    const pane = open("start\nend");
+    pane.type(9, " here");
+    expect(pane.undo()).toBe("start\nend");
+    pane.comes("a start\nend");
+    expect(pane.redo()).toBe("a start\nend here");
+  });
+
+  it("the caret stays in its word, and the text from outside is no edit of the person", () => {
+    const pane = open("start\nmiddle\nend");
+    pane.view.dispatch({ selection: { anchor: 9 } });
+    pane.comes("a longer start\nmiddle\nanother end");
+    expect(pane.view.state.sliceDoc(pane.view.state.selection.main.head)).toBe("dle\nanother end");
+    expect([undoDepth(pane.view.state), pane.onChange.mock.calls]).toEqual([0, []]);
+  });
+
+  it("with no tab to tell the document, the text may be of another file: nothing written before can be undone in it", () => {
+    const pane = open("same start\nof one", null);
+    pane.type(0, "typed ");
+    pane.comes("typed same start\nof another");
+    expect([undoDepth(pane.view.state), pane.undo()]).toEqual([0, "typed same start\nof another"]);
+  });
+
+  it("a file with the ends of line of Windows changes only where it is another", () => {
+    const pane = open("start\r\nmiddle\r\nend");
+    pane.view.dispatch({ selection: { anchor: 9 } });
+    pane.type(9, "X");
+    pane.comes("a start\r\nmidXdle\r\nend", "a start\nmidXdle\nend");
+    expect(pane.undo()).toBe("a start\nmiddle\nend");
   });
 });
 
@@ -1016,7 +1106,7 @@ const toolbarDefaults = {
   showEditorTabs: true,
   sidebarVisible: true,
   themeMode: "system",
-  tocVisible: false,
+  tocOutlineActive: false,
   onEditorModeChange: () => {},
   onThemeChange: () => {},
   onToggleSidebar: () => {},

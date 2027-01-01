@@ -692,6 +692,9 @@ describe("the list by the keyboard", () => {
     type("a");
     fireEvent.keyDown(search(), { key: "Enter", isComposing: true });
     expect(props.onActivate).not.toHaveBeenCalled();
+    // WebKit's last Enter comes after the composition ended, at keyCode 229.
+    fireEvent.keyDown(search(), { key: "Process", keyCode: 229 });
+    expect(props.onActivate).not.toHaveBeenCalled();
     type("gam");
     await press("Enter");
     expect(props.onActivate).toHaveBeenCalledExactlyOnceWith("c");

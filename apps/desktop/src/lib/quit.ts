@@ -44,7 +44,7 @@ export interface QuitDeps {
    *  person stays, the notice is there (folder.ts `documentDisk`). */
   disk: DocumentDisk;
   /** The question about the losses; true when the person accepts them. */
-  ask: (losses: Losses) => Promise<boolean>;
+  ask: (losses: Losses, reason: "quit" | "update") => Promise<boolean>;
   /** Another dialog is open: a new one would replace it unanswered. */
   isDialogOpen: () => boolean;
   showWindow: () => Promise<void>;
@@ -311,7 +311,7 @@ export function createQuit(deps: QuitDeps) {
   }
 
   /** `asked` gets the files that the question names. */
-  async function mayLose(lost: Loss[], asked: Set<string>): Promise<boolean> {
+  async function mayLose(lost: Loss[], asked: Set<string>, reason: "quit" | "update"): Promise<boolean> {
     asking = true;
     const files = lost.flatMap(({ file }) => file ?? []);
     // Nothing else writes them until the answer.
@@ -320,7 +320,7 @@ export function createQuit(deps: QuitDeps) {
       await show();
       if (deps.isDialogOpen()) return false;
       for (const { path } of files) asked.add(path);
-      const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files });
+      const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files }, reason);
       if (accepted) {
         for (const { id, file, scene } of lost) {
           refused.add(id);
@@ -347,7 +347,7 @@ export function createQuit(deps: QuitDeps) {
   /** True when everything is on disk, or the person accepts to lose the rest.
    *  Text that changed while the question was open is written, or asked about:
    *  the answer was not about it. */
-  async function settle(accepted: Set<string>): Promise<boolean> {
+  async function settle(accepted: Set<string>, reason: "quit" | "update"): Promise<boolean> {
     const asked = new Set<string>();
     const speak = drawingFiles.silence();
     try {
@@ -357,7 +357,7 @@ export function createQuit(deps: QuitDeps) {
         if (deps.isInstalling()) return false;
         if (lost.length === 0) return true;
         keepFromSystem();
-        if (!(await mayLose(lost, asked)) || deps.isInstalling()) return false;
+        if (!(await mayLose(lost, asked, reason)) || deps.isInstalling()) return false;
         for (const { id } of lost) accepted.add(id);
       }
     } finally {
@@ -384,7 +384,7 @@ export function createQuit(deps: QuitDeps) {
     }
     const end = start();
     try {
-      if (await settle(new Set())) await leave();
+      if (await settle(new Set(), "quit")) await leave();
       else stay();
     } catch (error) {
       console.error("Failed to quit:", error);
@@ -440,7 +440,7 @@ export function createQuit(deps: QuitDeps) {
     const accepted = new Set<string>();
     const end = start();
     try {
-      if (!(await settle(accepted))) {
+      if (!(await settle(accepted, "update"))) {
         stay();
         return;
       }

@@ -1,8 +1,10 @@
 import { createEffect, onCleanup } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
-const PANEL = ".quick-open-backdrop";
+/** The palettes and the help: what holds the keyboard over the page. */
+const PANEL = ".quick-open-backdrop, .shortcuts-help-backdrop";
 /** The viewers of an image and of a diagram. */
 const VIEWER = '[role="dialog"][aria-modal="true"]';
 /** What keeps the focus while it is open. */
@@ -19,11 +21,34 @@ function rememberOrigin(): Element | null {
   return currentOrigin();
 }
 
+const KEYBOARD_FOCUS = "data-keyboard-focus";
+
+/** The last thing the person did was on the keyboard. `:focus-visible` cannot tell:
+ *  for a focus given by code, the browser looks at how the focus of before came. */
+let byKeyboard = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", () => { byKeyboard = true; }, true);
+  const pressed = () => {
+    byKeyboard = false;
+    for (const el of document.querySelectorAll(`[${KEYBOARD_FOCUS}]`)) el.removeAttribute(KEYBOARD_FOCUS);
+  };
+  window.addEventListener("pointerdown", pressed, true);
+  // A press inside a drawing or a page of HTML comes as this one (`pressFrame`).
+  window.addEventListener("mousedown", pressed, true);
+}
+
+/** Gives the focus without a scroll. The style shows it where the keyboard brought
+ *  it, until the next press of the mouse. */
+export function focusInPlace(target: HTMLElement): void {
+  target.toggleAttribute(KEYBOARD_FOCUS, byKeyboard);
+  target.focus({ preventScroll: true });
+}
+
 function putFocus(target: HTMLElement): void {
   // The editor puts its own caret back; the browser would start from the top.
   const editor = target.matches(".cm-content") ? EditorView.findFromDOM(target) : null;
   if (editor) editor.focus();
-  else target.focus({ preventScroll: true });
+  else focusInPlace(target);
 }
 
 function isNowhere(active: Element | null): boolean {
@@ -73,8 +98,29 @@ function isUsable(target: Element | null | undefined): target is HTMLElement {
     && (target.checkVisibility?.() ?? true);
 }
 
-/** The editor of the active pane, else the document it shows. */
-function documentTarget(): HTMLElement | null {
+/** A viewer of an image or of a diagram is on the screen: it keeps the keyboard. */
+export function viewerOnScreen(): boolean {
+  return !!findInApp(document, VIEWER);
+}
+
+/** With a viewer open, what still answers: the layers that open over it
+ *  (palettes, searches, help, settings), what asks for a pane, and save. */
+export const ANSWERS_BEHIND_THE_VIEWER = new Set([
+  "file.save",
+  "nav.quickOpen",
+  "nav.commandPalette",
+  "nav.goToSymbol",
+  "nav.findInFiles",
+  "nav.workspaceSymbols",
+  "view.focusFirstPane",
+  "view.focusSecondPane",
+  "app.settings",
+  "help.shortcuts",
+]);
+
+/** The editor of the active pane, else the document it shows. Exported for
+ *  what gives the keyboard back like a palette does: the panel tab strip (MRK-417). */
+export function documentKeyboardTarget(): HTMLElement | null {
   const pane = findInApp(document, ".pane-view-active") ?? document;
   const selection = document.getSelection();
   const selected = selection && !selection.isCollapsed ? selection.anchorNode?.parentElement : null;
@@ -82,12 +128,13 @@ function documentTarget(): HTMLElement | null {
   const reading = selected?.closest<HTMLElement>(".doc-body");
   const editor = pane.querySelector(".cm-content");
   if (!reading && isUsable(editor)) return editor;
-  const page = reading ?? pane.querySelector<HTMLElement>(".doc-body") ?? pane.querySelector<HTMLElement>(".content-panels");
-  if (page && !page.hasAttribute("tabindex")) {
-    page.tabIndex = -1;
-    page.style.outline = "none";
-  }
-  return page;
+  // The pane view declares the role and the name on what takes the keyboard:
+  // the scroll container of the preview, else `.content-panels` itself.
+  return (
+    reading?.closest<HTMLElement>(".content")
+    ?? pane.querySelector<HTMLElement>(".content")
+    ?? pane.querySelector<HTMLElement>(".content-panels")
+  );
 }
 
 /** Where the focus goes from an overlay: the overlay it was opened from, which
@@ -105,22 +152,53 @@ function giveBack(origin: Element | null): void {
     putFocus(place);
     if (document.activeElement === place) return;
   }
-  documentTarget()?.focus({ preventScroll: true });
+  const target = documentKeyboardTarget();
+  if (target) focusInPlace(target);
 }
 
-/** Tab goes around inside `viewer`: the page behind it is not reached. What is
- *  open over the viewer (a dialog, a palette) answers to its own Tab. */
-export function keepTabInside(event: KeyboardEvent, viewer: Element | null | undefined): void {
-  if (event.key !== "Tab" || !viewer) return;
+/** Is this the last layer that opened? One under it does not take the keyboard. */
+function isOnTop(container: Element): boolean {
+  const layers = `${PANEL}, [role="alertdialog"]`;
+  const top = Array.from(document.querySelectorAll(layers)).findLast((el) => closestInApp(el, layers) === el);
+  return !top || top.contains(container);
+}
+
+/** Tab does not leave the layer that keeps the keyboard: at the end of its
+ *  ring the key is consumed and goes round. `stops` is the caller's ring (a
+ *  palette, the help, a search); without it the container's buttons and links
+ *  form the ring (the viewers), and focus that is nowhere joins it. */
+export function keepTabInside(
+  event: KeyboardEvent,
+  container: Element | null | undefined,
+  stops?: HTMLElement[],
+): void {
+  if (event.key !== "Tab" || !container || isInputMethodKey(event)) return;
   const active = document.activeElement;
-  if (isNowhere(active) ? findInApp(document, PANEL) : !viewer.contains(active)) return;
-  const stops = Array.from(viewer.querySelectorAll<HTMLElement>("button:not(:disabled), a"))
-    .filter((el) => el.matches("button") || el.hasAttribute("href") || el.hasAttribute("xlink:href"));
-  const at = stops.indexOf(active as HTMLElement);
-  const isEdge = event.shiftKey ? at <= 0 : at === -1 || at === stops.length - 1;
+  let ring: HTMLElement[];
+  let at: number;
+  if (stops) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isNowhere(active) ? !isOnTop(container) : !container.contains(active)) return;
+    ring = stops;
+    at = ring.indexOf(active as HTMLElement);
+    if (at === -1 && !isNowhere(active)) return;
+  } else {
+    if (isNowhere(active) ? findInApp(document, PANEL) : !container.contains(active)) return;
+    ring = Array.from(container.querySelectorAll<HTMLElement>("button:not(:disabled), a"))
+      .filter((el) => el.matches("button") || el.hasAttribute("href") || el.hasAttribute("xlink:href"));
+    at = ring.indexOf(active as HTMLElement);
+  }
+  const isEdge = event.shiftKey ? at <= 0 : at === -1 || at >= ring.length - 1;
   if (!isEdge) return;
   event.preventDefault();
-  stops.at(event.shiftKey ? -1 : 0)?.focus();
+  ring.at(event.shiftKey ? -1 : 0)?.focus();
+}
+
+/** The keyboard stops of an open panel: its field, buttons, links, focusables. */
+export function panelTabStops(panel: Element): HTMLElement[] {
+  return Array.from(
+    panel.querySelectorAll<HTMLElement>('input:not([disabled]), button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])'),
+  );
 }
 
 const TEXT_FIELD = 'textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="search"]';
@@ -192,5 +270,5 @@ export function createDialogReturn(isOpen: () => boolean): () => HTMLElement | n
     },
     () => {},
   );
-  return () => placeAfter(origin) ?? documentTarget();
+  return () => placeAfter(origin) ?? documentKeyboardTarget();
 }

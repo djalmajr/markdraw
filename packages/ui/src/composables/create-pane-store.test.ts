@@ -102,7 +102,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     const { pane, asked, say, tabs, toActivate } = start(["a.md", ".notes/plan.md", "z.md"], ".notes/plan.md");
     expect(tabs()).toEqual(["a.md", ".notes/plan.md", "z.md"]);
     expect(toActivate).toBe("/ws::.notes/plan.md");
-    expect(pane.tabs.getTab(toActivate!)).toMatchObject({ fileName: "plan.md", needsLoad: true, isPinned: true });
+    expect(pane.tabs.getTab(toActivate!)).toMatchObject({ fileName: "plan.md", needsLoad: true, isPinned: true, editorMode: "edit" });
     // Only the disk of what the tree does not show is asked.
     expect([...asked.keys()]).toEqual([".notes/plan.md"]);
     await say(".notes/plan.md", false);
@@ -159,5 +159,108 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
 
   it("an empty tab does not come back", () => {
     expect(start(["a.md", ""]).tabs()).toEqual(["a.md"]);
+  });
+});
+
+describe("each tab comes back in its mode, fixed or temporary as it was (MRK-395)", () => {
+  const listed = new Set(["a.md", "b.md", "c.md", "now.md", "late.md", "back.md"]);
+  const saved = (filePath: string, rootId: string, editorMode: "edit" | "split" | "preview", isPinned: boolean) => ({
+    id: `${rootId}::${filePath}`, filePath, rootId,
+    fileName: filePath.split("/").at(-1)!, isPinned, editorMode,
+  });
+
+  /** A session as an older version wrote it: the same fields, read as it lies. */
+  function start(tabs: ReturnType<typeof saved>[], activeTabId: string | null) {
+    localStorage.clear();
+    localStorage.setItem("markdraw-tab-session-p", JSON.stringify({ tabs, activeTabId }));
+    const pane = createPaneStore("p");
+    const restore = createSessionRestore(pane, (path) =>
+      listed.has(path) ? { kind: "file", name: path, path } : null);
+    return { pane, restore };
+  }
+  const shown = (pane: ReturnType<typeof createPaneStore>) =>
+    pane.tabs.tabs().map((tab) => `${tab.fileName} ${tab.editorMode}${tab.isPinned ? "" : " temporary"}`);
+
+  it("three tabs in three modes come back each in its own, and the screen shows the one on it", async () => {
+    const { pane, restore } = start(
+      [saved("a.md", "/ws", "edit", true), saved("b.md", "/ws", "split", true), saved("c.md", "/ws", "preview", true)],
+      "/ws::a.md",
+    );
+    restore.rootsChanged(["/ws"]);
+    flush();
+    expect(shown(pane)).toEqual(["a.md edit", "b.md split", "c.md preview"]);
+    expect(restore.settle(["/ws"])).toBe("/ws::a.md");
+    flush();
+    pane.tabs.activateTab("/ws::a.md");
+    flush();
+    expect(pane.editorMode()).toBe("edit");
+    pane.tabs.activateTab("/ws::b.md"); // a tab that was not on the screen brings its own mode
+    flush();
+    expect(pane.editorMode()).toBe("split");
+    await Bun.sleep(520); // longer than the wait before the session is saved
+    expect(JSON.parse(localStorage.getItem("markdraw-tab-session-p")!).tabs
+      .map((tab: { fileName: string; editorMode: string; isPinned: boolean }) => [tab.fileName, tab.editorMode, tab.isPinned]))
+      .toEqual([["a.md", "edit", true], ["b.md", "split", true], ["c.md", "preview", true]]);
+  });
+
+  for (const [first, second] of [["/one", "/two"], ["/two", "/one"]]) {
+    it(`the saved tabs of two folders come back in their modes, ${first} opening first`, async () => {
+      const { pane, restore } = start(
+        [saved("a.md", "/one", "edit", true), saved("b.md", "/two", "split", true)],
+        "/two::b.md",
+      );
+      expect(restore.rootsChanged([first])).toBeNull();
+      flush();
+      pane.tabs.persistSession(); // a reload that lands while the other folder still reads
+      await Bun.sleep(520);
+      // Both saved tabs are in the session, each with its mode; the pending one follows the live.
+      expect(JSON.parse(localStorage.getItem("markdraw-tab-session-p")!).tabs
+        .map((tab: { fileName: string; editorMode: string }) => [tab.fileName, tab.editorMode]).sort())
+        .toEqual([["a.md", "edit"], ["b.md", "split"]]);
+      restore.rootsChanged([second]);
+      flush();
+      expect(shown(pane).sort()).toEqual(["a.md edit", "b.md split"]); // each folder's tabs land as it opens
+      expect(restore.settle(["/one", "/two"])).toBe("/two::b.md");
+      flush();
+      pane.tabs.activateTab("/two::b.md");
+      flush();
+      expect(pane.editorMode()).toBe("split");
+    });
+  }
+
+  it("of two saved temporary tabs the last comes back temporary, the first fixed, none lost", () => {
+    const { pane, restore } = start(
+      [saved("a.md", "/ws", "preview", true), saved("b.md", "/ws", "preview", false), saved("c.md", "/ws", "edit", false)],
+      "/ws::a.md",
+    );
+    restore.rootsChanged(["/ws"]);
+    expect(restore.settle(["/ws"])).toBe("/ws::a.md");
+    flush();
+    expect(shown(pane)).toEqual(["a.md preview", "b.md preview", "c.md edit temporary"]);
+    expect(pane.tabs.tabs()).toHaveLength(3);
+  });
+
+  it("a slow folder brings its own temporary tab to a pane that has one: the pane keeps a single one", () => {
+    const { pane, restore } = start([saved("late.md", "/two", "preview", false)], "/two::late.md");
+    restore.rootsChanged(["/one"]);
+    flush();
+    pane.tabs.loadInActiveTab({ kind: "file", name: "now.md", path: "now.md" }, "/one");
+    flush();
+    expect(shown(pane)).toEqual(["now.md preview temporary"]);
+    restore.rootsChanged(["/two"]);
+    flush();
+    expect(shown(pane)).toEqual(["now.md preview", "late.md preview temporary"]);
+  });
+
+  it("the tab whose unsaved text came back first keeps the mode that path gave it", () => {
+    const { pane, restore } = start([saved("back.md", "/ws", "preview", true)], "/ws::back.md");
+    pane.tabs.openTab({ kind: "file", name: "back.md", path: "back.md" }, "/ws", { background: true });
+    pane.tabs.updateTabContent("/ws::back.md", { editorMode: "split", cameBack: { text: "typed", base: "disk" } });
+    flush();
+    restore.rootsChanged(["/ws"]);
+    restore.settle(["/ws"]);
+    flush();
+    expect(pane.tabs.tabs()).toHaveLength(1);
+    expect(pane.tabs.getTab("/ws::back.md")).toMatchObject({ editorMode: "split", cameBack: { text: "typed", base: "disk" } });
   });
 });

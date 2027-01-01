@@ -63,6 +63,7 @@ import { AiMessage } from "./ai-message.tsx";
 import { AiPlan, type AiPlanItemModel } from "./ai-plan.tsx";
 import { PillPicker } from "./pill-picker.tsx";
 import { decoded, isExternalLink } from "../lib/html-fragment.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 /** A workspace entry offered by the @-mention autocomplete. `kind: "dir"`
  *  marks a folder (or a workspace root — `path: ""`) whose mention attaches a
@@ -157,9 +158,9 @@ export interface AiPanelProps {
   onDismissActiveFile?: () => void;
   /** Handle a file dropped onto the composer (host reads it + adds context). */
   onContextDrop?: (e: DragEvent) => void;
-  /** Workspace files + folders (and the roots themselves) for @-mention
-   *  autocomplete in the composer. */
-  mentionFiles?: AiMentionEntry[];
+  /** Workspace files + folders (and the roots themselves) for @-mention autocomplete
+   *  in the composer, made when a mention starts. Absent with no folder open. */
+  mentionFiles?: () => AiMentionEntry[];
   /** An entry was @-mentioned — host resolves it (file content / folder
    *  listing) + attaches it as a context chip. */
   onMention?: (file: AiMentionEntry) => void | Promise<void>;
@@ -1228,21 +1229,25 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return segments;
   });
 
+  // Made once for a mention, and not for each of its keys.
+  const mentionOpen = createMemo(() => mentionQuery() !== null);
+  const mentionList = createMemo(() => (mentionOpen() ? props.mentionFiles?.() ?? [] : []));
+
   // Workspace roots (path === "") are pinned: matched separately and NEVER
   // subject to the 8-entry cap, or files would fill the cap and make the
   // roots unreachable in any real workspace. An empty query matches all roots.
   const rootMatches = createMemo(() => {
     const q = mentionQuery();
-    if (q === null || !props.mentionFiles?.length) return [];
+    if (q === null) return [];
     const ql = q.toLowerCase();
-    return props.mentionFiles.filter((f) => f.path === "" && f.label.toLowerCase().includes(ql));
+    return mentionList().filter((f) => f.path === "" && f.label.toLowerCase().includes(ql));
   });
 
   const fileMatches = createMemo(() => {
     const q = mentionQuery();
-    if (q === null || !props.mentionFiles?.length) return [];
+    if (q === null) return [];
     const ql = q.toLowerCase();
-    return props.mentionFiles
+    return mentionList()
       // MRK-67: match the label AND the relative path shown on the row —
       // a path-shaped query ("media/") must list the files under that path,
       // not only the folder entry whose label carries the slash.
@@ -1259,7 +1264,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   const mentionMatches = createMemo(() => [...rootMatches(), ...fileMatches()]);
 
   function syncMention(ta: HTMLTextAreaElement): void {
-    if (!props.mentionFiles?.length) {
+    if (!props.mentionFiles) {
       setMentionQuery(null);
       return;
     }
@@ -1312,6 +1317,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
+    if (isInputMethodKey(e)) return;
     // Enter kept down is one Enter: it neither chooses twice nor sends.
     if (e.key === "Enter" && !e.shiftKey && e.repeat) {
       e.preventDefault();
@@ -2124,14 +2130,13 @@ function AiEmptyState(
   // MRK-105: the suggestions follow the document context like the copy —
   // the document ones (summarize, outline) need a document (singular for
   // one, plural for several) and the TODO one needs a workspace.
-  // mentionFiles is the workspace signal the panel already has: every open
-  // root contributes an entry (app-shell.tsx), so empty/absent means no
-  // workspace is open — in that case nothing renders.
+  // mentionFiles is there only with a folder open (app-shell.tsx): with none, nothing
+  // renders.
   const suggestions = (): string[] => {
     useLocale();
     const count = props.documentCount();
     if (count === 0) {
-      return (props.mentionFiles?.length ?? 0) > 0
+      return props.mentionFiles !== undefined
         ? [m.ai_panel_suggestion_todos()]
         : [];
     }

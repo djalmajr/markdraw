@@ -786,3 +786,228 @@ describe("a save that does not end", () => {
     expect(runs).toBe(1);
   });
 });
+
+// MRK-328 — what becomes of an edit of the file's TEXT, by the
+// assistant, while a diagram is being generated in the same file. The queue,
+// the write of a generated drawing and the tool are the real ones; the disk
+// is in memory. The tool writes through the fs bridge, as the app wires it.
+import { buildInProcessTools, type InProcessToolDeps } from "../lib/ai-tools.ts";
+import { withOpenDrawings } from "./drawing-files.ts";
+import * as m from "@markdraw/i18n";
+import type { FSEntry } from "@markdraw/core/types.ts";
+
+/** The assistant's edit tool, wired as the app wires it: through the queue of
+ *  the drawing files. `parkRead` stops the reading of the file, so a test can
+ *  start a generation while the edit stands between its turn and its write;
+ *  `failWrite` makes the edit's write throw. */
+function assistantEditor(opts: { parkRead?: () => Promise<void>; failWrite?: boolean } = {}) {
+  const deps: InProcessToolDeps = {
+    fs: {
+      createDir: async () => {},
+      createFile: async () => {
+        throw "exists";
+      },
+      readFileRelative: async (root, relative) => {
+        if (opts.parkRead) await opts.parkRead();
+        return files.get(`${root}/${relative}`) ?? null;
+      },
+      writeFileAbs: async (path, content) => {
+        if (opts.failWrite) throw "No space left";
+        files.set(path, content);
+      },
+    },
+    getActiveDoc: () => "",
+    getActiveDocPath: () => null,
+    getWorkspaceRoots: () => ["/a"],
+    proposeEdit: async () => "noop",
+    applyExcalidrawMermaid: async (input) => ({ ok: true, mode: input.mode, added: 0, removed: 0 }),
+    holdDrawingWrite: drawingFiles.holdQuiet,
+  };
+  return buildInProcessTools(deps).find((tool) => tool.name === "app__edit_file")!;
+}
+
+/** Opens the edit's reading until the test says so. */
+function gate() {
+  let open = false;
+  return {
+    wait: async () => {
+      while (!open) await wait(5);
+    },
+    open: () => {
+      open = true;
+    },
+  };
+}
+
+describe("the assistant edits the file while a diagram is generated", () => {
+  test("the edit waits for the generation, and the file ends with both (MRK-328)", async () => {
+    const write = generate();
+    await write.asked; // the generation is between the read of the file and its write
+    const edited = assistantEditor().execute({ find: '"id":"one"', path: "one.excalidraw", replace: '"id":"kept"' });
+    await wait(50);
+    // The edit has not written: without waiting, this text would land under
+    // the generation and be lost when it writes (today's defect).
+    expect(ids()).toEqual(["one"]);
+
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    expect(await edited).toEqual({ path: "one.excalidraw", replacements: 1, status: "edited" });
+    // The generated diagram and the edit of its text are both there.
+    expect(ids()).toEqual(["kept", "generated"]);
+  });
+
+  test("the edit that starts first holds the file: a generation begun meanwhile waits, and both stay", async () => {
+    const read = gate();
+    const edited = assistantEditor({ parkRead: read.wait }).execute({
+      find: '"id":"one"',
+      path: "one.excalidraw",
+      replace: '"id":"kept"',
+    });
+    await wait(20); // the edit has its turn and stands before the reading
+    const write = generate();
+    let asked = false;
+    write.asked.then(() => {
+      asked = true;
+    });
+    await wait(50);
+    // The generation waits for the edit's turn: it has not reached even its
+    // write. Without the hold it would read the file as it was BEFORE the
+    // edit and write over it: the same loss, in the other order.
+    expect(asked).toBe(false);
+
+    read.open();
+    expect(await edited).toEqual({ path: "one.excalidraw", replacements: 1, status: "edited" });
+    await write.asked;
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    // The generation read the file after the edit wrote: both are there.
+    expect(ids()).toEqual(["kept", "generated"]);
+  });
+
+  test("a generation that does not end refuses the edit with a reason the assistant can read, and nothing is written (MRK-328)", async () => {
+    const write = generate();
+    await write.asked;
+    const started = Date.now();
+    const res = (await assistantEditor().execute({
+      find: '"id":"one"',
+      path: "one.excalidraw",
+      replace: '"id":"kept"',
+    })) as { status: string; message?: string };
+    // The wait for the file is the one every action on it gives a write.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_900);
+    expect(res.status).toBe("error");
+    expect(res.message).toContain("retry the same call");
+    expect(ids()).toEqual(["one"]);
+    write.refuse();
+    await write.result;
+  });
+
+  test("an edit whose write throws gives the file back: the generation begun meanwhile goes through", async () => {
+    const edited = assistantEditor({ failWrite: true }).execute({
+      find: '"id":"one"',
+      path: "one.excalidraw",
+      replace: '"id":"kept"',
+    });
+    await expect(edited).rejects.toBe("No space left");
+    // The turn was given back on the way out: a generation now needs no wait.
+    const started = Date.now();
+    const write = generate();
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    expect(Date.now() - started).toBeLessThan(1_900);
+    expect(ids()).toEqual(["one", "generated"]);
+  });
+
+  test("a fallback-located drawing is held on the file that is written, not on the path that was asked", async () => {
+    // The model asks with the root name still on the path; the read lands on
+    // the file itself, and that is the file that must be quiet.
+    const write = generate();
+    await write.asked; // parked on /a/one.excalidraw — the WRITTEN file
+    const started = Date.now();
+    const res = (await assistantEditor().execute({
+      find: '"id":"one"',
+      path: "a/one.excalidraw",
+      replace: '"id":"kept"',
+    })) as { status: string; message?: string };
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_900);
+    expect(res.status).toBe("error");
+    expect(res.message).toContain("retry the same call");
+    expect(ids()).toEqual(["one"]);
+    write.refuse();
+    await write.result;
+  });
+
+  test("an open canvas keeps its change over the assistant's edit, as it does with any disk write", async () => {
+    const canvas = drawingFiles.open(PATH, () => {});
+    await canvas.read();
+    try {
+      const read = gate();
+      const edited = assistantEditor({ parkRead: read.wait }).execute({
+        find: '"id":"one"',
+        path: "one.excalidraw",
+        replace: '"id":"kept"',
+      });
+      await wait(20);
+      canvas.change(text("one", "stroke")); // drawn while the edit holds the file
+      expect(drawingFiles.isUnsaved(PATH)).toBe(true);
+      read.open();
+      expect(await edited).toEqual({ path: "one.excalidraw", replacements: 1, status: "edited" });
+      // The edit wrote first. The canvas' change waited for the edit's turn,
+      // then found the file holding the assistant's text — a write it never
+      // saw — and is held for the person to choose: what an open canvas does
+      // with any disk change today. Nothing is written over, nothing lost.
+      await wait(500); // past the write delay the canvas gives a drawn change
+      expect(ids()).toEqual(["kept"]);
+      expect(drawingFiles.heldChanges().map((held) => held.path)).toEqual([PATH]);
+      // The person keeps their drawing: it goes over the file as it stands.
+      await drawingFiles.keep(PATH);
+      expect(ids()).toEqual(["one", "stroke"]);
+      expect(drawingFiles.isUnsaved(PATH)).toBe(false);
+    } finally {
+      canvas.discard();
+      canvas.close();
+    }
+  });
+});
+
+// MRK-328 — the notices of the tree already tell a refused delete
+// with name and reason; these pin that they do, once, for a whole folder even
+// when it holds several drawings.
+describe("a refused tree action names the entry and the reason", () => {
+  test("a folder with open drawings whose delete the system refuses gives one notice", async () => {
+    files.set("/a/two.excalidraw", text("two"));
+    const one = drawingFiles.open(PATH, () => {});
+    const two = drawingFiles.open("/a/two.excalidraw", () => {});
+    await one.read();
+    await two.read();
+    one.change(text("one", "stroke"));
+    const tree = withOpenDrawings({
+      folder: {
+        handleRename: async () => {},
+        handleMove: async () => {},
+        handleDelete: async () => {
+          // Rust commands reject with the system's text, as a string.
+          throw "Permission denied (os error 13)";
+        },
+      },
+    });
+    const entry = { kind: "directory", name: "a", path: "/a" } as FSEntry;
+    let refused = false;
+    try {
+      await tree.delete(entry, "/a");
+    } catch {
+      refused = true; // the same refusal goes back to the tree, as before
+    }
+    expect(refused).toBe(true);
+
+    // One notice for the whole folder: its name, and the reason from the
+    // kind of the system's answer.
+    expect(toasts).toHaveLength(1);
+    const notice = toasts[0] as { title: string; description: string };
+    expect(notice.title).toBe(m.tree_delete_failed({ name: "a" }));
+    expect(notice.description).toBe(m.save_failed_no_permission());
+    one.discard();
+    one.close();
+    two.close();
+  });
+});

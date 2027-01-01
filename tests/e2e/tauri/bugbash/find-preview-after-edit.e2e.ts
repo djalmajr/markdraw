@@ -2,7 +2,7 @@
 // Edit & Preview took all the highlights away, and the counter kept the old
 // number. The results are the ones of the text on the screen, the current one
 // stays where it was, and the document does not scroll.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -33,6 +33,9 @@ const test = base.extend<{ wsRoot: string }>({
       `find-after-edit-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
     );
     cpSync(SAMPLE, root, { recursive: true });
+    // The results are below the fold in any size of the window: the preview has a way to go.
+    const readme = join(root, "README.md"), text = readFileSync(readme, "utf8");
+    writeFileSync(readme, text.replace("\n\n", `\n\n${"One paragraph more.\n\n".repeat(16)}`));
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -68,7 +71,11 @@ const typeAtTheEnd = (tauri: TauriFixtures["tauri"], text: string) =>
   tauri.evalJs(`(async () => {
     const content = document.querySelector('[data-pane-index="0"] .cm-content');
     content.focus();
-    getSelection().selectAllChildren(content.querySelector('.cm-line:last-of-type'));
+    // The editor draws only the lines near the screen.
+    const scroller = content.closest('.cm-scroller');
+    scroller.scrollTop = scroller.scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    getSelection().selectAllChildren([...content.querySelectorAll('.cm-line')].at(-1));
     getSelection().collapseToEnd();
     await new Promise((resolve) => setTimeout(resolve, 50));
     if (!document.execCommand('insertText', false, ${JSON.stringify(text)})) throw new Error('nothing was typed');

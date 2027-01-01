@@ -9,6 +9,22 @@ describe("external open refusals", () => {
     expect(refusalFromResult("/a/locked.md", "unreadable")).toEqual({ path: "/a/locked.md", reason: "unreadable" });
     expect(refusalFromResult("/a/secret.md", "hidden")).toEqual({ path: "/a/secret.md", reason: "hidden" });
     expect(refusalFromResult("/a/broken.md", false)).toEqual({ path: "/a/broken.md", reason: "unreadable" });
+    // "told": the folder notice already spoke for this file — the batch adds
+    // no second notice for one refusal (MRK-397).
+    expect(refusalFromResult("/a/notes.md", "told")).toBeNull();
+  });
+
+  // MRK-397: three outside files of one folder that does not open. Each
+  // records its own refusal and the folder says nothing per file: the batch
+  // is one notice, whatever the count inside.
+  it("three files of one unreadable folder are one batch notice", () => {
+    const told: Array<string[]> = [];
+    const reporter = createExternalOpenReporter((refusals) => told.push(refusals.map((r) => r.path)));
+    reporter.record("/locked/a.md", "unreadable");
+    reporter.record("/locked/b.md", "unreadable");
+    reporter.record("/locked/c.md", "unreadable");
+    reporter.flush();
+    expect(told).toEqual([["/locked/a.md", "/locked/b.md", "/locked/c.md"]]);
   });
 
   it("names the file only, on either separator", () => {

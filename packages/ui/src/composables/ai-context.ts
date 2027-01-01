@@ -124,14 +124,16 @@ function renamedLabel(label: string, before: string, after: string): string {
   return label.startsWith(before) && /^($|[/: ])/.test(rest) ? after + rest : label;
 }
 
-/** An id has the place after its first ":", so that a new file with the old
- *  name is another item. */
+/** An id has the place after its kind, with the folder or without it, and what
+ *  tells the pieces of one file apart comes last. It moves with the file, so that
+ *  a new file with the old name is another item. */
 function movedId(id: string, before: KnownPlace, now: KnownPlace): string {
-  const at = id.indexOf(":") + 1;
-  const rest = id.slice(at);
-  if (rest === `${before.rootId}:${before.path}`) return `${id.slice(0, at)}${now.rootId}:${now.path}`;
-  if (rest !== before.path && !rest.startsWith(`${before.path}:`)) return id;
-  return id.slice(0, at) + now.path + rest.slice(before.path.length);
+  const kind = /^(?:selection:preview|[^:]*):/.exec(id)?.[0] ?? "";
+  const rest = id.slice(kind.length);
+  const at = (place: string) => rest === place || rest.startsWith(`${place}:`);
+  const whole = `${before.rootId}:${before.path}`;
+  if (at(whole)) return `${kind}${now.rootId}:${now.path}${rest.slice(whole.length)}`;
+  return at(before.path) ? kind + now.path + rest.slice(before.path.length) : id;
 }
 
 /** The items after a move. A file that took the name of another one takes its

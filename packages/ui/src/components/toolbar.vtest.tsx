@@ -19,7 +19,7 @@ const BASE_PROPS = {
   showEditorTabs: true,
   sidebarVisible: true,
   themeMode: "system",
-  tocVisible: false,
+  tocOutlineActive: false,
   onEditorModeChange: () => {},
   onThemeChange: () => {},
   onToggleSidebar: () => {},
@@ -136,14 +136,25 @@ describe("Toolbar — TOC toggle", () => {
     expect(onToggleToc).toHaveBeenCalledTimes(1);
   });
 
-  it("tocVisible=true puts the toggle in the pressed state", () => {
-    const { baseElement } = render(() => (
-      <Toolbar {...BASE_PROPS} tocVisible={true} />
+  it("tocOutlineActive=true puts the toggle in the pressed state, false in not-pressed", () => {
+    // MRK-416: the host now feeds "the panel is open and the outline is in
+    // front" (was: the panel-visible flag, which stayed pressed while the
+    // chat or the references were on the screen).
+    const { baseElement, unmount } = render(() => (
+      <Toolbar {...BASE_PROPS} tocOutlineActive={true} />
     ));
     const btn = baseElement.querySelector(
       '[aria-label="Toggle table of contents"]',
     )!;
     expect(btn.getAttribute("data-pressed")).toBe("");
+    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    unmount();
+    const { baseElement: b2 } = render(() => (
+      <Toolbar {...BASE_PROPS} tocOutlineActive={false} />
+    ));
+    const btn2 = b2.querySelector('[aria-label="Toggle table of contents"]')!;
+    expect(btn2.hasAttribute("data-pressed")).toBe(false);
+    expect(btn2.getAttribute("aria-pressed")).toBe("false");
   });
 });
 
@@ -178,6 +189,31 @@ describe("Toolbar — editor-mode tabs gated by capabilities", () => {
       tabs.map((t) => [t.textContent?.trim(), t.getAttribute("aria-disabled") === "true"]),
     );
   }
+
+  // MRK-123-3: with no tab open every mode is off, and "Preview" also read as
+  // the chosen one (the pane's default mode still drove the selection).
+  function chosenState(baseElement: Element) {
+    const tabs = [...baseElement.querySelectorAll('.toolbar-center [role="tab"]')];
+    return Object.fromEntries(
+      tabs.map((t) => [t.textContent?.trim(), t.getAttribute("aria-selected") === "true"]),
+    );
+  }
+
+  it("no mode looks chosen while every mode is off: no file open selects no trigger", () => {
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} />);
+    expect(chosenState(baseElement)).toEqual({
+      "Edit": false,
+      "Edit & Preview": false,
+      "Preview": false,
+    });
+  });
+
+  it("with a file open the mode in use stays the chosen one", () => {
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} hasFile supportsEdit supportsPreview />
+    ));
+    expect(chosenState(baseElement)["Preview"]).toBe(true);
+  });
 
   it("media (preview-only): edit + split disabled, preview enabled", () => {
     // Mutation captured: wiring `disabled` to !supportsPreview on the
@@ -297,5 +333,126 @@ describe("Toolbar — Window menu label", () => {
     fireEvent.click(item);
     flush();
     expect(onCloseBehaviorChange).toHaveBeenCalledWith("tray");
+  });
+});
+
+describe("Toolbar — Save (MRK-73)", () => {
+  async function saveItemOf(baseElement: HTMLElement): Promise<HTMLElement> {
+    const menu = baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!;
+    fireEvent.click(menu);
+    flush();
+    return vi.waitFor(() => {
+      const found = [...baseElement.querySelectorAll('[role="menuitem"]')].find(
+        (b) => (b.textContent ?? "").trim().startsWith("Save"),
+      );
+      expect(found, "the menu has a Save item").toBeTruthy();
+      return found as HTMLElement;
+    });
+  }
+
+  it("the menu has Save, with the key shown, and it saves", async () => {
+    const onSave = vi.fn();
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onSave={onSave} canSave />);
+    const item = await saveItemOf(baseElement);
+    expect(item.querySelector("kbd"), "the item shows the key").not.toBeNull();
+    expect(item.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.click(item);
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("Save is off when there is nothing to save, as the key does nothing then", async () => {
+    const onSave = vi.fn();
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onSave={onSave} canSave={false} />);
+    const item = await saveItemOf(baseElement);
+    expect(item.hasAttribute("data-disabled")).toBe(true);
+    fireEvent.click(item);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("no Save item where the host has no command to answer", async () => {
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} onOpenSettings={() => {}} />);
+    fireEvent.click(baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!);
+    flush();
+    await vi.waitFor(() => expect(baseElement.textContent).toContain("Settings"));
+    expect(
+      [...baseElement.querySelectorAll('[role="menuitem"]')].some(
+        (b) => (b.textContent ?? "").trim().startsWith("Save"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("Toolbar — the menu closes on the item, whatever the handler returns (MRK-333)", () => {
+  const never = () => new Promise<void>(() => {});
+
+  async function openMenu(baseElement: HTMLElement): Promise<void> {
+    fireEvent.click(baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!);
+    flush();
+    await vi.waitFor(() => expect(baseElement.querySelector('[role="menu"]')).not.toBeNull());
+  }
+
+  async function itemOf(baseElement: HTMLElement, text: string): Promise<HTMLElement> {
+    return vi.waitFor(() => {
+      const found = [...baseElement.querySelectorAll('[role="menuitem"]')].find(
+        (b) => (b.textContent ?? "").trim().startsWith(text),
+      );
+      expect(found, `the menu has a ${text} item`).toBeTruthy();
+      return found as HTMLElement;
+    });
+  }
+
+  async function menuIsClosed(baseElement: HTMLElement): Promise<void> {
+    await vi.waitFor(() => expect(baseElement.querySelector('[role="menu"]')).toBeNull());
+  }
+
+  it("Open Folder closes the menu while the dialog is still out", async () => {
+    const onOpenFolder = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onOpenFolder={onOpenFolder} />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Open Folder"));
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("Check for Updates closes the menu while the check runs", async () => {
+    const onCheckForUpdates = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onCheckForUpdates={onCheckForUpdates} />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Check for Updates"));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("Save closes the menu while the write runs", async () => {
+    const onSave = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onSave={onSave} canSave />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Save"));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("a recent folder closes the whole menu while it opens", async () => {
+    const onOpenRecentFolder = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar
+        {...BASE_PROPS}
+        showRecentHistory
+        recentFolders={[{ name: "notes", path: "/work/notes" }]}
+        onOpenRecentFolder={onOpenRecentFolder}
+      />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Open Recent"));
+    flush();
+    fireEvent.click(await itemOf(baseElement, "notes"));
+    expect(onOpenRecentFolder).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
   });
 });

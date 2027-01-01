@@ -813,6 +813,32 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     expect(shown()).toEqual(on("b.md", TWO));
   }, TIMEOUT);
 
+  it("a folder that closes with its document on the screen takes nothing away from what was ahead", async () => {
+    await start();
+    for (const [root, path] of [[ONE, "c.md"], [ONE, "a.md"], [TWO, "b.md"]] as const) {
+      await open(root, path);
+      await fix(path);
+    }
+    await click(tabNamed("c.md"));
+    await back();
+    expect(shown()).toEqual(on("b.md", TWO));
+    const root = all(".workspace-root-block").find((block) => block.querySelector(".workspace-root-name")!.textContent === "two")!;
+    await click(root.querySelector<HTMLElement>(".workspace-root-btn")!);
+    await click(all('[role="menuitem"]').find((el) => el.textContent!.includes("Close"))!);
+    // The app shows the tab beside it, which the person did not choose.
+    expect(shown()).toEqual(on("a.md"));
+    await forward();
+    expect(shown()).toEqual(on("c.md"));
+  }, TIMEOUT);
+
+  it("the file of the session is gone when the app starts: there is nowhere to go back to", async () => {
+    disk = files(`${ONE}/b.md`);
+    const tab = (path: string) => ({ id: `${ONE}::${path}`, filePath: path, rootId: ONE, fileName: path, isPinned: true, editorMode: "preview" as const });
+    await mount([ONE], [], { tabs: [tab("gone.md"), tab("b.md")], activeTabId: `${ONE}::gone.md` });
+    await settle(1_000);
+    expect([tabsOf(), isActive("Go back")]).toEqual([["b.md"], false]);
+  }, TIMEOUT);
+
   it("the same path in two folders is two entries, and one of them can be gone", async () => {
     await start("c.md", "a.md", "two:a.md", "b.md");
     disk.delete(`${TWO}/a.md`);
@@ -893,7 +919,7 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     }, TIMEOUT);
   });
 
-  it("one history for both panes: it opens in the pane in use", async () => {
+  it("one history for both panes: each document comes back in its own, and the other pane keeps what it shows", async () => {
     disk = files(`${ONE}/a.md`, `${ONE}/b.md`, `${ONE}/c.md`);
     await mount([ONE], [{ path: "a.md", root: ONE }, { path: "a.md", root: ONE }]);
     await open(ONE, "b.md");
@@ -904,6 +930,7 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     disk.delete(`${ONE}/c.md`);
     await tell(`${ONE}/c.md`);
     await back();
-    expect([textOf(0), textOf(1)]).toEqual([`text of ${ONE}/b.md`, `text of ${ONE}/b.md`]);
+    expect([textOf(0), textOf(1)]).toEqual([`text of ${ONE}/b.md`, `text of ${ONE}/a.md`]);
+    expect(document.querySelector(".pane-view-active")!.getAttribute("data-pane-index")).toBe("0");
   }, TIMEOUT);
 });

@@ -347,6 +347,31 @@ describe("createAiChatSessions — titles", () => {
       expect(mgr.allSessions()[0]!.title).toBe("Release notes"); // not overwritten
     });
   });
+
+  it.each(["", "   "])("an empty name (%j) gives back the one of the first message, open or closed (MRK-425)", async (empty) => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider() }));
+      const title = (id: string) => mgr.allSessions().find((s) => s.id === id)!.title;
+      const [written, unwritten] = [mgr.createSession(), mgr.createSession()];
+      flush();
+      await mgr.storeFor(written)!.sendMessage("Plan the release");
+      await mgr.storeFor(written)!.sendMessage("another message");
+      flush();
+      for (const id of [written, unwritten]) {
+        mgr.renameSession(id, "Release notes");
+        flush();
+        mgr.renameSession(id, empty);
+        flush();
+      }
+      expect([title(written), title(unwritten)]).toEqual(["Plan the release", ""]);
+      mgr.renameSession(written, "Release notes");
+      mgr.closeSession(written);
+      flush();
+      mgr.renameSession(written, empty);
+      flush();
+      expect(title(written)).toBe("Plan the release");
+    });
+  });
 });
 
 describe("createAiChatSessions — hydrate", () => {

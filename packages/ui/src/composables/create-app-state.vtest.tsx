@@ -5,7 +5,7 @@ import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AITool, ToolApprovalRequest } from "@markdraw/ai/types.ts";
-import { createAppState, type ThemeMode } from "./create-app-state.ts";
+import { createAppState, findEntryInTree, type ThemeMode } from "./create-app-state.ts";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { AppShell } from "../components/app-shell.tsx";
 import { PaneView } from "../components/pane-view.tsx";
@@ -529,9 +529,13 @@ describe("AppState — navigation slice (DJA-42)", () => {
         flush();
         gone(state, "b.md");
         expect(state.canGoBack()).toBe(false);
+        // Opening the tab of another file is a change of the document on the
+        // screen: it enters, with its pane (MRK-202). The entry of the file on
+        // the screen stays no target, and what is behind it leads.
         tabs.openTab(fsentry("c.md"), "r");
         flush();
-        expect(state.navTargets(-1)).toEqual([0]);
+        expect(state.navIndex()).toBe(3);
+        expect(state.navTargets(-1)).toEqual([2, 0]);
       });
     });
   });
@@ -945,7 +949,7 @@ describe("AppState — AI multi-chat tab routing", () => {
       state.addSelectionToContext({ from: 4, to: 7, text: "doc" });
       state.addPreviewSelectionToContext("document");
       expect(state.aiContextItems().map((item) => item.content)).toEqual(["safe doc", "safe document"]);
-      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:safe document:13");
+      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:::safe document:13");
     }, { ...aiConfig, scrubSelection });
     expect(calls).toEqual([["doc", "the document", 4], ["document", "the document"]]);
   });
@@ -1285,8 +1289,8 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       const userTurn = store.messages().find((t) => t.role === "user")!;
       expect(userTurn.context?.map((i) => i.id)).toEqual([
         "active:doc.md",
-        "selection:doc.md:0-3",
-        "selection:doc.md:4-8",
+        "selection:r:doc.md:0-3",
+        "selection:r:doc.md:4-8",
       ]);
       expect(
         userTurn.context?.filter((i) => i.kind === "selection").map((i) => i.path),
@@ -5063,5 +5067,129 @@ describe("AppState — MRK-141 Go back from an empty New Tab", () => {
       expect(state.navStack().map((entry) => entry.path)).toEqual(["a.md", "d.md"]);
       expect(state.navIndex()).toBe(1);
     });
+  });
+});
+
+// MRK-412: the search enters only the folders on the way to the path, and
+// answers exactly what the walk of the whole tree answered before.
+describe("findEntryInTree enters only the folders on the way", () => {
+  const file = (path: string): FSEntry => ({ kind: "file", name: path.split("/").pop()!, path });
+  const dir = (path: string, children?: FSEntry[]): FSEntry =>
+    ({ kind: "directory", name: path.split("/").pop()!, path, children });
+  const unreadDir = (path: string): FSEntry =>
+    ({ kind: "directory", name: path.split("/").pop()!, path, unread: true });
+
+  /** The walk of before: the whole tree, depth first, in the order of the lists. */
+  function walkAll(entries: FSEntry[], path: string): FSEntry | null {
+    for (const entry of entries) {
+      if (entry.path === path) return entry;
+      if (entry.children) {
+        const found = walkAll(entry.children, path);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  /** The tree with its folders watched: reading the children of one is
+   *  entering it, and that is what is counted. */
+  function watched(entries: FSEntry[], visited: string[]): FSEntry[] {
+    return entries.map((entry) => {
+      if (entry.kind !== "directory" || !entry.children) return entry;
+      const children = watched(entry.children, visited);
+      return { ...entry, get children(): FSEntry[] { visited.push(entry.path); return children; } };
+    });
+  }
+
+  // Siblings whose names only start the same as each other and as the folders
+  // on the way ("doc" and "docs" and "docs-2"), a hidden unread folder, and a
+  // file at the top, after and before the folders.
+  const TREE: FSEntry[] = [
+    file("first.md"),
+    dir("doc", [file("doc/notes.md"), dir("doc/deep", [file("doc/deep/x.md")])]),
+    dir("docs", [file("docs/a.md"), dir("docs/media", [file("docs/media/b.png")])]),
+    unreadDir(".git"),
+    file("top.md"),
+  ];
+
+  it("answers what the walk of the whole tree answers, found or not", () => {
+    const paths = [
+      "first.md", "top.md", "doc", "doc/notes.md", "doc/deep", "doc/deep/x.md",
+      "docs", "docs/a.md", "docs/media", "docs/media/b.png", ".git",
+      // Ones with no answer, among look-alike names and under the unread folder.
+      "", "nope", "docsx/a.md", "doc/a.md", "docs/a.md/b.md", "docs/media",
+      "media/b.png", "a.md", ".git/config", "doc/deep/x.md/y",
+    ];
+    for (const path of paths) {
+      expect(findEntryInTree(TREE, path), path).toBe(walkAll(TREE, path));
+    }
+    // The answers are the entries themselves, not copies.
+    expect(findEntryInTree(TREE, "docs/a.md")).toBe(TREE[2]!.children![0]);
+  });
+
+  it("enters no folder that is not on the way, not the one whose name starts it", () => {
+    const visited: string[] = [];
+    const tree = watched(TREE, visited);
+    expect(findEntryInTree(tree, "docs/media/b.png")?.path).toBe("docs/media/b.png");
+    expect(visited).toEqual(["docs", "docs/media"]);
+    // "doc" and "docs-2" look like the way and are not it: none of them is
+    // entered, and the search that finds nothing enters nothing.
+    visited.length = 0;
+    expect(findEntryInTree(tree, "docsx/a.md")).toBeNull();
+    expect(visited).toEqual([]);
+  });
+
+  it("on trees made of names that start the same, the answer is the walk's and the visits are the way", () => {
+    let seed = 9;
+    const rnd = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const names = ["d", "doc", "docs", "docsy", "e"];
+    const genList = (depth: number, prefix: string): FSEntry[] => {
+      const out: FSEntry[] = [];
+      for (let i = 1 + rnd(3); i > 0; i -= 1) {
+        const name = `${names[rnd(names.length)]}${rnd(2) === 0 ? "" : i}`;
+        const path = prefix ? `${prefix}/${name}` : name;
+        if (depth > 0 && rnd(4) > 0) {
+          out.push(rnd(5) === 0
+            ? { kind: "directory", name, path, unread: true }
+            : { kind: "directory", name, path, children: genList(depth - 1, path) });
+        } else {
+          out.push({ kind: "file", name, path });
+        }
+      }
+      return out;
+    };
+    const pathsOf = (entries: FSEntry[], out: string[] = []): string[] => {
+      for (const entry of entries) {
+        out.push(entry.path);
+        if (entry.children) pathsOf(entry.children, out);
+      }
+      return out;
+    };
+    for (let treeNo = 0; treeNo < 12; treeNo += 1) {
+      const visited: string[] = [];
+      const tree = watched(genList(3, ""), visited);
+      const paths = [...pathsOf(tree), "", "doc", "docsy", "d", "doc/doc", "docs/e/x.png"];
+      for (const path of paths) {
+        visited.length = 0;
+        const found = findEntryInTree(tree, path);
+        // Snapshot before the oracle: the walk enters everything and would
+        // blur the record of what the search itself entered.
+        const entered = new Set(visited);
+        expect(found, `${treeNo} ${path}`).toBe(walkAll(tree, path));
+        // What it entered is exactly the folders on the way that it could read.
+        const onTheWay = new Set<string>();
+        const collect = (list: FSEntry[]): void => {
+          for (const entry of list) {
+            if (entry.children && path.startsWith(`${entry.path}/`)) onTheWay.add(entry.path);
+            if (entry.children) collect(entry.children);
+          }
+        };
+        collect(tree);
+        expect([...entered].sort(), `${treeNo} ${path} visits`).toEqual([...onTheWay].sort());
+      }
+    }
   });
 });

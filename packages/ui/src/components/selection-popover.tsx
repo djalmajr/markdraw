@@ -5,6 +5,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
 import { keysInForce } from "./palette-keys.tsx";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 /** The keys of "Add selection to chat", in the platform's own signs. */
 function hintKeys(): string {
@@ -21,7 +22,7 @@ function hintKeys(): string {
  */
 export function onEscapeLeft(onEscape: (event: KeyboardEvent) => void): () => void {
   const last = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) onEscape(e);
+    if (e.key === "Escape" && !e.defaultPrevented && !isInputMethodKey(e)) onEscape(e);
   };
   const queue = (e: KeyboardEvent) => {
     window.removeEventListener("keydown", last);

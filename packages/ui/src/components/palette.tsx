@@ -3,7 +3,8 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPaletteFocus } from "./palette-focus.tsx";
+import { isInputMethodKey } from "../lib/input-method.ts";
+import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { Button } from "./ui/button.tsx";
 
 export interface PaletteNoticeProps {
@@ -65,13 +66,15 @@ export interface PaletteProps<T> {
 export function Palette<T>(props: PaletteProps<T>) {
   const listId = createUniqueId();
   const [query, setQuery] = createSignal("");
+  /** What is looked for: a space at the ends, often pasted, is no part of it. */
+  const term = createMemo(() => query().trim());
   const [activeIndex, setActiveIndex] = createSignal(0);
   let inputRef: HTMLInputElement | undefined;
   let listRef: HTMLUListElement | undefined;
 
   const filtered = createMemo<readonly T[]>(() => {
     if (!props.open) return [];
-    return props.filter(query(), props.items);
+    return props.filter(term(), props.items);
   });
 
   const focus = createPaletteFocus(() => props.open);
@@ -126,6 +129,7 @@ export function Palette<T>(props: PaletteProps<T>) {
   );
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (isInputMethodKey(event)) return;
     const length = filtered().length;
     switch (event.key) {
       case "Escape":
@@ -176,15 +180,18 @@ export function Palette<T>(props: PaletteProps<T>) {
     props.onClose();
   }
 
-  // A document-level Esc capture covers the case where focus has drifted
-  // from the input (e.g. the user clicked the backdrop area outside the
-  // panel after picking once and didn't re-focus the input).
+  // A document-level capture covers a drifted focus (a press on the backdrop
+  // area). Esc closes; Tab goes round inside the panel.
   onSettled(() => {
     function global(event: KeyboardEvent) {
-      if (props.open && event.key === "Escape" && event.target !== inputRef) {
+      if (!props.open) return;
+      if (event.key === "Escape" && event.target !== inputRef) {
         event.preventDefault();
         props.onClose();
+        return;
       }
+      const panel = inputRef?.closest(".quick-open-panel");
+      if (panel) keepTabInside(event, panel, panelTabStops(panel));
     }
     document.addEventListener("keydown", global, true);
     return () => document.removeEventListener("keydown", global, true);
@@ -268,7 +275,7 @@ export function Palette<T>(props: PaletteProps<T>) {
                         }}
                         onMouseEnter={() => setActiveIndex(index())}
                       >
-                        {props.renderRow(item, query(), index() === activeIndex())}
+                        {props.renderRow(item, term(), index() === activeIndex())}
                       </li>
                     )}
                   </For>

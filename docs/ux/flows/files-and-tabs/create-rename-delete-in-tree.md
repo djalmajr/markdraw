@@ -7,8 +7,10 @@ preconditions:
   - Cópia descartável de `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
 walkable: yes
 coverage:
-  - `packages/ui/src/components/file-tree.vtest.tsx:233`
-  - `packages/ui/src/components/file-tree.vtest.tsx:261`
+  - `packages/ui/src/components/file-tree.vtest.tsx:234`
+  - `packages/ui/src/components/file-tree.vtest.tsx:3937`
+  - `tests/e2e/tauri/bugbash/workspace-menu-shortcut-hints.e2e.ts`
+  - `packages/ui/src/components/file-tree.vtest.tsx:262`
   - `tests/e2e/tauri/golden-path.e2e.ts:103`
   - `tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts:106`
   - `tests/e2e/tauri/create-with-hidden-sidebar.e2e.ts:95`
@@ -46,7 +48,7 @@ files:
 Criar e organizar arquivos sem sair do aplicativo.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. No menu de ações do workspace ("Workspace actions"), **clicar em "New File"** → campo inline com o placeholder "name.md"; **digitar `idea.md` e pressionar Enter** → o arquivo é criado e aberto.
+1. No menu de ações do workspace ("Workspace actions"), **clicar em "New File"** (o menu mostra a tecla `Ctrl+N`, como o menu da linha mostra as suas) → campo inline com o placeholder "name.md"; **digitar `idea.md` e pressionar Enter** → o arquivo é criado e aberto.
 2. No menu ⋯ da linha, **clicar em "Rename"** → renomeação inline do arquivo. Depois de outro comando desse menu, ou de Esc nele, o foco vai para a árvore com essa linha como atual: "Copy" e depois `Ctrl+V` cola, e o arquivo da linha não abre. "Close" no menu do workspace mantém marcado o arquivo aberto.
 3. No menu da linha, **clicar em "Move to Trash"** → após confirmar, a entrada sai da árvore, e as abas do arquivo (ou dos arquivos da pasta) fecham nos dois painéis. Uma aba com texto não salvo fica aberta, com a faixa que diz que o arquivo foi para a lixeira. Se o sistema recusar a lixeira, nenhuma aba fecha, e uma mensagem diz o nome do arquivo e o motivo; o mesmo vale para mover na árvore. Pelo teclado, com a linha como atual, **pressionar `Delete`** ou `Ctrl+Delete` (no macOS, `⌘⌫`) → a mesma pergunta. `Backspace` sozinho não faz nada. No filtro e no campo de nome, `Delete` edita o texto.
 4. **Clicar em "New Folder"** → cria uma pasta pelo mesmo campo inline. Em "New File" e "New Folder", **digitar um caminho como `notes/today.md`** → as pastas que faltam são criadas, e o arquivo novo aparece na árvore e abre.

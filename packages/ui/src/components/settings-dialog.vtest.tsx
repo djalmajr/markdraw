@@ -1579,6 +1579,15 @@ describe("SettingsDialog keybinding conflicts (MRK-91)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("on a Dvorak keyboard it is the letter that the key types, and not its place (MRK-430)", () => {
+    start();
+    record("Show keyboard shortcuts", "g", "KeyU");
+    expect(keys("help.shortcuts")).toBe("Ctrl+G");
+    // The place of the W, which closes a tab and cannot change hands on other keyboards.
+    record("Show keyboard shortcuts", ",", "KeyW");
+    expect(screen.getByRole("alert").textContent).toBe("Already used by “Settings”.");
+  });
+
   it("Reset to default says the same when another command has the default", () => {
     setStoredKeybinding("ai.openChat", { mac: ["⌘", "J"], other: ["Ctrl", "J"] });
     setStoredKeybinding("help.shortcuts", { mac: ["⌘", "L"], other: ["Ctrl", "L"] });

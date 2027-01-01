@@ -12,7 +12,7 @@ import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
 interface TabActionDeps {
-  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
+  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "moveNavHistory" | "withoutNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
     // Tests give a partial state, without the recent files.
     & Partial<Pick<AppState, "debouncedConvert" | "handleFileKept" | "handleRecentFileFailed" | "handleRecentFileShown">>;
   rootPaths: () => ReadonlyMap<string, string>;
@@ -198,7 +198,7 @@ export function createTabActions({
     pane.setLoading(false);
     if (tab && entry) convertReturned(pane, tab);
     if (focused) syncWatcher(entry, rootPath, tab?.includePaths);
-    if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId });
+    if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId, paneId: pane.paneId });
   }
 
   /** Shows a tab whose file no tree lists. Its text is here, and stays on the screen
@@ -234,7 +234,7 @@ export function createTabActions({
     }
     if (isRead && rootPaths().has(tab.rootId)) return loadTabContent(pane, entry, tab, pushHistory, reload);
     pane.setLoading(false);
-    if (pushHistory) state.pushNavHistory({ entry, rootId: tab.rootId });
+    if (pushHistory) state.pushNavHistory({ entry, rootId: tab.rootId, paneId: pane.paneId });
     if (hasTextBuffer(entry.path)) state.handleRecentFileShown?.(tab.rootId, tab.filePath);
   }
 
@@ -315,7 +315,8 @@ export function createTabActions({
    *  in every current pane itself (folder.ts closeSnapshotRootTabs),
    *  synchronously with its final scan. */
   function closeRootTabs(rootId: string, pane: PaneStore = manager.activePane()) {
-    pane.tabs.closeTabsByRoot(rootId);
+    // The document that takes their place is not one that the person chose.
+    state.withoutNavHistory(() => pane.tabs.closeTabsByRoot(rootId));
   }
 
   /** The files of these tabs went to the Trash: the tabs close in every pane. A
@@ -332,7 +333,14 @@ export function createTabActions({
    * re-aims the shared OS watcher when focused and restarts a pending read.
    * A move across workspaces replaces the root-bearing tab id.
    */
+  /** A rename in the app is not a change of the document on the screen (MRK-202):
+   *  the entries followed the file (moveNavHistory), and the history records
+   *  nothing. */
   function renameOpenTab(pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId: string = rootId, tabId?: string) {
+    state.withoutNavHistory(() => { renameOpenTabNow(pane, rootId, oldPath, entry, newRootId, tabId); });
+  }
+
+  function renameOpenTabNow(pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId: string = rootId, tabId?: string) {
     const activeTab = pane.tabs.getActiveTab();
     const tab = tabId ? pane.tabs.getTab(tabId) : activeTab?.rootId === rootId && activeTab.filePath === oldPath
       ? activeTab : pane.tabs.findTabByFile(oldPath, rootId);
@@ -450,6 +458,12 @@ export function createTabActions({
     const source = panes[fromPaneIndex];
     const tab = source?.tabs.getTab(tabId);
     if (!source || !tab) return;
+    if (tab.rootId === SCRATCH_ROOT_ID) {
+      // A draft has no tree and no folder: it moves with the name it shows,
+      // still a draft that is not saved.
+      moveTabOf(fromPaneIndex, tab, { kind: "file", name: tab.fileName, path: tab.filePath });
+      return;
+    }
     const listed = state.findEntryByPath(tab.filePath, tab.rootId);
     const rootPath = rootPaths().get(tab.rootId);
     if (!listed && tab.filePath && rootPath) {
@@ -464,7 +478,14 @@ export function createTabActions({
       });
       return;
     }
-    if (listed?.kind === "file") moveTabOf(fromPaneIndex, tab, listed);
+    if (listed?.kind === "file") {
+      moveTabOf(fromPaneIndex, tab, listed);
+    } else if (!listed && !rootPath && !tab.needsLoad && tab.filePath) {
+      // The folder closed and the text is still here (MRK-278): it moves as
+      // it is, under the name the tab shows. One without text waits for its
+      // folder, as its selection does.
+      moveTabOf(fromPaneIndex, tab, { kind: "file", name: tab.fileName, path: tab.filePath });
+    }
   }
 
   function moveTabOf(fromPaneIndex: number, tab: NonNullable<ReturnType<PaneStore["tabs"]["getTab"]>>, entry: FSEntry) {
@@ -475,6 +496,10 @@ export function createTabActions({
     const existingTarget = panes[targetIndex];
     const target = existingTarget ?? manager.splitFromActive();
     if (!target) return;
+    // The history follows the tab: the entries of its document in the source pane
+    // go to the pane that has it now (MRK-202).
+    state.moveNavHistory((entry) => entry.paneId === source.paneId
+      && entry.rootId === tab.rootId && entry.path === tab.filePath ? { paneId: target.paneId } : undefined);
 
     // Only the active source tab owns the pane's live working buffer.
     const content = source.tabs.activeTabId() === tabId && !tab.needsLoad
@@ -506,6 +531,25 @@ export function createTabActions({
     const kept = source.keptClosed();
     if (kept) source.keepClosed({ ...kept, tabs: kept.tabs.filter((each) => each.rootId !== tab.rootId || each.filePath !== tab.filePath) });
     if (existingTarget) manager.setActivePane(targetIndex);
+
+    // The other pane holds this file: one tab stays, by the same rule that
+    // keeps a collapse from losing a text (MRK-330). The merge handler
+    // (create-app-state.ts) moves the undo history, the reader and a pending
+    // edit with the text that does travel.
+    const existingTargetTab = target.tabs.findTabByFile(tab.filePath, tab.rootId);
+    if (existingTargetTab) {
+      const staying = manager.mergeTabInto(target, source, tab);
+      // A move is not a close: the tab goes into the other pane, not into
+      // the reopen history of this one (MRK-165).
+      source.tabs.closeTabsWithoutReopen([tabId]);
+      // The tab that stays is the one on the screen, with the keyboard.
+      target.tabs.activateTab(staying);
+      void selectTab(target, staying === existingTargetTab.id
+        ? target.tabs.findTabByFile(tab.filePath, tab.rootId) ?? existingTargetTab
+        : { ...tab, id: staying }, true);
+      return;
+    }
+
     const targetId = target.tabs.openTab(entry, tab.rootId);
     target.tabs.updateTabContent(targetId, moved);
     target.setEditorContent(moved.editorContent);

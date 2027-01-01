@@ -2,6 +2,7 @@ import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettl
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerLabel, isChatReadableFile } from "@markdraw/core/utils.ts";
+import type { AppState, MoveClipboard } from "../composables/create-app-state.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import IconChevronRight from "~icons/lucide/chevron-right";
@@ -24,6 +25,7 @@ import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
 import type { MenuController } from "@ui-sdk/solid/menu";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
@@ -43,6 +45,12 @@ const BASE_PADDING = 4;
 const IS_MAC = typeof navigator !== "undefined"
   && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
 
+/** Whether `dstDir` is the folder `src` itself or one inside it, at any depth.
+ *  `docs-old` is not inside `docs`. A file has nothing inside. */
+export function isIntoItself(src: Pick<FSEntry, "kind" | "path">, dstDir: string): boolean {
+  return src.kind === "directory" && (dstDir === src.path || dstDir.startsWith(src.path + "/"));
+}
+
 /** Whether `src` can be moved into the directory `dstDir` (workspace-
  *  relative, "" = root): not a no-op (already its parent), not onto
  *  itself, and not a folder into its own subtree. */
@@ -50,22 +58,66 @@ function canMoveInto(src: FSEntry, dstDir: string): boolean {
   if (src.path === dstDir) return false;
   const srcParent = src.path.includes("/") ? src.path.slice(0, src.path.lastIndexOf("/")) : "";
   if (srcParent === dstDir) return false;
-  if (src.kind === "directory" && (dstDir === src.path || dstDir.startsWith(src.path + "/"))) return false;
-  return true;
+  return !isIntoItself(src, dstDir);
+}
+
+/** The rule of a paste target, the same for every way to paste (menu of a
+ *  row, menu of the root, keyboard). Cross-workspace paste is always allowed
+ *  — the backend (handleMove / handleCopy) is the source of truth and guards
+ *  within-root edge cases. A Cut follows `canMoveInto`; a Copy auto-numbers
+ *  on collision, so same-parent is fine — only copying a folder into its own
+ *  subtree would recurse. */
+export function pasteAllowedInto(clip: MoveClipboard, dir: string, targetRootId: string): boolean {
+  if (clip.rootId !== targetRootId) return true;
+  if (clip.mode === "cut") return canMoveInto(clip.entry, dir);
+  return !isIntoItself(clip.entry, dir);
+}
+
+/** The tree's one paste (MRK-413): the menu of a row, the menu of the root
+ *  and Ctrl+V all come through here, so no way to paste has its own copy.
+ *  The clipboard is empty while the move runs — a second Ctrl+V starts
+ *  nothing — and after a move that worked it stays empty. A refused move puts
+ *  the same entry back, so its row is marked again and Paste works elsewhere.
+ *  When the person cut or copied something else while the move ran, that
+ *  newer one stays: the refused entry does not take its place. */
+export function runTreePaste(
+  app: Pick<AppState, "findEntryByPath" | "moveClipboard" | "setMoveClipboard">,
+  clip: MoveClipboard,
+  dir: string,
+  targetRootId: string,
+  onMove: FileTreeItemProps["onMove"],
+  onCopy: FileTreeItemProps["onCopy"],
+): void {
+  // The menu's rule, here so no way to paste carries its own copy: a target
+  // that is not allowed starts nothing, and the entry stays on the clipboard.
+  if (!pasteAllowedInto(clip, dir, targetRootId)) return;
+  app.setMoveClipboard(null);
+  const handler = clip.mode === "cut" ? onMove : onCopy;
+  void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, targetRootId)).catch(() => {
+    // Refused: the entry goes back only while nothing newer took its place,
+    // and while the open folder still has it: it can go, or that workspace can
+    // close, while the disk works, and then there is nothing left to paste. An
+    // entry inside a folder that is closed in the tree goes back too, as a cut
+    // stays when the person closes its folder.
+    if (app.moveClipboard()) return;
+    if (app.findEntryByPath(clip.entry.path, clip.rootId)?.kind === clip.entry.kind) app.setMoveClipboard(clip);
+  });
 }
 
 /** Platform-conventional rename shortcut, formatted for display in menus. */
 const RENAME_SHORTCUT_LABEL = IS_MAC ? "⌘↵" : "F2";
-/** Copy-path shortcut: ⇧⌘C on macOS, Alt+Shift+C elsewhere. */
-const COPY_SHORTCUT_LABEL = IS_MAC ? "⇧⌘C" : "Alt+Shift+C";
+/** Copy-path shortcut: ⇧⌘C on macOS, Alt+Shift+C elsewhere. The labels the
+ *  row menu shows are the ones the workspace menu shows too (MRK-83): one
+ *  source for both, so a hint can never say a key the tree does not answer. */
+export const COPY_SHORTCUT_LABEL = IS_MAC ? "⇧⌘C" : "Alt+Shift+C";
 /** Cut / Copy / Paste (move clipboard) and create / trash shortcut labels. */
 const CUT_SHORTCUT_LABEL = IS_MAC ? "⌘X" : "Ctrl+X";
 const COPY_ENTRY_SHORTCUT_LABEL = IS_MAC ? "⌘C" : "Ctrl+C";
-const PASTE_SHORTCUT_LABEL = IS_MAC ? "⌘V" : "Ctrl+V";
-const NEW_FILE_SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
-const NEW_FOLDER_SHORTCUT_LABEL = IS_MAC ? "⇧⌘N" : "Ctrl+Shift+N";
-const ADD_TO_CHAT_SHORTCUT_LABEL = IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A";
-const REVEAL_SHORTCUT_LABEL = IS_MAC ? "⇧⌘R" : "Ctrl+Shift+R";
+export const PASTE_SHORTCUT_LABEL = IS_MAC ? "⌘V" : "Ctrl+V";
+export const NEW_FILE_SHORTCUT_LABEL = IS_MAC ? "⌘N" : "Ctrl+N";
+export const NEW_FOLDER_SHORTCUT_LABEL = IS_MAC ? "⇧⌘N" : "Ctrl+Shift+N";
+export const ADD_TO_CHAT_SHORTCUT_LABEL = IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A";
+export const REVEAL_SHORTCUT_LABEL = IS_MAC ? "⇧⌘R" : "Ctrl+Shift+R";
 const TRASH_SHORTCUT_LABEL = IS_MAC ? "⌘⌫" : "Del";
 
 /** Middle-click affordance glyph shown next to "Open in New Tab". */
@@ -210,26 +262,20 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   /** Whether the current clipboard can paste into `dir` of this row's root. */
   function pasteAllowed(clip: NonNullable<ReturnType<typeof app.moveClipboard>>, dir: string): boolean {
-    // Cross-workspace paste is always allowed — the backend (handleMove /
-    // handleCopy) is the source of truth and guards within-root edge cases.
-    if (clip.rootId !== props.rootId) return true;
-    if (clip.mode === "cut") return canMoveInto(clip.entry, dir);
-    // Copy auto-numbers on collision, so same-parent is fine; only block
-    // copying a folder into its own subtree (would recurse).
-    return !(clip.entry.kind === "directory" && (dir === clip.entry.path || dir.startsWith(clip.entry.path + "/")));
+    return pasteAllowedInto(clip, dir, props.rootId);
   }
 
   /** Execute the pending Cut (move) or Copy into `pasteTargetDir()` — into
-   *  this row's root, which may differ from the clipboard's (cross-workspace). */
+   *  this row's root, which may differ from the clipboard's (cross-workspace).
+   *  The clipboard itself is handled by `runTreePaste`, the one paste that
+   *  every way to paste shares (MRK-413). */
   function doPaste() {
     const clip = app.moveClipboard();
     if (!clip) return;
     const dir = pasteTargetDir();
     if (!pasteAllowed(clip, dir)) return;
-    app.setMoveClipboard(null);
     if (isDirectory()) setExpanded(true);
-    const handler = clip.mode === "cut" ? props.onMove : props.onCopy;
-    void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, props.rootId)).catch(() => {});
+    runTreePaste(app, clip, dir, props.rootId, props.onMove, props.onCopy);
   }
   /** The rename asked for on this row, null while its name is only shown. */
   const editRequest = () => {
@@ -671,6 +717,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     // Block bubbling so the parent FileTree keyboard handler doesn't
     // consume Arrow/Home/End/etc. while editing.
     e.stopPropagation();
+    if (isInputMethodKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       commitRename();
@@ -716,8 +763,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
   function rowIcon() {
     return (
       <>
+        {/* The chevron is the pointer's copy of what the row says and does: the row
+            itself carries `aria-expanded` and the keys that open the folder (MRK-144),
+            so the screen reader gets one stop per row, not two. */}
         <span
           class={`tree-icon ${isDirectory() ? "tree-chevron" : ""}`}
+          aria-hidden="true"
           onClick={(e) => { if (isDirectory()) handleChevronClick(e); }}
         >
           <Show when={isDirectory()}>

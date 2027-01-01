@@ -544,6 +544,20 @@ describe("closing a folder", () => {
     });
   }
 
+  it("what was cut in a folder leaves the clipboard with that folder, and only with it", async () => {
+    const t = app();
+    await openRoot(t, "/a");
+    await openRoot(t, "/b");
+    t.state.setMoveClipboard({ entry: notes, rootId: "/a", mode: "cut" });
+    flush();
+    t.state.removeRoot("/b");
+    flush();
+    expect(t.state.moveClipboard()?.rootId).toBe("/a");
+    t.state.removeRoot("/a");
+    flush();
+    expect(t.state.moveClipboard()).toBeNull();
+  });
+
   it("a pane with no tab, in either position, is cleared only by its own folder", async () => {
     const t = app();
     await openRoot(t, "/a");

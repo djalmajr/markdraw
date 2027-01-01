@@ -116,7 +116,7 @@ function app(options: Options = {}) {
           contextItems={state.aiContextItems()}
           sentContextItems={state.sentContextItems}
           contextLimit={limit()}
-          mentionFiles={[ALPHA, BETA, TWIN]}
+          mentionFiles={() => [ALPHA, BETA, TWIN]}
           slashCommands={[
             { name: "sum", template: "Summarize: $ARGUMENTS" },
             { name: "fix", template: "Fix this\n\n$ARGUMENTS\n\nand explain" },

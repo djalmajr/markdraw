@@ -60,6 +60,48 @@ describe("FindInFiles", () => {
     expect(screen.getAllByRole("option")).toHaveLength(3);
   });
 
+  it("Tab goes round inside the panel: the page behind is not reached", async () => {
+    render(() => (
+      <FindInFiles open rootId="r1" search={makeSearch()} onSelect={() => {}} onClose={() => {}} />
+    ));
+    const input = screen.getByPlaceholderText(/Search in files/i) as HTMLInputElement;
+    const panel = input.closest(".find-in-files-panel")!;
+    const last = panel.querySelectorAll<HTMLElement>("input")[1]!;
+    input.focus();
+    // Stepping between the stops is left to the browser; at the edges the
+    // panel goes round inside itself.
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(last);
+    expect(fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(input);
+    // A press on an empty place of the panel leaves the focus on nothing.
+    input.blur();
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("leaves the Enter and Escape of an input method to the word, and takes the next Enter (MRK-245)", async () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(() => (
+      <FindInFiles open rootId="r1" search={makeSearch()} onSelect={onSelect} onClose={onClose} />
+    ));
+    const input = screen.getByPlaceholderText(/Search in files/i) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "かな" } });
+    flush();
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
   it("Enter on the active row calls onSelect with the rootId/path/line tuple", async () => {
     const onSelect = vi.fn();
     render(() => (
@@ -74,10 +116,16 @@ describe("FindInFiles", () => {
     flush();
 
     expect(onSelect).toHaveBeenCalledTimes(1);
+    // The occurrence context (query, options, column, line text) travels with
+    // the choice so a document shown in Preview can search it (MRK-419).
     expect(onSelect.mock.calls[0]![0]).toEqual({
       rootId: "r1",
       path: "src/a.ts",
       line: 4,
+      column: 2,
+      lineText: "  needle here",
+      query: "needle",
+      caseSensitive: false,
     });
   });
 
@@ -102,6 +150,10 @@ describe("FindInFiles", () => {
       rootId: "r1",
       path: "src/b.ts",
       line: 0,
+      column: 0,
+      lineText: "needle at start",
+      query: "needle",
+      caseSensitive: false,
     });
   });
 

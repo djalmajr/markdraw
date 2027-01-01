@@ -244,6 +244,19 @@ describe("messages round-trip", () => {
     expect(read[0]).not.toHaveProperty("incomplete");
   });
 
+  it("round-trips an incomplete/length reply — a reply cut by the size limit opens again", () => {
+    const turn: PersistedChatMessage = {
+      role: "assistant",
+      content: "The answer goes on and on until it is",
+      incomplete: "length",
+    };
+    setChatMessages("s1", [userTurn, turn]);
+    expect(getChatMessages("s1")).toEqual([userTurn, turn]);
+    // The reason reaches the raw store too: capMessages must not drop it.
+    const raw = JSON.parse(localStorage.getItem(msgsKey("s1"))!);
+    expect(raw[1].incomplete).toBe("length");
+  });
+
   it("persists a javascript: source url as-is (scheme validation is the UI's)", () => {
     const turn: PersistedChatMessage = {
       role: "assistant",
@@ -254,16 +267,12 @@ describe("messages round-trip", () => {
     expect(getChatMessages("s1")).toEqual([turn]);
   });
 
-  it("filters a message with an invalid incomplete reason, keeping valid ones", () => {
+  it("a message with a reason of a newer version loses the mark, and nothing else", () => {
     localStorage.setItem(
       msgsKey("s1"),
-      JSON.stringify([
-        userTurn,
-        { role: "assistant", content: "bad", incomplete: "other" },
-        asstTurn,
-      ]),
+      JSON.stringify([userTurn, { role: "assistant", content: "kept", incomplete: "other" }, asstTurn]),
     );
-    expect(getChatMessages("s1")).toEqual([userTurn, asstTurn]);
+    expect(getChatMessages("s1")).toEqual([userTurn, { role: "assistant", content: "kept" }, asstTurn]);
   });
 
   it("writing an empty list removes the key", () => {

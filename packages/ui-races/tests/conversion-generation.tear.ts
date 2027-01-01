@@ -300,6 +300,7 @@ interface JobIdentity {
   rootId: string | null;
   filePath: string;
 }
+type EditSite = Parameters<ReturnType<typeof createAppState>["carryEdit"]>[0];
 /** One scheduleEdit: the job's identity + its text, recorded before the
  * conversion starts so the completion can be judged per tab (F2). */
 interface ScheduleRec extends JobIdentity {
@@ -445,6 +446,47 @@ const conversionGeneration = host<App, Act, void, Snap>({
         jobs.push({ seq: seq++, filePath: opts.filePath, content: opts.fileContent, resolve, tag });
       });
     const paneManager = createPaneManager();
+    // The oracle mirrors the schedule side of the contract: every
+    // scheduleEdit — the test's `edit` action (via debouncedConvert) or
+    // production's carryEdit (a rename/move re-converting a pending job)
+    // — records the job's identity + text. carryEdit retires the old
+    // identity's records first (the pending job it re-schedules is dead),
+    // so a re-schedule under a new identity replaces the old record even
+    // when the move keeps the path.
+    const noteCarry = (from: EditSite, to: EditSite) => {
+      const panes = paneManager.panes();
+      const fromKey = identityKeyOf({
+        pane: panes.indexOf(from.pane),
+        tabId: from.tabId,
+        rootId: from.rootId,
+        filePath: from.filePath,
+      });
+      for (let i = schedules.length - 1; i >= 0; i--) {
+        if (identityKeyOf(schedules[i]!) === fromKey) schedules.splice(i, 1);
+      }
+      const retired = lastScheduled.get(fromKey);
+      lastScheduled.delete(fromKey);
+      const rec: ScheduleRec = {
+        pane: panes.indexOf(to.pane),
+        tabId: to.tabId,
+        rootId: to.rootId,
+        filePath: to.filePath,
+        content: retired?.content ?? "",
+      };
+      schedules.push(rec);
+      lastScheduled.set(identityKeyOf(rec), rec);
+    };
+    // A move onto a tab of the same file carries the edit through the merge handler
+    // of the app state, and not through `state.carryEdit`.
+    const setTabMergeHandler = paneManager.setTabMergeHandler;
+    paneManager.setTabMergeHandler = (handler) => setTabMergeHandler(handler && ((merge) => {
+      const { rootId, filePath } = merge.tab;
+      noteCarry(
+        { pane: merge.source, tabId: merge.tab.id, rootId, filePath },
+        { pane: merge.target, tabId: merge.targetId, rootId, filePath },
+      );
+      handler(merge);
+    }));
     let disposeFn = (): void => {};
     const state = createRoot((dispose) => {
       disposeFn = dispose;
@@ -474,36 +516,9 @@ const conversionGeneration = host<App, Act, void, Snap>({
       loadTabContent: (async () => {}) as never,
       loadFileContent: (async () => {}) as never,
     });
-    // The oracle mirrors the schedule side of the contract: every
-    // scheduleEdit — the test's `edit` action (via debouncedConvert) or
-    // production's carryEdit (a rename/move re-converting a pending job)
-    // — records the job's identity + text. carryEdit retires the old
-    // identity's records first (the pending job it re-schedules is dead),
-    // so a re-schedule under a new identity replaces the old record even
-    // when the move keeps the path.
     const realCarryEdit = state.carryEdit;
     state.carryEdit = (from, to) => {
-      const panes = paneManager.panes();
-      const fromKey = identityKeyOf({
-        pane: panes.indexOf(from.pane),
-        tabId: from.tabId,
-        rootId: from.rootId,
-        filePath: from.filePath,
-      });
-      for (let i = schedules.length - 1; i >= 0; i--) {
-        if (identityKeyOf(schedules[i]!) === fromKey) schedules.splice(i, 1);
-      }
-      const retired = lastScheduled.get(fromKey);
-      lastScheduled.delete(fromKey);
-      const rec: ScheduleRec = {
-        pane: panes.indexOf(to.pane),
-        tabId: to.tabId,
-        rootId: to.rootId,
-        filePath: to.filePath,
-        content: retired?.content ?? "",
-      };
-      schedules.push(rec);
-      lastScheduled.set(identityKeyOf(rec), rec);
+      noteCarry(from, to);
       realCarryEdit(from, to);
     };
     const pane0 = paneManager.panes()[0]!;
@@ -797,9 +812,8 @@ const conversionGeneration = host<App, Act, void, Snap>({
       if (key !== undefined) {
         // The pane histories are monotonic: the moved document joins the
         // target pane's history, and the source keeps it (the source pane
-        // may still show it — moveTab opens the file in the target even
-        // when the target already holds it as another tab, and closing the
-        // moved tab there can restore a remaining tab of the same file).
+        // may still show it: two tabs of one file with different texts can
+        // be in one pane, and the one that stays comes to the screen).
         app.paneDocs[1 - paneIndex]!.add(key);
       }
       // Both panes' buffers came from tab caches now: the typed-text

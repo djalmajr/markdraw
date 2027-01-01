@@ -325,6 +325,41 @@ describe("move-in-tree: a name that is taken", () => {
   );
 
   base(
+    "move-in-tree: a Paste the disk refuses puts the entry back on the clipboard, and Paste works in another folder",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      const root = newRoot();
+      try {
+        put(root, "loose.md", "# Loose (source)\n");
+        put(root, "dest/loose.md", "# Loose (already there)\n");
+        put(root, "other/keep.md", "# Keep\n");
+        await openWorkspace(app, tauri, root, ["dest", "loose.md", "other"]);
+        await keepNotices(tauri);
+
+        await cutAndPaste(tauri, screen, "loose.md", "dest");
+        await expect.poll(() => noticesWith(tauri, "already exists there"), { timeout: 10_000 }).not.toEqual([]);
+        // The refused entry is on the clipboard again: its row keeps the mark
+        // of the Cut, so a second Paste can go where the first one could not.
+        await expect.poll(() => isCutPending(tauri, "loose.md"), { timeout: 10_000 }).toBe(true);
+
+        await pasteInto(tauri, screen, "other");
+        await expect
+          .poll(
+            () => existsSync(join(root, "other", "loose.md")) && !existsSync(join(root, "loose.md")),
+            { timeout: 10_000 },
+          )
+          .toBe(true);
+        // Nothing was lost on the way: the file that refused the first Paste
+        // is still the one the destination had.
+        expect(readFileSync(join(root, "dest", "loose.md"), "utf8")).toBe("# Loose (already there)\n");
+        await expect.poll(() => isCutPending(tauri, "loose.md"), { timeout: 10_000 }).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  base(
     "move-in-tree: pasting a folder onto a folder with the same name loses neither and tells the person",
     { platforms: ["tauri"] },
     async ({ app, screen, tauri }) => {
@@ -394,32 +429,35 @@ describe("move-in-tree: a folder into itself", () => {
   );
 
   base(
-    "move-in-tree: dragging a folder onto itself or onto one inside it changes nothing on the disk",
+    "move-in-tree: a folder dragged onto itself or onto one inside it finds no target there, and nothing changes on the disk",
     { platforms: ["tauri"] },
     async ({ app, screen, tauri }) => {
       const root = newRoot();
       try {
         put(root, "pkg/inside.md", "# Inside pkg\n");
         put(root, "pkg/sub/x.md", "# Inside sub\n");
-        await openWorkspace(app, tauri, root, ["pkg"]);
+        put(root, "dest/keep.md", "# Keep\n");
+        await openWorkspace(app, tauri, root, ["dest", "pkg"]);
         await expandRow(tauri, "pkg");
 
-        await dragRow(tauri, "pkg", "pkg");
-        await dragRow(tauri, "pkg", "pkg/sub");
+        await dragRow(tauri, "pkg", "pkg", { noTargetAfter: "dest" });
+        await dragRow(tauri, "pkg", "pkg/sub", { noTargetAfter: "dest" });
 
         const unchanged = await settled(async () => ({
           inside: readFileSync(join(root, "pkg", "inside.md"), "utf8"),
           nested: readFileSync(join(root, "pkg", "sub", "x.md"), "utf8"),
           nestedCopy: existsSync(join(root, "pkg", "sub", "pkg")),
           selfCopy: existsSync(join(root, "pkg", "pkg")),
+          movedToTheGoodOne: existsSync(join(root, "dest", "pkg")),
         }));
         expect(unchanged).toEqual({
           inside: "# Inside pkg\n",
           nested: "# Inside sub\n",
           nestedCopy: false,
           selfCopy: false,
+          movedToTheGoodOne: false,
         });
-        expect(await settled(() => treeRows(tauri))).toEqual(["pkg", "pkg/inside.md", "pkg/sub"]);
+        expect(await settled(() => treeRows(tauri))).toEqual(["dest", "pkg", "pkg/inside.md", "pkg/sub"]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

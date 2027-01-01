@@ -7,6 +7,8 @@ import IconPlusRaw from "~icons/lucide/plus"
 import IconSquareRaw from "~icons/lucide/square"
 import IconXRaw from "~icons/lucide/x"
 
+import { isInputMethodKey } from "../../lib/input-method.ts"
+
 import {
   Attachment,
   AttachmentAction,
@@ -175,6 +177,7 @@ export function PromptInput(props: PromptInputProps) {
             props.onInput?.(event.currentTarget.value)
           }}
           onKeyDown={(event) => {
+            if (isInputMethodKey(event)) return
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault()
               formRef?.requestSubmit()

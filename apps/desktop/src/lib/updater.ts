@@ -119,7 +119,7 @@ export function _devSetUpdating(value: boolean): void {
   updating = value;
 }
 
-/** An update is on its way, and closes the window by itself. */
+/** An update is on its way: the close button becomes the tray's "Quit" (MRK-196). */
 export const isUpdating = (): boolean => updating;
 
 /**
@@ -178,6 +178,10 @@ export async function installUpdate(
     if (options.beforeInstall && !(await options.beforeInstall())) {
       setDownloadProgress(null);
       markUpdating(false);
+      await message(m.update_not_installed_unsaved(), {
+        title: "Markdraw",
+        kind: "info",
+      });
       return;
     }
     await update.install();

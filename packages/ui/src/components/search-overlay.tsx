@@ -9,9 +9,11 @@ import {
   nearestResult,
   offsetAfterEdit,
   type SearchOptions,
+  type SearchSourcePlace,
   type SearchState,
 } from "../composables/create-search-state.ts";
 import { findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 export type { SearchOptions } from "../composables/create-search-state.ts";
 
@@ -118,6 +120,101 @@ export function findTextMatches(input: string, query: string, options: SearchOpt
   }
 
   return matches;
+}
+
+interface Word { from: number; text: string; to: number }
+
+/** The words of a text and where each one is. */
+function wordsOf(text: string, options: SearchOptions): Word[] {
+  return Array.from(text.matchAll(/[\p{L}\p{M}\p{N}]+/gu), (found) => {
+    let word = found[0];
+    if (options.ignoreDiacritics) word = word.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (options.ignoreCase) word = word.toLowerCase();
+    return { from: found.index, text: word, to: found.index + found[0].length };
+  });
+}
+
+/** The addresses of a line, which the page does not show, as spaces: each word
+ *  keeps its column. */
+function withoutAddresses(line: string): string {
+  return line.replace(/\]\([^)]*\)|\b(?:https?|link|xref|image|mailto):[^\s[\]]*/g, (address) => " ".repeat(address.length));
+}
+
+/** How many of `words` are in `among`, each one counted once. */
+function shared(words: readonly Word[], among: readonly Word[]): number {
+  const left = among.map((word) => word.text);
+  return words.filter((word) => {
+    const at = left.indexOf(word.text);
+    if (at >= 0) left.splice(at, 1);
+    return at >= 0;
+  }).length;
+}
+
+/** How many words on each side tell an occurrence from the others. */
+const WORDS_AROUND = 12;
+/** What a block of the page is, for a line that is only the words looked for. */
+const BLOCK = "p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption, caption, summary";
+
+/**
+ * Which mark of the page is the occurrence that "Search in files…" chose
+ * (MRK-419). The page has no line to point at, and it may hide some of the
+ * occurrences, so none is told by its number: it is the one with the words of
+ * the line before it and after it. That holds for a line of code, of a table
+ * and of a paragraph written in many lines, where the block says more than the
+ * line. Of two that are the same, and when the page does not show the one
+ * chosen (a comment, the address of a link), it is the one nearest to the
+ * place of the line. There is at least one mark.
+ */
+export function chooseSourceMark(
+  marks: readonly HTMLElement[],
+  offsets: readonly number[],
+  text: string,
+  source: SearchSourcePlace,
+  options: SearchOptions,
+): number {
+  const near = source.fraction * text.length;
+  const nearest = nearestResult(offsets, near);
+  const line = withoutAddresses(source.lineText);
+  const end = source.column + source.query.length;
+  if (!line.slice(source.column, end).trim()) return nearest;
+  const lineWords = wordsOf(line, options);
+  const before = lineWords.filter((word) => word.to <= source.column).slice(-WORDS_AROUND);
+  const after = lineWords.filter((word) => word.from >= end).slice(0, WORDS_AROUND);
+  const around = before.length + after.length;
+
+  const page = wordsOf(text, options);
+  /** The first word of the page that ends after `offset`. */
+  const wordAt = (offset: number): number => {
+    let [low, high] = [0, page.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (page[middle]!.to <= offset) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const scoreOf = (index: number): number => {
+    if (around === 0) {
+      const block = marks[index]!.closest(BLOCK)?.textContent ?? "";
+      return wordsOf(block, options).length === lineWords.length ? 1 : 0;
+    }
+    const from = offsets[index]!;
+    const first = wordAt(from);
+    let next = wordAt(from + (marks[index]!.textContent ?? "").length);
+    if (next < page.length && page[next]!.from < from + (marks[index]!.textContent ?? "").length) next += 1;
+    return shared(before, page.slice(Math.max(0, first - before.length), first))
+      + shared(after, page.slice(next, next + after.length));
+  };
+
+  let chosen = nearest;
+  let best = 0;
+  for (let index = 0; index < marks.length; index += 1) {
+    const score = scoreOf(index);
+    const isNearer = Math.abs(offsets[index]! - near) < Math.abs(offsets[chosen]! - near);
+    if (score > best || (score === best && score > 0 && isNearer)) [best, chosen] = [score, index];
+  }
+  // Fewer than half of the words: the page does not show that line.
+  return best * 2 >= Math.max(around, 1) ? chosen : nearest;
 }
 
 export function SearchOverlay(props: SearchOverlayProps) {
@@ -271,12 +368,19 @@ export function SearchOverlay(props: SearchOverlayProps) {
     searchedText = text;
     setInternalMatchCount(nextMarks.length);
     const place = untrack(search).place;
+    // What "Search in files…" chose (MRK-419). It is used once, by the first page
+    // that has the words: a diagram may still bring them.
+    const chosen = place?.key === documentKey() && place.source?.query === currentQuery ? place.source : undefined;
+    if (chosen && nextMarks.length > 0) {
+      goToMark(chooseSourceMark(nextMarks, nextOffsets, text, chosen, currentOptions));
+      return;
+    }
     const offset = !fromFirst && place && place.key === documentKey()
       ? stillAt ?? offsetAfterEdit(textBefore || text, text, place.offset)
       : 0;
     if (nextMarks.length > 0) goToMark(nearestResult(nextOffsets, offset), fromFirst);
     // No result now: the next text may have one again, near the same place.
-    else if (place) untrack(search).place = { key: documentKey(), offset };
+    else if (place) untrack(search).place = { key: documentKey(), offset, source: chosen };
   }
 
   function goNext() {
@@ -313,7 +417,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
 
   function handleKeyDown(e: KeyboardEvent) {
     // The key belongs to the text being composed, or a layer on top took it.
-    if (e.isComposing || e.defaultPrevented) return;
+    if (isInputMethodKey(e) || e.defaultPrevented) return;
     if (e.key === "Escape") {
       // "Add to chat", an enlarged image or a diagram is over the bar: it is its key.
       if (findInApp(document, '.selection-popover, [aria-modal="true"]')) return;

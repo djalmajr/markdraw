@@ -255,6 +255,7 @@ describe("createNavigation — dono do fragmento", () => {
     const { navigation, opened, fragments } = makeNavigation({
       root: ["target.adoc"], other: [],
     });
+    destinations = [{ exists: false, failed: false, folder: false, looked: true }];
     await navigation.handleNavigate({ rootId: "other", path: "target.adoc" }, "alvo");
     expect(opened).toEqual([]);
     expect(fragments).toEqual([]);
@@ -266,25 +267,33 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
     const activated: string[] = [];
     const historyOpened: string[] = [];
     const openedFiles: Array<{ path: string; rootId: string; pinned: boolean; pushHistory: boolean }> = [];
+    // The store answers like the real one: the canonical id first, else the
+    // tab of that root and path, whatever its id.
+    const store = {
+      getTab: (id: string) => tabs.find((tab) => tab.id === id),
+      findTabByFile: (path: string, rootId: string) =>
+        tabs.find((tab) => tab.id === `${rootId}::${path}`)
+        ?? tabs.find((tab) => tab.rootId === rootId && tab.filePath === path),
+    };
+    const pane = { paneId: "pane-0", tabs: store };
     const state = {
-      navStack: () => [{ path: "sub/page.html", rootId: "/other" }, { path: "b.md", rootId: "/other" }],
+      navStack: () => [
+        { path: "sub/page.html", rootId: "/other", paneId: "pane-0" },
+        { path: "b.md", rootId: "/other", paneId: "pane-0" },
+      ],
       navIndex: () => 1,
       navTargets: (step: number) => [1 + step],
       setNavIndex: () => {},
+      rehomeNavEntry: () => {},
+      withoutNavHistory: (run: () => void) => run(),
       findEntryByPath: (path: string): FSEntry => ({ name: path.split("/").pop()!, path, kind: "file" }),
+      paneManager: { panes: () => [pane], activePane: () => pane, setActivePane: () => {} },
     } as unknown as AppState;
     const navigation = createNavigation({
       loadFileContent: () => Promise.resolve(),
       rootPaths: () => new Map(),
       state,
-      // The store answers like the real one: the canonical id first, else the
-      // tab of that root and path, whatever its id.
-      tabStore: () => ({
-        getTab: (id: string) => tabs.find((tab) => tab.id === id),
-        findTabByFile: (path: string, rootId: string) =>
-          tabs.find((tab) => tab.id === `${rootId}::${path}`)
-          ?? tabs.find((tab) => tab.rootId === rootId && tab.filePath === path),
-      }) as never,
+      tabStore: () => store as never,
       onActivateTab: (id) => { activated.push(id); },
       // O host ainda injeta o hook, mas a navegação de histórico não o
       // chama mais (MRK-71); o stub fica para provar que não é chamado.
@@ -692,7 +701,7 @@ describe("createNavigation.handleNavigate — a link to a folder", () => {
     expect([openedOf(made), questions, toasts]).toEqual([["root:by-link.md"], [], []]);
   });
 
-  it("a file in a folder that the tree has not read opens, unless the disk says that it is gone", async () => {
+  it("a file that the tree does not list opens, unless the disk says that it is gone", async () => {
     const made = makeNavigation({ root: [] });
     const target = { path: "heavy/sub/a.md", rootId: "root" };
     const there = file("/work/root/heavy/sub/a.md", { failed: false });
@@ -704,10 +713,11 @@ describe("createNavigation.handleNavigate — a link to a folder", () => {
     await made.navigation.handleNavigate(target);
     destinations = [{ ...there, exists: false }];
     await made.navigation.handleNavigate(target);
-    // In a folder that was read, the tree knows, and nobody asks the disk.
-    followed.length = 0;
-    await made.navigation.handleNavigate({ path: "light/a.md", rootId: "root" });
-    expect([made.opened.length, toasts.length, followed]).toEqual([2, 2, []]);
+    expect([made.opened.length, toasts.length]).toEqual([2, 1]);
+    // In a folder that git ignores, which the tree does not list at all.
+    destinations = [file("/work/root/ignored/a.adoc", { failed: false })];
+    await made.navigation.handleNavigate({ path: "ignored/a.adoc", rootId: "root" }, "part");
+    expect([openedOf(made).at(-1), toasts.length]).toEqual(["root:ignored/a.adoc", 1]);
   });
 
   it("a click made while the disk is asked wins over the one before", async () => {

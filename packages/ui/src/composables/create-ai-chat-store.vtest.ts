@@ -89,6 +89,25 @@ describe("createAiChatStore", () => {
     expect(store.streaming()).toBe(false);
   });
 
+  it("only a whole reply is told to who saves it: not a failed, a cut or a stopped one (MRK-424)", async () => {
+    const told: string[] = [];
+    const reply = async (parts: Parameters<typeof stubProvider>[0]) => {
+      const store = createAiChatStore({ getProvider: () => stubProvider(parts), onAssistantTurn: (text) => told.push(text) });
+      await store.sendMessage("hi");
+      expect(store.messages().at(-1)!.content).not.toBe("");
+    };
+    await reply([{ type: "text-delta", text: "failed" }, { type: "error", code: "network", message: "offline" }]);
+    await reply([{ type: "text-delta", text: "cut" }, { type: "incomplete", reason: "pending" }, { type: "done" }]);
+    const store = createAiChatStore({ getProvider: () => pausingProvider(), onAssistantTurn: (text) => told.push(text) });
+    const pending = store.sendMessage("hi");
+    store.cancel();
+    await pending;
+    expect(store.messages().at(-1)).toEqual({ role: "assistant", content: "par" });
+    expect(told).toEqual([]);
+    await reply([{ type: "text-delta", text: "whole" }, { type: "done" }]);
+    expect(told).toEqual(["whole"]);
+  });
+
   it("does nothing and reports a friendly error when no provider is configured", async () => {
     const store = createAiChatStore({ getProvider: () => null });
     expect(store.providerReady()).toBe(false);
@@ -842,6 +861,45 @@ describe("createAiChatStore — reasoning, sources, incomplete", () => {
       content: "",
       incomplete: "empty",
     });
+  });
+
+  it("a reply cut by the size limit is kept with its mark and never saved in Plan mode (MRK-426)", async () => {
+    // Whole path from the provider's finish (the parts the engine emits when
+    // the model stops with `length`) to onAssistantTurn, in Plan mode.
+    const told: string[] = [];
+    const store = createAiChatStore({
+      getMode: () => "plan",
+      getProvider: () =>
+        stubProvider([
+          { type: "text-delta", text: "# Plan\n\nGoal: restructure" },
+          { type: "incomplete", reason: "length" },
+          { type: "usage", inputTokens: 3, outputTokens: 512 },
+          { type: "done" },
+        ]),
+      onAssistantTurn: (text) => told.push(text),
+    });
+    await store.sendMessage("restructure the notes");
+    // The half-plan stays on the screen with the mark…
+    expect(store.messages().at(-1)).toMatchObject({
+      role: "assistant",
+      content: "# Plan\n\nGoal: restructure",
+      incomplete: "length",
+    });
+    // …and is not saved: `isWhole` does not let a cut reply reach
+    // onAssistantTurn, so the plan artifact never gets it.
+    expect(told).toEqual([]);
+  });
+
+  it("control: a whole Plan-mode reply still reaches onAssistantTurn", async () => {
+    const told: string[] = [];
+    const store = createAiChatStore({
+      getMode: () => "plan",
+      getProvider: () =>
+        stubProvider([{ type: "text-delta", text: "# Plan\n\nAll here" }, { type: "done" }]),
+      onAssistantTurn: (text, mode) => told.push(mode === "plan" ? text : `wrong-mode`),
+    });
+    await store.sendMessage("restructure the notes");
+    expect(told).toEqual(["# Plan\n\nAll here"]);
   });
 
   it("passes a truncated tool-result through whole into ToolActivity.result", async () => {

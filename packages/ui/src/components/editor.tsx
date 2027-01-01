@@ -24,6 +24,7 @@ import {
 } from "@codemirror/language";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
 import { closestInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { onEscapeLeft } from "./selection-popover.tsx";
 import { asciidoc } from "../lib/adoc-language.ts";
 
@@ -38,6 +39,7 @@ import { useLocale } from "@markdraw/i18n/solid";
 import { findTextMatches, SearchOverlay } from "./search-overlay.tsx";
 import { createSearchState, nearestResult, type SearchOptions, type SearchState } from "../composables/create-search-state.ts";
 import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
+import { textChanges } from "../lib/text-changes.ts";
 import {
   aiDiffCount,
   aiDiffField,
@@ -237,6 +239,7 @@ export function Editor(props: EditorProps) {
   const [currentMatchIndex, setCurrentMatchIndex] = createSignal(0);
 
   let containerRef: HTMLDivElement | undefined;
+  let scopeRef: HTMLDivElement | undefined;
   let view: EditorView | undefined;
   let lastFindTrigger = untrack(() => props.findTrigger);
   let lastRedoTrigger = untrack(() => props.redoTrigger);
@@ -727,10 +730,13 @@ export function Editor(props: EditorProps) {
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || isInputMethodKey(e)) return;
 
       const active = document.activeElement as HTMLElement | null;
-      const inEditorPanel = !!closestInApp(active, ".editor-panel");
+      // The keys are of THIS pane's editor, not of any pane that has one
+      // (MRK-73): the panel of this component, and the bar it shows.
+      const ownPanel = scopeRef ? closestInApp(scopeRef, ".editor-panel") : null;
+      const inEditorPanel = view?.hasFocus === true || (!!ownPanel && !!active && ownPanel.contains(active));
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && (view?.hasFocus || inEditorPanel)) {
         e.preventDefault();
@@ -755,7 +761,8 @@ export function Editor(props: EditorProps) {
 
     window.addEventListener("keydown", onWindowKeyDown);
     const stopEscape = onEscapeLeft((e) => {
-      if (!props.searchOpen || !closestInApp(document.activeElement, ".editor-panel")) return;
+      const ownPanel = scopeRef ? closestInApp(scopeRef, ".editor-panel") : null;
+      if (!props.searchOpen || !ownPanel || !ownPanel.contains(document.activeElement)) return;
       e.preventDefault();
       closeFind();
     });
@@ -773,10 +780,18 @@ export function Editor(props: EditorProps) {
     };
   });
 
-  /** Replace the whole document from outside (not a user edit). */
-  function swapDocument(text: string): void {
-    view?.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: text },
+  /** Give the document the text that came from outside (not a user edit). The
+   *  same document of a tab changes only where the text is another (the other
+   *  pane, or another program, saved it): the person can still undo what they
+   *  wrote here, and the caret stays (MRK-420). Without a key it may be the text
+   *  of another file, and nothing of the one before is left to undo. */
+  function swapDocument(text: string, key: string | undefined): void {
+    if (!view) return;
+    const changes = key === undefined
+      ? { from: 0, to: view.state.doc.length, insert: text }
+      : textChanges(view.state.doc.toString(), text.replace(/\r\n?/g, "\n"));
+    view.dispatch({
+      changes,
       // Tag the dispatch so updateListener can skip onChange —
       // this is a content swap from the parent, not a user edit.
       // Keep it out of the undo history too (MRK-75): a file/tab swap
@@ -857,7 +872,7 @@ export function Editor(props: EditorProps) {
         installState(takeSavedState(nextKey, content, text)
           ?? EditorState.create({ doc: text, extensions: buildExtensions() }));
       } else {
-        swapDocument(text);
+        swapDocument(text, nextKey);
       }
       refreshSearch();
     },
@@ -1018,7 +1033,7 @@ export function Editor(props: EditorProps) {
   );
 
   return (
-    <div class="editor-search-scope">
+    <div class="editor-search-scope" ref={scopeRef}>
       <SearchOverlay
         class="search-overlay-editor"
         currentIndex={currentMatchIndex()}

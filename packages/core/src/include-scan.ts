@@ -32,7 +32,7 @@ export function scanAdocIncludes(content: string, sourceFilePath = ""): string[]
   let comment = "";
   let code = "";
   /** Inside an `====` example block: includes are followed, but what
-   *  sets an attribute or a condition does not count. */
+   *  sets an attribute does not count. */
   let example = "";
   let table = "";
   /** Whether each open `ifdef::…[]` / `ifndef::…[]` / `ifeval::…` block holds. */
@@ -91,9 +91,28 @@ export function scanAdocIncludes(content: string, sourceFilePath = ""): string[]
       if (line === comment) comment = "";
       return;
     }
+    // As in the preview, a condition counts in every block but a comment, and
+    // what it leaves out opens and closes no block.
+    if (line.startsWith("endif::")) {
+      conditions.pop();
+      return;
+    }
+    if (line.startsWith("ifeval::")) {
+      // The document alone cannot decide it: it counts as true.
+      conditions.push(true);
+      return;
+    }
+    const block = line.startsWith("ifdef::") || line.startsWith("ifndef::")
+      ? /^(ifn?def)::([^\s\[]*)\[\]$/.exec(line)
+      : null;
+    if (block) {
+      conditions.push(holds(block[1] === "ifdef", block[2]!));
+      return;
+    }
+    if (conditions.includes(false)) return;
     if (code) {
       // The block is read as text, and its includes are followed; only
-      // what sets an attribute or a condition does not count.
+      // what sets an attribute does not count.
       if (code.startsWith("```") ? /^```/.test(line) : line === code) code = "";
       else if (line.includes("include::")) targets.push(...findOnLine(line, false, attributes));
       return;
@@ -118,23 +137,6 @@ export function scanAdocIncludes(content: string, sourceFilePath = ""): string[]
       code = fence[1]!;
       return;
     }
-    if (line.startsWith("endif::")) {
-      conditions.pop();
-      return;
-    }
-    if (line.startsWith("ifeval::")) {
-      // The document alone cannot decide it: it counts as true.
-      conditions.push(true);
-      return;
-    }
-    const block = line.startsWith("ifdef::") || line.startsWith("ifndef::")
-      ? /^(ifn?def)::([^\s\[]*)\[\]$/.exec(line)
-      : null;
-    if (block) {
-      conditions.push(holds(block[1] === "ifdef", block[2]!));
-      return;
-    }
-    if (conditions.includes(false)) return;
     if (table) {
       if (line === table) table = "";
       else if (line.includes("include::")) targets.push(...findOnLine(line, true, attributes));

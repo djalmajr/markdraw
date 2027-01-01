@@ -21,6 +21,7 @@ import { createPaneManager } from "./create-pane-manager.ts";
 import type { PaneStore } from "./create-pane-store.ts";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import { confirm } from "../components/confirm-dialog.tsx";
+import { switchLocale } from "@markdraw/i18n/solid";
 
 // Partial mock: the pane tests render without a drag provider, but the mounted
 // app needs the real `DragDropProvider` and the rest of the module.
@@ -806,6 +807,9 @@ describe("the mounted app, its drawings and its exit", () => {
     const FILES = "Unsaved changes";
     const filesText = (list: string) =>
       `These files have changes that were not saved and will be lost if you quit: ${list}. Quit anyway?`;
+    const UPDATE = "Update and restart";
+    const updateText = (list: string) =>
+      `These files have changes that were not saved and will be lost when Markdraw restarts to update: ${list}. Update and restart anyway?`;
     type Way = "close button" | "tray" | "menu";
     const ways: Way[] = ["close button", "tray", "menu"];
 
@@ -819,6 +823,7 @@ describe("the mounted app, its drawings and its exit", () => {
     /** The server has a newer version. */
     let offered: boolean;
     /** Holds a command until the test lets it go. */
+    let whileTrayIsMade = () => {};
     let held: Map<string, Promise<unknown>>;
     let download: PromiseWithResolvers<number>;
     let install: PromiseWithResolvers<void>;
@@ -886,6 +891,7 @@ describe("the mounted app, its drawings and its exit", () => {
           });
         case "plugin:menu|new":
           items.push({ ...arg.options, handler: arg.handler.id });
+          if (arg.options?.id === "tray-show-hide") whileTrayIsMade();
           return run(() => [items.length, arg.options?.id ?? `item-${items.length}`]);
         case "plugin:image|new":
         case "plugin:image|from_bytes": return run(() => 1);
@@ -1285,9 +1291,9 @@ describe("the mounted app, its drawings and its exit", () => {
         offered = true;
         await pick((item) => item.id === "check-updates");
         await press("Update available", "Install and restart");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
+        expect(dialogs(FILES)[0]!.textContent).toContain(updateText("alpha.md"));
         expect(log.filter((step) => /download|write/.test(step))).toEqual([]);
-        await press(FILES, "Quit");
+        await press(FILES, UPDATE);
         download.resolve(91);
         install.resolve();
         await settleApp();
@@ -2926,6 +2932,19 @@ describe("the mounted app, its drawings and its exit", () => {
       }, APP_TIMEOUT);
     });
 
+    it.each(["after the app opened", "while the tray is made"])("the menu of the tray follows the language of the app: %s", async (when) => {
+      const change = () => switchLocale("pt-BR");
+      onTestFinished(() => { whileTrayIsMade = () => {}; switchLocale("en"); flush(); });
+      if (when === "while the tray is made") whileTrayIsMade = change;
+      await mount();
+      const rid = (id: string) => items.findIndex((item) => item.id === id) + 1;
+      if (when === "after the app opened") change();
+      await settleApp();
+      const texts = new Map(calls("plugin:menu|set_text").map((args) => [args.rid, args.text]));
+      expect(["tray-show-hide", "tray-open-folder", "tray-quit"].map((id) => texts.get(rid(id))))
+        .toEqual(["Mostrar/Ocultar", "Abrir pasta…", "Sair"]);
+    }, APP_TIMEOUT);
+
     describe("by the restart of an update", () => {
       const OFFER = "Update available";
       const INSTALL = "Install and restart";
@@ -2953,7 +2972,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         // The offer that stayed still works, and nothing asks again.
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         download.resolve(91);
         install.resolve();
@@ -3032,7 +3051,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         await openDraft(0, "made meanwhile");
         download.resolve(91);
@@ -3057,13 +3076,13 @@ describe("the mounted app, its drawings and its exit", () => {
           await draw(1, ["one", "last"]);
           await press(OFFER, INSTALL);
           await tried();
-          expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+          expect(dialogs(FILES)[0]!.textContent).toContain(updateText("one.excalidraw"));
           expect(log).not.toContain("download");
         }
 
         it("asks before the download, and does not write the accepted one behind the person", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           expect(log).toContain("download");
           held.clear();
@@ -3086,7 +3105,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         it("an accepted one is saved after all when the download fails", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           held.clear();
           download.reject(new Error("no network"));
@@ -3096,7 +3115,7 @@ describe("the mounted app, its drawings and its exit", () => {
 
         it("Cancelar in a question that is open when the install starts writes nothing: the app restarts", async () => {
           await askedBeforeDownload();
-          await press(FILES, "Quit");
+          await press(FILES, UPDATE);
           await pass(300);
           await leave("tray");
           await tried();
@@ -3135,7 +3154,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         // This question is open when the install starts.
         await leave("tray");
         expect(dialogs(QUESTION)).toHaveLength(1);
@@ -3155,6 +3174,59 @@ describe("the mounted app, its drawings and its exit", () => {
         expect(log.at(-1)).toBe("restart");
       }, APP_TIMEOUT);
 
+      describe("and the close button of the window meanwhile (MRK-196)", () => {
+        const ends = () => log.filter((step) => /install|restart|exit|destroy/.test(step));
+
+        // The choice that hides the window: nothing below is because of "Quit app".
+        beforeEach(() => localStorage.setItem("markdraw-window-close-behavior", "tray"));
+
+        it("during the download asks about a draft: Cancel keeps the app and the download, Quit ends it", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          await openDraft(0, "made meanwhile");
+          await leave("close button");
+          expect(dialogs(QUESTION)).toHaveLength(1);
+          expect(windowVisible).toBe(true);
+          await press(QUESTION, "Cancel");
+          expect([ends(), progressShown()]).toEqual([[], true]);
+
+          await leave("close button");
+          await press(QUESTION, "Quit");
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(ends()).toEqual(["exit 0"]);
+        }, APP_TIMEOUT);
+
+        it("during the install does nothing, and the app restarts by itself", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          download.resolve(91);
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(300);
+          await leave("close button");
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect([ends(), windowVisible, dialogs(QUESTION).length]).toEqual([["install"], true, 0]);
+          install.resolve();
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(ends()).toEqual(["install", "restart"]);
+        }, APP_TIMEOUT);
+
+        it("after a download that failed hides the window again, as the person chose", async () => {
+          await mount();
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          download.reject(new Error("no network"));
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(300);
+          await leave("close button");
+          await vi.advanceTimersByTimeAsync(300);
+          expect(ends()).toEqual([]);
+          expect(calls("plugin:window|hide").length + calls("hide_main_window").length).toBeGreaterThan(0);
+        }, APP_TIMEOUT);
+      });
+
       it("a Quit while the question of the update is open does not open a second one", async () => {
         await mount();
         await openDraft(0, "only in memory");
@@ -3164,7 +3236,7 @@ describe("the mounted app, its drawings and its exit", () => {
         await vi.advanceTimersByTimeAsync(3_000);
         expect(dialogs(QUESTION)).toHaveLength(1);
         expect(log).not.toContain("exit 0");
-        await press(QUESTION, "Quit");
+        await press(QUESTION, UPDATE);
         expect(log).toContain("download");
         expect(log).not.toContain("exit 0");
       }, APP_TIMEOUT);

@@ -50,7 +50,7 @@ mock.module("@tauri-apps/api/event", () => ({
   listen: async () => () => {}, once: async () => () => {}, emit: nothing, emitTo: nothing, TauriEvent: {},
 }));
 
-const { createWorkspaceIndices } = await import("./workspace-indices.ts");
+const { createWorkspaceIndices, supportedFilesOf } = await import("./workspace-indices.ts");
 const { createFolder } = await import("./folder.ts");
 
 const entry = (path: string): FSEntry => ({ kind: "file", name: path.split("/").pop()!, path });
@@ -290,6 +290,10 @@ describe("a link from one open folder to another", () => {
     const app = setup();
     await app.open(root(top, "top.md"), root(sub, "a.md"));
     expect(app.references("top.md", top)).toEqual([`${sub}: a.md`]);
+    // When it lists the document too, the link is told once.
+    disk.set(`${top}/sub/a.md`, "[t](../top.md)");
+    await app.open(root(top, "sub/a.md", "top.md"), root(sub, "a.md"));
+    expect(app.references("top.md", top)).toEqual(["sub/a.md"]);
   });
 
   it("a link to a heading stays in the folder of the document", async () => {
@@ -739,5 +743,253 @@ describe("every save of the app tells the indices", () => {
       console.error = log;
     }
     expect([disk.get("/w/a.md"), app.references("notes.md")]).toEqual(["old", []]);
+  });
+});
+
+// MRK-412: what the trees list is answered by the trees themselves, not by a
+// copy kept here. A change of the list that touches no document still moves
+// the links, and the same list again still publishes nothing.
+describe("what the trees list", () => {
+  const dir = (path: string, ...children: FSEntry[]): FSEntry =>
+    ({ kind: "directory", name: path.split("/").pop()!, path, children });
+
+  it("a file that is no document moves the links when it moves", async () => {
+    disk = new Map([["/one/a.md", "[i](photo.png)"], ["/two/photo.png", ""], ["/three/photo.png", ""]]);
+    const app = setup();
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"), root("/three", "photo.png"));
+    expect(app.references("photo.png", "/two")).toEqual(["/one: a.md"]);
+    // /two loses the photo, and no document of any list changed with it.
+    await app.open(root("/one", "a.md"), root("/two"), root("/three", "photo.png"));
+    expect([app.references("photo.png", "/two"), app.references("photo.png", "/three")]).toEqual([[], ["/one: a.md"]]);
+    expect(reads).toEqual(["/one/a.md"]);
+  });
+
+  it("a document with many links goes through a folder with many files once, and not for each link", async () => {
+    let reads = 0;
+    const counted = (path: string): FSEntry => Object.defineProperty(entry(path), "path", { get: () => { reads += 1; return path; } });
+    const names = Array.from({ length: 1_000 }, (_, i) => `photo-${i}.png`);
+    disk = new Map([["/w/a.md", names.map((name) => `[x](sub/${name})`).join(" ")], ["/w/sub/b.md", names.map((name) => `[x](../sub/${name})`).join(" ")]]);
+    const app = setup();
+    const sub = dir("sub", entry("sub/b.md"), ...names.map((name) => counted(`sub/${name}`)));
+    await app.open({ id: "/w", name: "w", collapsed: false, entries: [entry("a.md"), sub] } as WorkspaceRoot);
+    expect(app.references("sub/photo-999.png")).toEqual(["a.md", "sub/b.md"]);
+    // Ten times for each file is more than it takes; a walk for each link is a thousand.
+    expect(reads).toBeLessThan(10 * names.length);
+  });
+
+  it("the same list again publishes nothing, also of files that are no documents", async () => {
+    disk = new Map([["/one/a.md", "[i](photo.png)"], ["/two/photo.png", ""]]);
+    const app = setup();
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"));
+    const before = app.publications();
+    reads = [];
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"));
+    expect([app.publications(), reads]).toEqual([before, []]);
+  });
+
+  it("the directories of a read folder answer what its parent's tree lists", async () => {
+    // The folder and its parent, with the directories a read folder really
+    // has: the place of the source is answered from the tree of the other.
+    disk = new Map([["/w/sub/a.md", "[t](../top.md)"], ["/w/top.md", "[a](sub/a.md)"]]);
+    const app = setup();
+    const outer = { id: "/w", name: "w", collapsed: false, entries: [entry("top.md"), dir("sub", entry("sub/a.md"))] } as WorkspaceRoot;
+    await app.open(outer, root("/w/sub", "a.md"));
+    expect([app.references("top.md"), app.references("a.md", "/w/sub")]).toEqual([["sub/a.md"], []]);
+  });
+
+  it("a link that reaches another folder points at the folder that has the file, not the first", async () => {
+    // /one is the first folder and does not list the photo: the folder that
+    // lists the path answers, and the source's own folder is only the
+    // fallback for a file no folder lists — it can be hidden.
+    disk = new Map([["/one/sub/a.md", "[p](photo.png)"], ["/three/sub/photo.png", ""]]);
+    const app = setup();
+    const outer = { id: "/one", name: "one", collapsed: false, entries: [dir("sub", entry("sub/a.md"))] } as WorkspaceRoot;
+    const three = { id: "/three", name: "three", collapsed: false, entries: [dir("sub", entry("sub/photo.png"))] } as WorkspaceRoot;
+    await app.open(outer, root("/two"), three);
+    expect([app.references("sub/photo.png", "/three"), app.references("sub/photo.png", "/one")])
+      .toEqual([["/one: sub/a.md"], []]);
+  });
+});
+
+// MRK-412: the workspace index enumerates one folder, not the list of all of
+// them.
+describe("the supported files of one folder", () => {
+  it("are the documents of that folder, in its order", () => {
+    const a = root("/one", "b.md", "img.png", "a.adoc");
+    const b = root("/two", "c.md");
+    expect(supportedFilesOf([a, b], "/one")).toEqual([{ path: "b.md", mtime: 0 }, { path: "a.adoc", mtime: 0 }]);
+  });
+
+  it("of a folder that is not open are none, and no other folder is walked", () => {
+    let walked = 0;
+    const other = { id: "/two", name: "two", collapsed: false } as WorkspaceRoot;
+    Object.defineProperty(other, "entries", { get: () => { walked += 1; return []; } });
+    expect(supportedFilesOf([root("/one", "b.md"), other], "/nope")).toEqual([]);
+    expect(supportedFilesOf([root("/one", "b.md"), other], "/one")).toEqual([{ path: "b.md", mtime: 0 }]);
+    expect(walked).toBe(0);
+  });
+});
+
+// A document of a folder the tree does not read (an ignored one) counts while a
+// tab has it: it gives its part after the trees' documents, and the trees keep
+// their cost when the tabs change.
+describe("a document of a folder the tree does not read", () => {
+  const tab = (rootId: string, path: string) => ({ rootId, path });
+
+  /** `/w` with `ignored/` out of the tree, and the tab of a file of it. */
+  async function ignored() {
+    disk = new Map([
+      ["/w/a.md", "# A"], ["/w/notes.md", ""], ["/w/ignored/guide.adoc", "= Guide\n\n[[gn]]\n\ninclude::../notes.md[]"],
+    ]);
+    const app = setup();
+    await app.open(root("/w", "a.md", "notes.md"));
+    return app;
+  }
+
+  it("gives its symbols, anchors, includes and links, after the ones of the tree", async () => {
+    const app = await ignored();
+    expect([app.symbols(), app.references("notes.md")]).toEqual([["a.md: A"], []]);
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    await settle();
+    expect(app.symbols()).toEqual(["a.md: A", "ignored/guide.adoc: Guide"]);
+    expect(app.references("notes.md")).toEqual(["ignored/guide.adoc"]);
+    expect(app.anchor("gn", { rootId: "/w", path: "a.md" })).toBe("ignored/guide.adoc");
+    expect(reads).toEqual(["/w/a.md", "/w/notes.md", "/w/ignored/guide.adoc"]);
+  });
+
+  it("leaves with the last tab, and the tree that starts to list it reads it no more than once", async () => {
+    const app = await ignored();
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    await settle();
+    reads = [];
+    // The last tab closes: the part leaves, with no read.
+    app.indices.setTabs([]);
+    await settle();
+    expect([app.symbols(), app.references("notes.md")]).toEqual([["a.md: A"], []]);
+    // A tab again, and then the tree starts to list the file: in the lists once.
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    await settle();
+    expect(reads).toEqual(["/w/ignored/guide.adoc"]);
+    // The tree is set again and still does not list it: the tab's part stays,
+    // with no read and nothing to publish.
+    const keeping = app.publications();
+    reads = [];
+    await app.open(root("/w", "a.md", "notes.md"));
+    expect([reads, app.publications(), app.symbols()]).toEqual([[], keeping, ["a.md: A", "ignored/guide.adoc: Guide"]]);
+    reads = [];
+    await app.open(root("/w", "a.md", "notes.md", "ignored/guide.adoc"));
+    expect([reads, app.symbols()]).toEqual([[], ["a.md: A", "ignored/guide.adoc: Guide"]]);
+    // The tab closes while the tree has it: the tree keeps it, and nothing
+    // changes to publish.
+    const before = app.publications();
+    app.indices.setTabs([]);
+    await settle();
+    expect([app.publications(), app.symbols(), reads]).toEqual([before, ["a.md: A", "ignored/guide.adoc: Guide"], []]);
+  });
+
+  it("of a tree that lists it is in the lists once, in the place of the tree", async () => {
+    disk = new Map([
+      ["/w/a.md", "# A"], ["/w/z.md", "# Z"], ["/w/mid/guide.md", "# Guide"],
+    ]);
+    const app = setup();
+    await app.open(root("/w", "a.md", "mid/guide.md", "z.md"));
+    const before = app.publications();
+    reads = [];
+    app.indices.setTabs([tab("/w", "mid/guide.md")]);
+    await settle();
+    expect([app.symbols(), app.publications(), reads]).toEqual([["a.md: A", "mid/guide.md: Guide", "z.md: Z"], before, []]);
+  });
+
+  it("that a tab has points the links at its folder, and not at a file of the same path in another one", async () => {
+    disk = new Map([
+      ["/one/README.md", "[g](docs/guide.md)"], ["/two/secret.txt", ""], ["/three/docs/guide.md", ""],
+    ]);
+    const app = setup();
+    await app.open(root("/one", "README.md"), root("/two"), root("/three", "docs/guide.md"));
+    // No tab: the folder that lists the path answers.
+    expect([app.references("docs/guide.md", "/two"), app.references("docs/guide.md", "/three")]).toEqual([[], ["/one: README.md"]]);
+    // The tab of /two's hidden file now has it: the link points there.
+    disk.set("/two/docs/guide.md", "# Guide");
+    app.indices.setTabs([tab("/two", "docs/guide.md")]);
+    await settle();
+    expect([app.references("docs/guide.md", "/two"), app.references("docs/guide.md", "/three")]).toEqual([["/one: README.md"], []]);
+    expect(app.symbols()).toContain("docs/guide.md: Guide");
+    // The tab closes: the answer goes back to the folder that lists it.
+    app.indices.setTabs([]);
+    await settle();
+    expect([app.references("docs/guide.md", "/two"), app.references("docs/guide.md", "/three")]).toEqual([[], ["/one: README.md"]]);
+  });
+
+  it("of a tab that opens, closes or moves costs nothing of the trees, and changes no document publishes nothing", async () => {
+    let touched = 0;
+    const counted = (path: string): FSEntry => Object.defineProperty(entry(path), "path", { get: () => { touched += 1; return path; } });
+    const names = Array.from({ length: 1_000 }, (_, i) => `photo-${i}.png`);
+    disk = new Map([["/w/a.md", "# A"], ["/w/ignored/guide.md", "# Guide"], ...names.map((n) => [`/w/${n}`, ""] as [string, string])]);
+    const app = setup();
+    // A fresh array of entries at every set: the cache that a look at a folder
+    // builds on the first one is not made, so anything that walks the trees
+    // here shows on the counters. No link in the tree's documents either.
+    const big = () => ({ id: "/w", name: "w", collapsed: false, entries: [entry("a.md"), ...names.map(counted)] }) as WorkspaceRoot;
+    await app.open(big());
+    expect(app.symbols()).toEqual(["a.md: A"]);
+    touched = 0;
+    reads = [];
+    app.indices.setTabs([tab("/w", "ignored/guide.md")]);
+    await settle();
+    expect([touched, reads]).toEqual([0, ["/w/ignored/guide.md"]]);
+    // The tabs move, and one of them only activates: same documents, no publish.
+    const before = app.publications();
+    app.indices.setTabs([tab("/w", "ignored/guide.md"), tab("/scratch", "scratch://draft.md")]);
+    await settle();
+    expect([app.publications(), touched, reads.length]).toEqual([before, 0, 1]);
+  });
+
+  it("follows the saves and the changes of the disk that follow the tabs", async () => {
+    const app = await ignored();
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    await settle();
+    // A save of the app.
+    app.indices.saved("/w/ignored/guide.adoc", "= Guide\n\nnothing");
+    expect(app.references("notes.md")).toEqual([]);
+    // A change that another program made, told by the file and by its folder.
+    disk.set("/w/ignored/guide.adoc", "= New\n\ninclude::../notes.md[]");
+    reads = [];
+    app.indices.changedOnDisk(["/w/ignored"]);
+    await settle();
+    expect([reads, app.symbols(), app.references("notes.md")]).toEqual([["/w/ignored/guide.adoc"], ["a.md: A", "ignored/guide.adoc: New"], ["ignored/guide.adoc"]]);
+  });
+
+  it("counts also when its tab comes before the folder, as when the app starts", async () => {
+    disk = new Map([["/w/a.md", "# A"], ["/w/ignored/guide.adoc", "= Guide"]]);
+    const app = setup();
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    expect(reads).toEqual([]);
+    await app.open(root("/w", "a.md"));
+    expect(app.symbols()).toEqual(["a.md: A", "ignored/guide.adoc: Guide"]);
+  });
+
+  it("is not read again at each change of the tabs when it cannot be read", async () => {
+    const app = await ignored();
+    app.indices.setTabs([tab("/w", "ignored/gone.md")]);
+    await settle();
+    const before = [app.publications(), reads.length];
+    app.indices.setTabs([tab("/w", "a.md"), tab("/w", "ignored/gone.md")]);
+    await settle();
+    expect([app.publications(), reads.length]).toEqual(before);
+  });
+
+  it("follows a rename, and is nothing as a scratch or of a folder that is not open", async () => {
+    const app = await ignored();
+    app.indices.setTabs([tab("/w", "ignored/guide.adoc")]);
+    await settle();
+    disk.set("/w/ignored/other.md", "# Other\n\n[n](../notes.md)");
+    app.indices.setTabs([tab("/w", "ignored/other.md")]);
+    await settle();
+    expect([app.symbols(), app.references("notes.md")]).toEqual([["a.md: A", "ignored/other.md: Other"], ["ignored/other.md"]]);
+    const before = app.publications();
+    reads = [];
+    app.indices.setTabs([tab("/w", "ignored/other.md"), tab("/gone", "x.md"), tab("/scratch", "scratch://draft.md"), tab("/w", "d.excalidraw")]);
+    await settle();
+    expect([app.publications(), reads]).toEqual([before, []]);
   });
 });

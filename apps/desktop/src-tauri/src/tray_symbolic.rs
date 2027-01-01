@@ -4,7 +4,7 @@
 //! bar whose color does not follow the light/dark mode. It paints an icon with
 //! its own text color when the published name ends in `-symbolic`. The name may
 //! be the absolute path of a file, which then has no extension.
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
@@ -49,14 +49,16 @@ fn write_icon(runtime_dir: Option<&OsStr>) -> Result<String, String> {
 }
 
 /// On Omarchy, write the icon and hand its path to `set_icon`. `false` when the
-/// icon was not set, whatever the reason.
+/// icon was not set, whatever the reason. Omarchy can be installed and another
+/// desktop be in use: its bar runs in Hyprland only.
 fn publish(
+    in_hyprland: bool,
     omarchy_path: Option<&OsStr>,
     system: &Path,
     runtime_dir: Option<&OsStr>,
     set_icon: impl FnOnce(String) -> Result<(), String>,
 ) -> bool {
-    if !is_omarchy(omarchy_path, system) {
+    if !in_hyprland || !is_omarchy(omarchy_path, system) {
         return false;
     }
     match write_icon(runtime_dir).and_then(set_icon) {
@@ -68,12 +70,25 @@ fn publish(
     }
 }
 
+fn publish_in_session(
+    var: impl Fn(&str) -> Option<OsString>,
+    system: &Path,
+    set_icon: impl FnOnce(String) -> Result<(), String>,
+) -> bool {
+    publish(
+        crate::hyprland::socket_of(&var).is_some(),
+        var("OMARCHY_PATH").as_deref(),
+        system,
+        var("XDG_RUNTIME_DIR").as_deref(),
+        set_icon,
+    )
+}
+
 /// Blocks on the main thread, so it must run outside of it.
 pub fn show(app: &tauri::AppHandle, id: &str) -> bool {
-    publish(
-        std::env::var_os("OMARCHY_PATH").as_deref(),
+    publish_in_session(
+        |name| std::env::var_os(name),
         Path::new(SYSTEM_OMARCHY),
-        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         |name| {
             let tray = app.tray_by_id(id).ok_or("the tray is gone")?;
             tray.with_inner_tray_icon(move |inner| {
@@ -108,6 +123,7 @@ mod tests {
     ) -> (bool, Vec<String>) {
         let mut names = Vec::new();
         let answer = publish(
+            true,
             omarchy_path.map(Path::as_os_str),
             system,
             runtime_dir.map(Path::as_os_str),
@@ -175,6 +191,36 @@ mod tests {
     }
 
     #[test]
+    fn another_desktop_keeps_its_icon_with_omarchy_installed() {
+        let omarchy = omarchy_dir();
+        for (session, has_socket, expected) in [
+            (Some("live"), true, true),
+            (Some("ended"), false, false),
+            (None, true, false),
+        ] {
+            let runtime = tempdir().unwrap();
+            if has_socket {
+                fs::create_dir_all(runtime.path().join("hypr/live")).unwrap();
+                fs::write(runtime.path().join("hypr/live/.socket.sock"), "").unwrap();
+            }
+            let var = |name: &str| match name {
+                "XDG_RUNTIME_DIR" => Some(runtime.path().into()),
+                "OMARCHY_PATH" => Some(omarchy.path().into()),
+                "HYPRLAND_INSTANCE_SIGNATURE" => session.map(OsString::from),
+                _ => None,
+            };
+            let mut set = false;
+            let answer = publish_in_session(var, omarchy.path(), |_| {
+                set = true;
+                Ok(())
+            });
+            assert_eq!((answer, set), (expected, expected), "{session:?}");
+            let has_icon = runtime.path().join("tray-icon").exists();
+            assert_eq!(has_icon, expected, "{session:?}");
+        }
+    }
+
+    #[test]
     fn writes_the_icon_without_an_extension_and_leaves_no_temporary() {
         let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
         let expected = runtime.path().join("tray-icon/markdraw_tray-symbolic");
@@ -229,6 +275,7 @@ mod tests {
     fn a_tray_that_refuses_the_icon_answers_false() {
         let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
         let answer = publish(
+            true,
             None,
             omarchy.path(),
             Some(runtime.path().as_os_str()),

@@ -1,7 +1,8 @@
-import { For, Show, createMemo, createSignal, createEffect, untrack } from "solid-js";
+import { For, Show, createMemo, createSignal, createEffect, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { PointerSensor } from "@dnd-kit/dom";
-import { closestInApp } from "../lib/app-elements.ts";
+import { closestInApp, findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { useDragOperation, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import IconCircleQuestionMark from "~icons/lucide/circle-question-mark";
 import IconPin from "~icons/lucide/pin";
@@ -27,6 +28,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "./ui/context-menu.tsx";
+import { documentKeyboardTarget, moveFocus } from "./palette-focus.tsx";
 
 const SCROLL_STEP = 150;
 
@@ -77,6 +79,9 @@ export interface RightPanelTabsProps {
   overflowItems: RightPanelOverflowItem[];
   /** The history dropdown trigger+content, rendered in the actions cluster. */
   historySlot?: JSX.Element;
+  /** False when the panel is hidden (the strip stays mounted behind a class).
+   *  A hiding with the keyboard inside the strip hands it to the document. */
+  visible?: boolean;
 }
 
 const encode = (tab: RightPanelTab): string => (tab.kind === "chat" ? `chat:${tab.id}` : tab.id);
@@ -134,6 +139,18 @@ export function fromRpTabDndId(dndId: unknown): string | null {
   return dndId.slice(RP_TAB_DND_PREFIX.length);
 }
 
+// MRK-417 — the keyboard of a panel tab that closes must land somewhere. What
+// the strip on the screen offers the host; it registers while on the screen.
+let handOffKeyboard: (() => void) | null = null;
+
+/** Where the keyboard of a panel tab goes after it left by a way the strip does
+ *  not see — the "Delete" of a chat, whose question holds the keyboard while it
+ *  is open (MRK-417). It moves nothing: it lands the keyboard, when nobody holds
+ *  it, on the tab that fronts now, or on the document of the pane in use. */
+export function restorePanelKeyboard(): void {
+  handOffKeyboard?.();
+}
+
 /**
  * The unified right-panel tab strip. All tabs (the openable Outline / References
  * specials and N chat tabs) render uniformly: pinned-first, each with a
@@ -150,6 +167,100 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [draft, setDraft] = createSignal("");
   let listRef: HTMLDivElement | undefined;
+
+  // ── MRK-417: a closing of the strip does not leave the keyboard on the page ──
+  // The strip remembers the element of itself that had the keyboard last. What
+  // takes that element out of the screen — a closing of its tab, a hiding of the
+  // panel — owes the keyboard a place: the tab that fronts now, or the document
+  // of the pane in use when the strip is gone — the same target of a palette
+  // closing. The field of a chat that comes to the front does not keep a
+  // keyboard that a closing left without an owner (S7); who holds it elsewhere,
+  // writing, keeps it (S4).
+  let hadFocus: HTMLElement | null = null;
+  const isVisible = () => props.visible !== false;
+  const keyboardIsNowhere = (): boolean => {
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected) return true;
+    // Hiding the panel takes the keyboard out of a strip behind `display: none`.
+    return !isVisible() && !!listRef?.contains(active);
+  };
+  // A question asked first (the dialog of a deletion) or a menu holds the
+  // keyboard until it leaves the screen: the hand-off waits for it, no fixed
+  // time. A menu says it here because a right-click puts the keyboard on the
+  // row before opening it: the debt of that row must survive the menu.
+  const keyboardIsAsked = (): boolean =>
+    !!findInApp(document, '[role="dialog"], [role="alertdialog"], [role="menu"]');
+  const frontTab = (): HTMLElement | null =>
+    isVisible() && listRef?.isConnected && props.activeId
+      ? listRef.querySelector<HTMLElement>(`[data-rp-tab="${CSS.escape(props.activeId)}"]`)
+      : null;
+
+  /** `owed` is what had the keyboard when the tab closed or the panel hid. */
+  function handOff(owed: HTMLElement, attempt = 0): void {
+    if (keyboardIsAsked()) {
+      // What holds the keyboard is still on the screen; the check runs again
+      // once it leaves, up to ~1s (the pattern of `focusComposerAfterMenusClose`).
+      if (attempt < 60) requestAnimationFrame(() => handOff(owed, attempt + 1));
+      return;
+    }
+    // A chat coming to the front focuses its field; that answer to the mounting
+    // does not outlive a closing that left the keyboard without an owner (S7).
+    const composerTook = (document.activeElement as HTMLElement | null)?.classList.contains("ai-composer-input");
+    // Somebody took the keyboard on purpose: nothing is owed.
+    if (!keyboardIsNowhere() && !composerTook) return;
+    // A closing that is answered instead of carried out (the "Cancel" of the
+    // question) leaves the tab on the screen: the keyboard goes back to it, as
+    // the question took it from it. Only a tab that is gone yields the place to
+    // the one that now fronts, or to the document when the strip itself is gone.
+    const place = owed.isConnected && isVisible() ? owed : frontTab();
+    moveFocus(() => place ?? documentKeyboardTarget());
+  }
+
+  function trackFocusIn(event: FocusEvent): void {
+    const target = event.target;
+    if (target instanceof HTMLElement && listRef?.contains(target)) {
+      hadFocus = target; // the keyboard is where it was put: the debt is paid.
+      return;
+    }
+    // The keyboard is in another place now, also when what had it is gone (the
+    // field of a "Rename" that Escape closed). A question or a menu gives it back.
+    if (!keyboardIsAsked()) hadFocus = null;
+  }
+  document.addEventListener("focusin", trackFocusIn);
+
+  /** What the strip owes is taken once: a place chosen after it is not undone. */
+  function settleDebt(): void {
+    const owed = hadFocus;
+    hadFocus = null;
+    if (owed) queueMicrotask(() => handOff(owed));
+  }
+
+  handOffKeyboard = settleDebt;
+  onCleanup(() => {
+    document.removeEventListener("focusin", trackFocusIn);
+    if (handOffKeyboard === settleDebt) handOffKeyboard = null;
+  });
+
+  // A close settles the strip: when the element that had the keyboard left with
+  // the tab, the keyboard goes with it, once the strip shows the tab of the front.
+  createEffect(
+    () => [props.tabs, props.activeId] as const,
+    () => {
+      if (!hadFocus?.isConnected) settleDebt();
+    },
+  );
+
+  // The panel hid with the keyboard inside the strip: the document of the pane
+  // in use takes it. In the browser the hiding already moved the focus out; the
+  // hand-off owes it the same place a closing gives.
+  let wasVisible = isVisible();
+  createEffect(
+    () => isVisible(),
+    (visible) => {
+      if (wasVisible && !visible) settleDebt();
+      wasVisible = visible;
+    },
+  );
 
   function updateScrollState(): void {
     if (!listRef) return;
@@ -247,6 +358,8 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
     // snapshot (the key IS the id, so it cannot change under this row).
     const tab = (): RightPanelTab => tabProps.tab;
     const id = untrack(() => encode(tab()));
+    let rowRef: HTMLElement | undefined;
+    const isThere = () => props.tabs.some((other) => encode(other) === encode(tab()));
     const dndId = toRpTabDndId(id);
     const draggable = useDraggable({
       id: dndId,
@@ -285,12 +398,14 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
             "rp-tab-drop-before": indicatorSide() === "before",
             "rp-tab-pinned": !!tab().pinned,
           }]}
-          
+          // The keyboard reaches a tab, and a closing hands it to one (MRK-417).
+          tabindex={0}
           data-rp-tab={id}
           title={labelOf(tab())}
           role="tab"
           aria-selected={isActive(tab()) ? "true" : "false"}
           ref={(el: HTMLElement) => {
+            rowRef = el;
             draggable.ref(el);
             droppable.ref(el);
           }}
@@ -362,6 +477,7 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (isInputMethodKey(e)) return;
                 if (e.key === "Enter") commitRename();
                 else if (e.key === "Escape") setEditingId(null);
               }}
@@ -384,7 +500,16 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
           </Show>
         </ContextMenuTrigger>
 
-        <ContextMenuContent class="rp-tab-menu">
+        <ContextMenuContent
+          class="rp-tab-menu"
+          // MRK-417: when the tab of this menu left the strip, the tab in front
+          // has the focus. The field of "Rename" keeps it. In every other way it
+          // goes where a menu gives it back by itself.
+          finalFocus={() => {
+            if (!isThere()) return frontTab() ?? documentKeyboardTarget();
+            return rowRef?.querySelector<HTMLElement>(".rp-tab-rename") ?? undefined;
+          }}
+        >
           <ContextMenuItem onSelect={() => props.onTogglePin(encode(tab()))}>
             {tab().pinned ? (useLocale(), m.ai_tab_unpin()) : (useLocale(), m.ai_tab_pin())}
           </ContextMenuItem>

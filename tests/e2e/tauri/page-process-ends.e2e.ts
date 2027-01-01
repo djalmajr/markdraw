@@ -11,6 +11,7 @@
 // it, run the file again, and not with `--repeat-each`. It ends only
 // the page process of the app that holds the bridge port of the suite: the app is
 // found by that port, and the process among its own children.
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,6 +123,16 @@ async function endPage(tauri: Tauri): Promise<void> {
     .toBe(true);
   // With an entry of the dead page, the Back button of a mouse loads the app.
   expect(await historyLength(tauri)).toBe(entries);
+}
+
+/** Closes the only window of `app` as its close button does: with no page, no script can
+ *  ask for it, so the desktop (Hyprland) does. */
+function closeWindow(app: number): void {
+  const clients = JSON.parse(execFileSync("hyprctl", ["clients", "-j"], { encoding: "utf8" })) as { address: string; pid: number }[];
+  const [window, ...others] = clients.filter(({ pid }) => pid === app);
+  if (!window || others.length > 0) throw new Error(`the app under test has ${others.length + (window ? 1 : 0)} windows`);
+  const said = execFileSync("hyprctl", ["repl", `for _,w in ipairs(hl.get_windows()) do if w.address=="${window.address}" then return hl.dispatch(hl.dsp.window.close({window=w})) end end return "notfound"`], { encoding: "utf8" });
+  if (said.includes("notfound")) throw new Error("the desktop does not know the window of the app under test");
 }
 
 const savedTabs = async (tauri: Tauri): Promise<string[]> =>
@@ -275,5 +286,38 @@ describe("the page process ends (MRK-166, MRK-300)", () => {
     // The page works: a file opens from its tree.
     await tree.getByText("guide.adoc").doubleTap();
     await expect(fileTabs(screen, "guide.adoc")).toHaveCount(1);
+
+    if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) {
+      console.warn("Not checked: a close while the app waits to load the page. It needs Hyprland.");
+      return;
+    }
+    // From here on the app waits before it loads the page: 1, 2, 4 and then 8 seconds
+    // (MRK-400). A close in that time brings the page at once, also without the tabs.
+    for (let end = 4; end <= 6; end += 1) {
+      await endPage(tauri);
+      await expect(screen.getByRole("button", "Open the unsaved text"), `end ${end}`).toBeVisible();
+    }
+    const app = appProcess();
+    const [page] = pageProcesses(app);
+    const ended = Date.now();
+    process.kill(page!, "SIGKILL");
+    await expect.poll(() => pageProcesses(app)).toEqual([]);
+    await new Promise((done) => setTimeout(done, 500));
+    closeWindow(app);
+    await expect.poll(
+      async () => {
+        try {
+          return Number(await tauri.evalJs("performance.timeOrigin")) > ended;
+        } catch {
+          return false; // no page answers yet
+        }
+      },
+      { timeout: 45_000 },
+    ).toBe(true);
+    expect(Number(await tauri.evalJs("performance.timeOrigin")) - ended).toBeLessThan(6_000);
+    await expect(notice).toBeVisible();
+    expect(await settled(() => openTabs(tauri))).toBe(0);
+    await screen.getByRole("button", "Open the unsaved text").tap();
+    await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
   });
 });

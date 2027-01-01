@@ -152,7 +152,8 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
 
 import { createFileLoader } from "./file-loader.ts";
 import { createFolder, groupUnsavedRootTabs, pathFrom, type UnsavedRootTab } from "./folder.ts";
-import { createSaveFailures, type SaveFailures } from "./save-failure.ts";
+import { createSaveFailures, folderOpenFailureText, isRefusedFolder, NO_ANSWER, type SaveFailures } from "./save-failure.ts";
+import * as m from "@markdraw/i18n";
 import { createTabActions } from "./tab-actions.ts";
 import { drawingFiles } from "../components/drawing-files.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -168,6 +169,7 @@ function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState 
   // `folder.ts` actually touches.
   return {
     paneManager,
+    withoutNavHistory: (run: () => unknown) => run(),
     get selectedRootId() { return paneManager.activePane().selectedRootId; },
     get setSelectedRootId() { return paneManager.activePane().setSelectedRootId; },
     get selectedFile() { return paneManager.activePane().selectedFile; },
@@ -631,9 +633,15 @@ describe("one file in more than one open folder", () => {
     const state = makeState(paneManager);
     const trees: string[] = [];
     state.updateRootEntries = (rootId) => { trees.push(rootId); };
-    /** The history, with an entry in each folder. */
-    let history: { path: string; rootId: string }[] = [];
-    state.moveNavHistory = (placeAfter) => { history = history.map((entry) => placeAfter(entry) ?? entry); };
+    /** The history, with an entry in each folder. The entries carry the pane of
+     *  the document they point at, as in the real stack (MRK-202). */
+    let history: { path: string; rootId: string; paneId: string }[] = [];
+    state.moveNavHistory = (placeAfter) => {
+      history = history.map((entry) => {
+        const place = placeAfter(entry);
+        return place ? { ...entry, ...place } : entry;
+      });
+    };
     const tabs: string[] = [];
     const folder = createFolder({
       rootPaths: () => roots,
@@ -656,7 +664,7 @@ describe("one file in more than one open folder", () => {
       show(rootId: string, path: string) {
         paneManager.activePane().tabs.openTab(file(path), rootId);
         flush();
-        history.push({ path, rootId });
+        history.push({ path, rootId, paneId: paneManager.activePane().paneId });
       },
       async rename(rootId: string, path: string, name: string) {
         const before = renameFileCalls.length;
@@ -3475,6 +3483,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
         carryEdit: nothing, flushEditorHistory: nothing, notePreviewFailed: nothing, notePreviewed: nothing,
         pushNavHistory: nothing, rebindReader: nothing, registerReader: nothing, rekeyEditorHistory: nothing,
         rekeyReader: nothing, transferEditorHistory: nothing, transferReader: nothing,
+        withoutNavHistory: (run: () => unknown) => run(),
         convert: async (_path: string, text: string) => ({ html: `<p>${text}</p>`, frontmatter: null, toc: null, meta: {} }),
         findEntryByPath: (path: string, rootId: string) => (disk.has(`${rootId}/${path}`) ? file(path) : null),
         roots: () => new Map(),
@@ -3492,7 +3501,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
           return "confirm";
         },
       });
-      return { actions, folder, loader, pane: paneManager.activePane() };
+      return { actions, folder, loader, pane: paneManager.activePane(), state };
     });
     await app.folder.openFolderPath("/a");
     await settle();
@@ -3564,6 +3573,34 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     read.resolve();
     await settle();
     expect(app.pane.editorContent()).toBe("plain text");
+  });
+
+  it("MRK-245 — a name that only changes its capitals keeps the dirty tab and one line in the tree", async () => {
+    const app = await openApp();
+    const rows: string[][] = [];
+    (app.state as unknown as {
+      updateRootEntries: (rootId: string, entries: FSEntry[]) => void;
+    }).updateRootEntries = (_rootId, entries) => {
+      rows.push(entries.map((entry) => entry.name));
+    };
+    await open(app, "notes.md");
+    type(app, "text of the notes, still being written");
+    expect(app.pane.savedContent()).toBe("text of the notes");
+
+    await rename(app, "notes.md", "Notes.md");
+
+    // The tab follows the new name and keeps what was typed: the rename does
+    // not reload the file over the words of the person, and the tab stays dirty.
+    expect(app.pane.selectedFile()?.path).toBe("Notes.md");
+    expect(app.pane.editorContent()).toBe("text of the notes, still being written");
+    expect(app.pane.savedContent()).toBe("text of the notes");
+    // One note on the disk, one line for it in the tree: the old name left.
+    expect(disk.has("/a/notes.md")).toBe(false);
+    expect(disk.get("/a/Notes.md")).toBe("text of the notes");
+    expect(fileMoves).toEqual([["/a/notes.md", "/a/Notes.md"]]);
+    const last = rows.at(-1);
+    expect(last).toContain("Notes.md");
+    expect(last).not.toContain("notes.md");
   });
 
   for (const error of ["stream did not contain valid UTF-8", "Permission denied (os error 13)"]) {
@@ -3692,7 +3729,7 @@ it("the MRK-170 rules hold with the build of Solid the app runs", () => {
   const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
   if (result.exitCode !== 0) console.log(output);
   expect(result.exitCode).toBe(0);
-  expect(output).toContain(" 24 pass");
+  expect(output).toContain(" 25 pass");
   expect(output).toContain(" 0 fail");
 }, 60_000);
 
@@ -4195,5 +4232,315 @@ describe("Close All keeps what is open again, and a refused close is told (MRK-1
     expect(refused).toEqual([]);
     expect(failures).toHaveLength(1);
     expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+});
+
+// MRK-397 — a folder the person chose that does not open says why, once, and
+// the screen stays as it was. The notices of the last session's gone folders
+// and of the readings the app does by itself stay quiet.
+describe("a folder that does not open says why (MRK-397)", () => {
+  const OPEN_ROOTS_KEY = "markdraw-open-roots-v1";
+
+  function setup() {
+    let roots = new Map<string, string>();
+    const paneManager = createPaneManager();
+    const pane = paneManager.panes()[0]!;
+    const state = makeState(paneManager);
+    const told: Array<{ rootId: string; error: unknown; again: boolean }> = [];
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string> | ((previous: Map<string, string>) => Map<string, string>)) => {
+        roots = typeof value === "function" ? value(roots) : value;
+        return roots;
+      }),
+      state,
+      watcher,
+      onRootOpenFailed: (error, rootId, again) => {
+        told.push({ rootId, error, again });
+      },
+    });
+    return { folder, pane, roots: () => roots, told };
+  }
+
+  /** Opens /notes for real, then points every later read at this refusal. */
+  async function openNotesThen({ folder }: { folder: ReturnType<typeof createFolder> }, refusal: unknown) {
+    readTreeFor = async () => [];
+    expect(await folder.openFolderPath("/notes")).toBe(true);
+    readTreeFor = async () => {
+      throw refusal;
+    };
+  }
+
+  const noPermission = new Error("Permission denied (os error 13)");
+  const gone = new Error("No such file or directory (os error 2)");
+
+  it("names the folder and tells the reason, once, when the chosen folder cannot be read", async () => {
+    const { folder, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await openNotesThen({ folder }, noPermission);
+    expect(await folder.openFolderPath("/work/locked")).toBe(false);
+    errSpy.mockRestore();
+
+    expect(told).toHaveLength(1);
+    expect(told[0]!.rootId).toBe("/work/locked");
+    // The reason is read from the kind of the error: the host maps it with
+    // folderOpenFailureText, and the error itself carries no person path.
+    expect(told[0]!.error).toBe(noPermission);
+  });
+
+  it("the reason comes from the kind of the error, in words that are true for a reading", () => {
+    // The code, never an English text: POSIX 13 and Windows 5 both speak of
+    // permission — and in the new words, since the save ones say "write".
+    expect(isRefusedFolder("locked", noPermission, "Linux")).toBe(true);
+    expect(isRefusedFolder(".notes", noPermission, "Linux")).toBe(true);
+    expect(isRefusedFolder("locked", "Access is denied. (os error 5)", "Windows")).toBe(true);
+    expect(isRefusedFolder("locked", gone, "Linux")).toBe(false);
+    // A file in a folder that cannot be entered is refused the same way.
+    for (const name of ["notes.md", "photo.png", "data.bin"]) expect(isRefusedFolder(name, noPermission, "Linux")).toBe(false);
+    expect(folderOpenFailureText(noPermission, "Linux")).toBe(m.folder_open_no_permission());
+    expect(folderOpenFailureText(noPermission, "Linux")).not.toBe(m.save_failed_no_permission());
+    // A disk or a network that is off answers as a folder that is gone.
+    for (const [message, platform] of [[gone, "Linux"], ["Stale file handle (os error 116)", "Linux"], ["The device is not ready. (os error 21)", "Windows"]] as const) {
+      expect(folderOpenFailureText(message, platform)).toBe(m.folder_open_missing());
+    }
+    // A reading takes no space: no word about a full disk.
+    expect(folderOpenFailureText("No space left on device (os error 28)", "Linux"))
+      .toBe(m.save_failed_other({ message: "No space left on device (os error 28)" }));
+    expect(folderOpenFailureText("Input/output error (os error 5)", "Linux"))
+      .toBe(m.save_failed_other({ message: "Input/output error (os error 5)" }));
+    expect(folderOpenFailureText(NO_ANSWER, "Linux")).toBe(m.save_failed_no_answer());
+  });
+
+  it("leaves the screen as it was: the folders that were open, the selection", async () => {
+    const { folder, pane, roots, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await openNotesThen({ folder }, noPermission);
+    const selection = pane.selectedRootId();
+    expect(selection).toBe("/notes");
+
+    expect(await folder.openFolderPath("/work/locked")).toBe(false);
+    errSpy.mockRestore();
+
+    expect([...roots().keys()]).toEqual(["/notes"]);
+    expect(pane.selectedRootId()).toBe(selection);
+    expect(told).toHaveLength(1);
+  });
+
+  it("a Refresh Workspace whose root does not answer is told once, and the list of before stays", async () => {
+    const { folder, roots, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await openNotesThen({ folder }, noPermission);
+
+    await folder.refreshAllRoots({ told: true });
+    errSpy.mockRestore();
+
+    // One notice for the whole refresh, and the tree of the root that did not
+    // answer was not rewritten: the root list is as it was. It says "could
+    // not read again", not "could not open": the folder was open.
+    expect(told).toHaveLength(1);
+    expect(told[0]!.rootId).toBe("/notes");
+    expect(told[0]!.again).toBe(true);
+    expect([...roots().keys()]).toEqual(["/notes"]);
+  });
+
+  it("the reading the app does by itself, after a change on the disk, tells nothing", async () => {
+    const { folder, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await openNotesThen({ folder }, noPermission);
+
+    // The watcher's refreshRoot is that reading (app.tsx fs-tree-change).
+    expect(await folder.refreshRoot("/notes")).toBe(false);
+    expect(await folder.refreshRoot("/notes")).toBe(false);
+    errSpy.mockRestore();
+    expect(told).toHaveLength(0);
+  });
+
+  it("the folders of the last session that are gone give no notice", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/gone", path: "/gone" },
+      { id: "/locked", path: "/locked" },
+    ]));
+    const { folder, told } = setup();
+    goneRoots = new Set(["/gone"]);
+    readTreeFor = async (path) => {
+      if (path === "/gone") throw gone;
+      throw noPermission;
+    };
+    const logSpy = spyOn(console, "warn").mockImplementation(() => {});
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    expect(await folder.restoreOpenRoots()).toEqual([]);
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+
+    // The folder that is gone and the one that is only locked: the restore of
+    // either tells the person nothing (the choice was made another day).
+    expect(told).toHaveLength(0);
+  });
+
+  it("of two folders dropped together, the good one opens and the other gets one notice", async () => {
+    const { folder, roots, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    // The drop queue opens one path after the other (dnd.ts).
+    readTreeFor = async (path) => {
+      if (path === "/locked") throw noPermission;
+      return [];
+    };
+    expect(await folder.openFolderPath("/good")).toBe(true);
+    expect(await folder.openFolderPath("/locked")).toBe(false);
+    errSpy.mockRestore();
+
+    expect([...roots().keys()]).toEqual(["/good"]);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.rootId).toBe("/locked");
+    // The folder did not open: the notice is in the words of an opening.
+    expect(told[0]!.again).toBe(false);
+  });
+
+  it("the caller that answers for the file gets no notice of the folder", async () => {
+    const { folder, roots, told } = setup();
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await openNotesThen({ folder }, noPermission);
+
+    // An outside file whose folder cannot be opened: the caller tells about
+    // the file (the batch, the drop) — the folder adds
+    // nothing. Two notices for one action is what this option exists to stop.
+    // (A folder whose name the tree lists as a file is not a folder at all:
+    // see the probe test in the callers describe below.)
+    expect(await folder.openFolderPath("/work/locked", { tell: false })).toBe(false);
+    errSpy.mockRestore();
+    expect(told).toHaveLength(0);
+    expect([...roots().keys()]).toEqual(["/notes"]);
+  });
+
+  it("a reading that fails after a newer one began tells nothing when the newest one worked", async () => {
+    const { folder, told } = setup();
+    readTreeFor = async () => [];
+    await folder.openFolderPath("/notes");
+    const first = Promise.withResolvers<unknown[]>();
+    let calls = 0;
+    readTreeFor = () => (++calls === 1 ? first.promise : Promise.resolve([]));
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    const asked = folder.refreshAllRoots({ told: true }); // the person's read parks
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newest = folder.refreshRoot("/notes"); // the app's own read overtakes
+    first.reject(gone); // the overtaken reading fails after the newer one began
+    await Promise.all([asked, newest]);
+    errSpy.mockRestore();
+
+    // The newest reading worked: what the person asked is answered — silently.
+    expect(told).toHaveLength(0);
+  });
+
+  it("a reading the person asked, overtaken by the app's failing one, tells once, in the reading's words", async () => {
+    const { folder, told } = setup();
+    readTreeFor = async () => [];
+    await folder.openFolderPath("/notes");
+    const first = Promise.withResolvers<unknown[]>();
+    let calls = 0;
+    readTreeFor = () => (++calls === 1 ? first.promise : Promise.reject(gone));
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    const asked = folder.refreshAllRoots({ told: true }); // the person's read parks
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newest = folder.refreshRoot("/notes"); // the app's own read overtakes
+    first.resolve([]); // and the person's own read even succeeds — overtaken
+    await Promise.all([asked, newest]);
+    errSpy.mockRestore();
+
+    // The newest reading — the app's — failed, and an ask was waiting: one
+    // notice, in the words of a reading that did not come again.
+    expect(told).toHaveLength(1);
+    expect(told[0]!.rootId).toBe("/notes");
+    expect(told[0]!.error).toBe(gone);
+    expect(told[0]!.again).toBe(true);
+  });
+
+  it("a reading the person asked fails first, then the app's newer one: one notice, of the newer", async () => {
+    const { folder, told } = setup();
+    readTreeFor = async () => [];
+    await folder.openFolderPath("/notes");
+    const first = Promise.withResolvers<FSEntry[]>();
+    const second = Promise.withResolvers<FSEntry[]>();
+    let calls = 0;
+    readTreeFor = () => (++calls === 1 ? first.promise : second.promise);
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+
+    const asked = folder.refreshAllRoots({ told: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const newest = folder.refreshRoot("/notes");
+    first.reject(noPermission);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(told).toHaveLength(0);
+    second.reject(gone);
+    await Promise.all([asked, newest]);
+    errSpy.mockRestore();
+
+    expect(told).toEqual([{ rootId: "/notes", error: gone, again: true }]);
+  });
+});
+
+// MRK-397 — the wiring of the notices in the app. app.tsx is not
+// mounted in Bun (same pattern as ai-tools.test.ts's source check): these read
+// the source as text, because what must hold is which CALLER asks for no notice
+// of the folder — a fact of the wiring line, not of a behavior a fake could
+// observe without mounting the app.
+describe("the callers of openFolderPath answer for themselves", () => {
+  const appSource = () => Bun.file(new URL("../app.tsx", import.meta.url)).text();
+
+  it("the callers that tell about the file or the link ask for no folder notice", async () => {
+    const source = await appSource();
+    // A link that cannot be followed: navigation.ts tells "File not found".
+    expect(source).toContain("onOpenFolder: (path) => folder.openFolderPath(path, { tell: false })");
+    // An outside file: the batch of outside files tells its refusals, once.
+    expect(source).toContain("folder.openFolderPath(dirPath, { tell: false })");
+    expect((source.match(/openFolderPath\([^)]*\{ tell: false \}/g) ?? []).length).toBe(2);
+  });
+
+  it("the callers that say nothing today keep the notice of the folder", async () => {
+    const source = await appSource();
+    // The outside probe: the refusal path with no batch answer for it — the
+    // notice of the workspace code is the one notice; the probe answers "told".
+    expect(source).toContain('(await folder.openFolderPath(normalized)) || "told"');
+    // A recent FOLDER: nothing else says it did not open.
+    expect(source).toContain("const opened = await folder.openFolderPath(path);");
+    // Nor that a recent FILE did not open because of its folder.
+    expect(source).toContain("const opened = await folder.openFolderPath(recentFile.rootPath);");
+    // The e2e and command-line seam opens a folder the person asked for.
+    expect(source).toContain("openFolder: folder.openFolderPath,");
+  });
+
+  it("the drop of a file asks the parent folder for no notice", async () => {
+    // dnd.ts is behaviorally covered in dnd.test.ts; this pins the call site
+    // where the file branch answers for the file with its own toast.
+    const dndSource = await Bun.file(new URL("./dnd.ts", import.meta.url)).text();
+    expect(dndSource).toContain("addRoot(parentDir, { tell: false })");
+  });
+
+  it("a probe refused for permission asks the name before it is a folder", async () => {
+    expect(await appSource()).toContain('probe === null || isRefusedFolder(normalized.slice(normalized.lastIndexOf("/") + 1), probe, navigator.platform)');
+  });
+
+  it("each way that the person has to read the folders again asks for the notice, and the notice says the reason", async () => {
+    const source = await appSource();
+    // The command, the option of the command, and the two options of the tree.
+    expect(source).toContain("void folder.refreshAllRoots({ told: true });");
+    expect(source.match(/refreshAllRoots\(\{ (?:includeHiddenEntries|respectGitignore), told: true \}\)/g)).toHaveLength(3);
+    expect(source.match(/refreshAllRoots\(/g)).toHaveLength(4);
+    expect(source).toContain("description: folderOpenFailureText(error, navigator.platform),");
+  });
+
+  it("an open folder that cannot be read again says it in the words of a reading", async () => {
+    // app.tsx chooses the words by the `again` the folder code passes.
+    expect(await appSource()).toMatch(/title:\s*again\s*\n?\s*\?\s*m\.folder_read_again_failed\(\{ name: folder\.getPathName\(rootId\) \}\)\s*\n?\s*:\s*m\.folder_open_failed\(/);
+    // The three languages own the text; the opening one stays for openings.
+    expect(m.folder_read_again_failed({ name: "notes" })).toContain("notes");
+    for (const locale of ["en", "es", "pt-BR"]) {
+      const messages = JSON.parse(
+        await Bun.file(new URL(`../../../../packages/i18n/messages/${locale}.json`, import.meta.url)).text(),
+      ) as Record<string, string>;
+      expect(messages.folder_read_again_failed).toContain("{name}");
+      expect(messages.folder_read_again_failed).not.toBe(messages.folder_open_failed);
+    }
   });
 });

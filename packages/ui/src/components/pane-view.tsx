@@ -16,8 +16,9 @@ import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
 import type { FocusablePane } from "./pane-focus.ts";
-import { moveFocus } from "./palette-focus.tsx";
+import { moveFocus, viewerOnScreen } from "./palette-focus.tsx";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
+import type { FindInFilesJump } from "../composables/create-search-state.ts";
 import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
@@ -203,13 +204,14 @@ export function PaneView(props: PaneViewProps) {
     selectionAnchor?: (info: NonNullable<ReturnType<AppState["selectionPopover"]>>) => SelectionAnchor | null;
   };
   let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
-  const onSelectionPopover = (info: typeof shownSelection, from: "editor" | "preview") => {
+  const onSelectionPopover = (raw: typeof shownSelection, from: "editor" | "preview") => {
     const current = untrack(s.selectionPopover);
     // A pane no longer in use takes away only the button of its own text. The
     // manager knows which one is in use; `isActive` is false with one pane alone.
     const isInUse = untrack(() => s.paneManager.activePane() === pane());
-    if (info) {
+    if (raw) {
       if (!isInUse) return;
+      const info = { ...raw, doc: s.selectionDocOf(pane()) };
       shownSelection = info;
       // Another pane can have shown its own after this one.
       (pane() as PaneWithAnchor).selectionAnchor = (at) => at !== info ? null
@@ -289,6 +291,16 @@ export function PaneView(props: PaneViewProps) {
     });
   }
   const isReading = () => pane().loading() || !!pane().tabs.getActiveTab?.()?.needsLoad;
+  /** What the area of the document says it shows: the file's name, or that the
+   *  pane is empty. The `document` role is only on what takes the keyboard, so
+   *  a screen reader says the name once. */
+  function documentLabel(): string {
+    return pane().selectedFile()?.name ?? (useLocale(), m.pane_document_empty());
+  }
+  /** With a text preview in the pane, its scroll container (`.content`) is
+   *  what takes the keyboard; without one, it is `.content-panels` itself. */
+  const hasTextPreview = () =>
+    !isMedia() && !isExcalidraw() && !isUnsupported() && editorMode() !== "edit";
   /** The keyboard came while the document was still on its way. */
   let focusWaits = false;
   /** Where the keyboard goes in this pane: the editor on the screen, else the
@@ -304,7 +316,6 @@ export function PaneView(props: PaneViewProps) {
     const text = previewPanelRef?.isConnected ? previewPanelRef.querySelector<HTMLElement>(".content") : null;
     const target = text ?? contentPanelsRef;
     target.tabIndex = -1;
-    target.style.outline = "none"; // the active pane has its own mark
     return target;
   }
   (pane() as FocusablePane).focusTarget = focusTarget;
@@ -519,16 +530,26 @@ export function PaneView(props: PaneViewProps) {
     },
   );
 
+  /** Whether the Ctrl+F pressed now is of this pane (MRK-73): the focus is on
+   *  its preview, or it is on no panel and this is the pane in use. Not while
+   *  a viewer is open: its field would take the keyboard from behind it. */
+  const previewFindMine = () => {
+    if (viewerOnScreen()) return false;
+    const active = document.activeElement;
+    if (active && previewPanelRef?.contains(active)) return true;
+    return s.paneManager.activePane() === pane();
+  };
+
   /** Escape closes the find bar of the preview from anywhere in this pane, and
-   *  not only from its field (MRK-77). */
+   *  not only from its field (MRK-77). The bar is of this pane (MRK-73). */
   function closeFindOnEscape(e: KeyboardEvent) {
-    if (!s.previewSearchOpen()) return;
-    // Another pane or mode can have the bar open when this one does not show it.
+    if (!pane().previewSearch.open()) return;
+    // Another mode can have the bar closed while this pane still shows it.
     if (!previewPanelRef?.isConnected || !findInApp(previewPanelRef, ".search-overlay-preview")) return;
     const target = e.target instanceof Element ? e.target : null;
     if (target && paneRef?.contains(target)) {
       // The bar of the editor has its own Escape.
-      if (s.editorSearchOpen() && closestInApp(target, ".editor-panel")) return;
+      if (pane().editorSearch.open() && closestInApp(target, ".editor-panel")) return;
     } else {
       // A click on the text of a document leaves the focus on no element: the
       // key is of the pane in use.
@@ -539,7 +560,7 @@ export function PaneView(props: PaneViewProps) {
     // A viewer can still be on its way to the focus.
     if (findInApp(document, '[aria-modal="true"]')) return;
     e.preventDefault();
-    s.setPreviewSearchOpen(false);
+    pane().previewSearch.setOpen(false);
   }
   onSettled(() => onEscapeLeft(closeFindOnEscape));
 
@@ -666,6 +687,43 @@ export function PaneView(props: PaneViewProps) {
     setEditorScrollToLineVersion((v) => v + 1);
   };
 
+  // A result of "Search in files…" chosen for a document this pane is opening
+  // in Preview (MRK-419). The jump waits for that document's page in `<Preview>`
+  // — the same way a heading jump waits — and this owner signal lives only
+  // until it is applied or the document it belongs to is not the one on the
+  // screen anymore.
+  const [pendingFindJump, setPendingFindJump] = createSignal<FindInFilesJump | null>(null);
+  (pane() as PaneStore & {
+    setFindInFilesJump?: (jump: FindInFilesJump) => void;
+  }).setFindInFilesJump = (jump) => {
+    // A file the preview does not render as text (an image, a PDF, a drawing,
+    // an HTML page) opens without a bar (MRK-419 S8).
+    if (fileKind(jump.path) !== "document") return;
+    setPendingFindJump(jump);
+  };
+  // The jump is of the document it was asked for. While that one is still on
+  // its way, another becoming the document on the screen takes the jump out:
+  // it must never be paid by the file that came in between. And a jump whose
+  // tab closed has nothing left to wait for.
+  createEffect(
+    () => {
+      const jump = pendingFindJump();
+      if (!jump) return null;
+      return {
+        jump,
+        file: pane().selectedFile(),
+        rootId: docRootId(),
+        hasTab: pane().tabs.tabs().some((tab) => tab.rootId === jump.rootId && tab.filePath === jump.path),
+      };
+    },
+    (place) => {
+      if (!place) return;
+      const { jump, file, rootId, hasTab } = place;
+      if (file && (file.path !== jump.path || rootId !== jump.rootId)) setPendingFindJump(null);
+      else if (!file && !hasTab) setPendingFindJump(null);
+    },
+  );
+
   function defaultContent() {
     return (
       <Show
@@ -693,7 +751,7 @@ export function PaneView(props: PaneViewProps) {
           when={isHtml()}
           fallback={
         <Preview
-          findTrigger={s.previewFindTrigger()}
+          findTrigger={pane().previewSearch.trigger()}
           html={pane().html()}
           frontmatter={pane().frontmatter()}
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
@@ -701,7 +759,7 @@ export function PaneView(props: PaneViewProps) {
           loading={pane().loading()}
           search={pane().previewSearch}
           imageSizes={pane().imageSizes}
-          searchOpen={s.previewSearchOpen()}
+          searchOpen={pane().previewSearch.open()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}
           syncScrollTargetVersion={previewSyncTargetVersion()}
@@ -717,6 +775,13 @@ export function PaneView(props: PaneViewProps) {
           pendingFragment={pendingFragment()}
           pendingHeadingText={s.pendingHeadingText()}
           onHeadingHandled={() => s.setPendingHeadingText(null)}
+          pendingFindJump={pendingFindJump()}
+          currentRootId={docRootId()}
+          sourceText={pane().editorContent()}
+          onFindJumpHandled={() => setPendingFindJump(null)}
+          onFindJumpDiscarded={(jump) => {
+            if (untrack(pendingFindJump) === jump) setPendingFindJump(null);
+          }}
           onHeadingDiscarded={(heading) => {
             if (untrack(s.pendingHeadingText) === heading) s.setPendingHeadingText(null);
           }}
@@ -749,7 +814,8 @@ export function PaneView(props: PaneViewProps) {
           }}
           onOpenExternal={props.onOpenExternal}
           onOpenInDefaultApp={(path) => void props.onOpenInDefaultApp?.(path, docRootId() ?? undefined)}
-          onSearchOpenChange={s.setPreviewSearchOpen}
+          onSearchOpenChange={pane().previewSearch.setOpen}
+          ownsFind={previewFindMine}
           onSelectionPopover={(info) => onSelectionPopover(info, "preview")}
           onTocChange={(has) => s.setHasToc(has)}
         />
@@ -862,7 +928,13 @@ export function PaneView(props: PaneViewProps) {
           <PaneNotice notice={shown()} announce={announcesNotice()} onFocusLost={focusText} />
         )}
       </Show>
-      <div class="content-panels" ref={contentPanelsRef}>
+      <div
+        class="content-panels"
+        ref={contentPanelsRef}
+        role={hasTextPreview() ? undefined : "document"}
+        aria-label={hasTextPreview() ? undefined : (useLocale(), documentLabel())}
+        tabindex={hasTextPreview() ? undefined : -1}
+      >
         <Show when={isExcalidraw()}>
           <div class="preview-panel">
             {renderDrawing(pane().selectedFile()!, docRootId()!)}
@@ -945,8 +1017,8 @@ export function PaneView(props: PaneViewProps) {
                 syncScroll={s.syncScroll()}
                 wrapText={s.wrapText()}
                 onRedo={() => setEditorRedoTrigger((value) => value + 1)}
-                searchOpen={s.editorSearchOpen()}
-                onToggleFind={() => s.setEditorSearchOpen((value) => !value)}
+                searchOpen={pane().editorSearch.open()}
+                onToggleFind={() => pane().editorSearch.setOpen((value) => !value)}
                 onUndo={() => setEditorUndoTrigger((value) => value + 1)}
                 onIndentChange={(mode, size) => {
                   s.handleIndentModeChange(mode);
@@ -965,7 +1037,7 @@ export function PaneView(props: PaneViewProps) {
               history={editorHistory}
               darkMode={s.darkMode()}
               fileName={pane().selectedFile()?.name}
-              findTrigger={s.editorFindTrigger()}
+              findTrigger={pane().editorSearch.trigger()}
               indentMode={s.indentMode()}
               indentSize={s.indentSize()}
               showInvisibles={s.showInvisibles()}
@@ -985,7 +1057,7 @@ export function PaneView(props: PaneViewProps) {
               onSelectionPopover={(info) => onSelectionPopover(info, "editor")}
               redoTrigger={editorRedoTrigger()}
               search={pane().editorSearch}
-              searchOpen={s.editorSearchOpen()}
+              searchOpen={pane().editorSearch.open()}
               undoTrigger={editorUndoTrigger()}
               onScrollRatioChange={(ratio) => {
                 if (!syncScrollActive()) return;
@@ -1018,7 +1090,7 @@ export function PaneView(props: PaneViewProps) {
                 setCanUndo(historyState.canUndo);
                 setCanRedo(historyState.canRedo);
               }}
-              onSearchOpenChange={s.setEditorSearchOpen}
+              onSearchOpenChange={pane().editorSearch.setOpen}
             />
           </div>
         </Show>
@@ -1044,9 +1116,9 @@ export function PaneView(props: PaneViewProps) {
                 fontFamilies={s.FontFamilies}
                 fontPrefs={s.fontPrefs()}
                 fontSizes={s.FontSizes}
-                onFind={s.triggerPreviewFind}
-                searchOpen={s.previewSearchOpen()}
-                onToggleFind={() => s.setPreviewSearchOpen((value) => !value)}
+                onFind={pane().previewSearch.request}
+                searchOpen={pane().previewSearch.open()}
+                onToggleFind={() => pane().previewSearch.setOpen((value) => !value)}
                 onFontPrefsChange={s.handleFontPrefsChange}
                 onToggleAutoRefresh={() => s.setAutoRefresh((v) => !v)}
                 tableWrap={pane().tableWrap()}
@@ -1061,7 +1133,12 @@ export function PaneView(props: PaneViewProps) {
                 }}
               />
             </Show>
-            <div class="content">
+            <div
+              class="content"
+              role="document"
+              aria-label={(useLocale(), documentLabel())}
+              tabindex={-1}
+            >
               {props.contentWrapper
                 ? props.contentWrapper(defaultContent())
                 : defaultContent()}

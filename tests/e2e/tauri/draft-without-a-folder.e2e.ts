@@ -89,7 +89,7 @@ describe("a draft without a folder (MRK-276)", () => {
       await screen.getByRole("button", /split editor/i).tap();
       await expect
         .poll(async () => (await readPanes(tauri)).map(({ tabs }) => tabs), { timeout: 10_000 })
-        .toEqual([["notes.md"], []]);
+        .toEqual([["notes.md"], ["notes.md"]]);
 
       await nav.press("Control+Shift+p");
       const palette = screen.getByPlaceholder("Type a command…");
@@ -100,9 +100,9 @@ describe("a draft without a folder (MRK-276)", () => {
       await expect
         .poll(async () => (await readPanes(tauri))[1]?.editor, { timeout: 10_000 })
         .toBe("");
-      const draftName = (await readPanes(tauri))[1]!.tabs[0]!;
+      const draftName = (await readPanes(tauri))[1]!.tabs[1]!;
       expect(draftName).toMatch(/^Untitled-\d+\.md$/);
-      // The first textbox is the sidebar filter; pane 1 is in Preview.
+      // The first textbox is the sidebar filter; both notes.md tabs are in Preview.
       await screen.getByRole("textbox").nth(1).pressSequentially(TYPED);
       await expect
         .poll(async () => (await readPanes(tauri))[1]?.editor, { timeout: 10_000 })

@@ -519,10 +519,12 @@ export function createFileLoader(deps: FileLoaderDeps) {
 
     if (pushHistory) {
       // Nav stack lives on AppState (global) — same handler whether
-      // we're pinning the pane or not.
+      // we're pinning the pane or not. The entry keeps the pane the
+      // document opened in (MRK-202).
       state.pushNavHistory({
         entry,
         rootId: targetRootId!,
+        paneId: targetPane.paneId,
       });
     }
 
