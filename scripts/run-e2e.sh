@@ -347,6 +347,11 @@ cleanup() {
       fi
     fi
   fi
+  # A search index for each folder that a test opened: nobody opens them again.
+  # Not when this run started no app: the one that runs uses them.
+  if [ -n "$DEV_PID" ] && [ "$teardown_failed" = 0 ]; then
+    rm -rf "${XDG_DATA_HOME:-${HOME:?}/.local/share}/app.markdraw-e2e/ai-index"
+  fi
   if [ "${E2E_KEEP_LOGS:-0}" != "1" ]; then
     rm -rf "$LOG_DIR"
   else

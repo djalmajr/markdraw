@@ -2372,6 +2372,14 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
     }
 }
 
+/// The name that the desktop knows the windows by: the one of the program for the app
+/// that people install, and another one for the builds of development and of the tests,
+/// which are another app in the dock.
+#[cfg(target_os = "linux")]
+fn program_name(identifier: &str) -> &str {
+    identifier.strip_prefix("app.").unwrap_or(identifier)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -2713,7 +2721,11 @@ pub fn run() {
         .build({
             let mut context = tauri_context();
             #[cfg(target_os = "linux")]
-            disable_main_window_native_drag_drop(context.config_mut());
+            {
+                disable_main_window_native_drag_drop(context.config_mut());
+                // Before GTK starts: the windows take it as their class.
+                gtk::glib::set_prgname(Some(program_name(&context.config().identifier)));
+            }
             context
         })
         .expect("error while building tauri application");
@@ -2850,6 +2862,18 @@ mod tests {
     /// any future window must keep the native behaviour it was configured
     /// with. The window labels come from `WindowConfig::label`, whose default
     /// is "main" (tauri-utils config).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_installed_app_has_the_name_of_the_program() {
+        let name_in = |settings: &str| {
+            let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+            super::program_name(settings["identifier"].as_str().unwrap()).to_owned()
+        };
+        assert_eq!(name_in(include_str!("../tauri.conf.json")), env!("CARGO_PKG_NAME"));
+        assert_eq!(name_in(include_str!("../tauri.dev.conf.json")), "markdraw-dev");
+        assert_eq!(name_in(include_str!("../tauri.e2e.conf.json")), "markdraw-e2e");
+    }
+
     // Linux only: so is the switch (`disable_main_window_native_drag_drop`).
     #[cfg(target_os = "linux")]
     #[test]
