@@ -306,6 +306,11 @@ impl PageEnds {
         self.state().dead
     }
 
+    /// Whether the last end asked for a page without the tabs.
+    pub fn opens_safe(&self) -> bool {
+        self.state().rule.safe.is_some()
+    }
+
     /// The load that the last end asked for, for `wants_load` after its wait.
     pub fn turn(&self) -> u64 {
         self.state().turn
@@ -361,12 +366,22 @@ impl PageEnds {
     }
 }
 
-/// Loads the page that a close brings back, which asks about its text as usual.
+/// Loads the page that a close brings back, which asks about its text as usual. It
+/// opens without the tabs when the load whose place it takes was to do so: one of them
+/// may be what ends the page.
 pub fn load_for_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
-    if let Some(window) = app.get_webview_window("main") {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !app.state::<PageEnds>().opens_safe() {
         let _ = window.reload();
+        return;
     }
+    #[cfg(target_os = "linux")]
+    crate::page_ends::open_safe(&window);
+    #[cfg(not(target_os = "linux"))]
+    load_again(window.as_ref(), true);
 }
 
 struct Texts {
@@ -670,6 +685,24 @@ mod tests {
         assert!(!ends.is_dead());
         assert!(ends.ended(false, at(11)).is_some());
         assert_eq!(ends.close_decision(true, at(11)), CloseDecision::BringBack);
+    }
+
+    #[test]
+    fn a_close_opens_the_page_as_the_last_end_asked() {
+        let ends = PageEnds::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        // Each end, and whether the page that comes next has no tabs.
+        for (second, safe) in [(0, false), (1, false), (2, true), (3, true), (80, false)] {
+            assert_eq!(ends.ended(false, at(second)).unwrap().safe, safe);
+            assert_eq!(ends.opens_safe(), safe, "{second} s");
+            assert_eq!(
+                ends.close_decision(true, at(second)),
+                CloseDecision::BringBack
+            );
+            assert_eq!(ends.opens_safe(), safe, "{second} s, after the close");
+            ends.page_back();
+        }
     }
 
     /// A window with kept text whose page did not come back, with the question open.

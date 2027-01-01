@@ -41,11 +41,33 @@ pub fn watch<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     window.with_webview(move |platform| connect(&platform.inner(), address, ends))
 }
 
+thread_local! {
+    /// `SAFE_OPENING`. One script: only the one that was added can be taken away. The
+    /// page lives on one thread, the one of GTK.
+    static MARK: UserScript = UserScript::new(
+        SAFE_OPENING,
+        UserContentInjectedFrames::TopFrame,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+}
+
+/// Loads the page of `window` again, without the tabs.
+pub fn open_safe<R: Runtime>(window: &WebviewWindow<R>) {
+    let opened = window.url().and_then(|address| {
+        window.with_webview(move |platform| open(&platform.inner(), &address, true))
+    });
+    if let Err(error) = opened {
+        crate::warning::warn(format!("The page did not come back: {error}"));
+    }
+}
+
 /// Loads the page again with nothing new in the history: with an entry of the
 /// dead page there, the Back button of a mouse would load the whole app.
-fn open(view: &WebView, address: &Url, safe: Option<&UserScript>) {
-    if let (Some(mark), Some(scripts)) = (safe, view.user_content_manager()) {
-        scripts.add_script(mark);
+fn open(view: &WebView, address: &Url, safe: bool) {
+    if let (true, Some(scripts)) = (safe, view.user_content_manager()) {
+        MARK.with(|mark| scripts.add_script(mark));
     }
     let shown = view
         .back_forward_list()
@@ -59,19 +81,11 @@ fn open(view: &WebView, address: &Url, safe: Option<&UserScript>) {
 }
 
 fn connect(view: &WebView, address: Url, ends: PageEnds) {
-    let mark = UserScript::new(
-        SAFE_OPENING,
-        UserContentInjectedFrames::TopFrame,
-        UserScriptInjectionTime::Start,
-        &[],
-        &[],
-    );
-    // For that page only: a later one is a usual one.
-    let used = mark.clone();
-    view.connect_load_changed(move |view, event| {
+    // The mark is for that page only: a later one is a usual one.
+    view.connect_load_changed(|view, event| {
         if event == LoadEvent::Finished {
             if let Some(scripts) = view.user_content_manager() {
-                scripts.remove_script(&used);
+                MARK.with(|mark| scripts.remove_script(mark));
             }
         }
     });
@@ -86,7 +100,6 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
             return;
         };
         let turn = ends.turn();
-        let mark = safe.then(|| mark.clone());
         let (view, ends, address) = (view.downgrade(), ends.clone(), address.clone());
         // Out of the signal, which WebKit sends while it still cleans up.
         glib::timeout_add_local_once(wait, move || {
@@ -94,7 +107,7 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
                 return;
             }
             if let Some(view) = view.upgrade() {
-                open(&view, &address, mark.as_ref());
+                open(&view, &address, safe);
             }
         });
     });
@@ -319,6 +332,42 @@ pub(crate) mod tests {
             // The mark was for that page only.
             page.view.reload();
             page.until("no reload", || page.loads.get() == 5);
+            page.until("not usual", || {
+                page.view
+                    .title()
+                    .is_some_and(|title| title.starts_with("usual "))
+            });
+        });
+    }
+
+    /// The fourth end waits a second for its load. A close in that second loads the page
+    /// at once, also without the tabs, and the load that waited does not come.
+    #[test]
+    #[ignore = "requires a display"]
+    fn a_close_while_the_load_waits_opens_without_the_tabs() {
+        in_its_own_program(|| {
+            let page = Page::new(APP);
+            page.view.load_uri("tauri://localhost");
+            page.says(1);
+            three_ends(&page, |_| {});
+            page.script("document.title = ''");
+            page.until("the old title", || {
+                page.view.title().is_none_or(|title| title.is_empty())
+            });
+            page.end();
+            page.until("no end", || page.ends.is_dead());
+            assert_eq!(
+                page.ends.close_decision(true, Instant::now()),
+                crate::page_rule::CloseDecision::BringBack
+            );
+            let address = "tauri://localhost".parse().unwrap();
+            open(&page.view, &address, page.ends.opens_safe());
+            assert!(page.says(5).starts_with("safe "));
+            page.wait(1_500);
+            assert_eq!(page.loads.get(), 5);
+            // The mark was for that page only.
+            page.view.reload();
+            page.until("no reload", || page.loads.get() == 6);
             page.until("not usual", || {
                 page.view
                     .title()
