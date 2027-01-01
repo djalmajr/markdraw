@@ -162,6 +162,11 @@ jobs:
         shell: bash
         run: bun tests/e2e/mac/panes.ts apps/desktop/src-tauri/target/debug/markdraw
 
+      - name: Another page never takes the place of the app
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/stays-in-the-app.ts apps/desktop/src-tauri/target/debug/markdraw
+
       - name: Export of an .html page on the paper
         if: always()
         shell: bash

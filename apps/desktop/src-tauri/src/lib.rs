@@ -145,6 +145,8 @@ use files_to_open::{FilesToOpen, SentFile};
 #[cfg(target_os = "linux")]
 mod linux_quit;
 #[cfg(target_os = "macos")]
+mod mac_navigation;
+#[cfg(target_os = "macos")]
 mod mac_quit;
 mod system_quit;
 #[cfg(windows)]
