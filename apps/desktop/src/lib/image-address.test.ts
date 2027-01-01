@@ -225,6 +225,9 @@ describe("imageAddress", () => {
     ["![a](\\img\\a.png)", "img/a.png"],
     ["image::img\\a.png[]", "docs/img/a.png"],
     ["![a](50%5c.png)", "docs/50%5c.png"],
+    ["![a](.assets\\a.png)", "docs/.assets/a.png"],
+    // The language takes the bar before a sign: the guide says so.
+    ["![a](img\\_a.png)", "docs/img_a.png"],
   ])("on Windows %s is the file %s", async (source, file) => {
     system("Win32", "windows");
     const { left } = twoPanes();

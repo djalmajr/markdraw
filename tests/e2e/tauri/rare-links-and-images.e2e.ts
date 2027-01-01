@@ -38,7 +38,7 @@ const test = base.extend<{ wsRoot: string }>({
       write("50%5c.png", picture(33));
       write("50%2f.png", picture(34));
       write("dots.md", "# Dots\n\n![a](.assets/a.png)\n\n![b](notes/.img/b.png)\n");
-      write("rare.md", `# Rare\n\n![a](50%5c.png)\n\n![b](50%2f.png)\n${process.platform === "win32" ? "\n![c](notes\\.img\\b.png)\n" : "\n![c](a:b.png)\n"}`);
+      write("rare.md", `# Rare\n\n![a](50%5c.png)\n\n![b](50%2f.png)\n${process.platform === "win32" ? "\n![c](.assets\\a.png)\n" : "\n![c](a:b.png)\n"}`);
       if (process.platform !== "win32") write("a:b.png", picture(35));
       write("sizes.md", "Words.\n\n# Sizes\n\n![one](.assets/a.png)\n\n![two](.assets/a.png)\n");
       write("dots.html", `<!doctype html><h1>Dots page</h1><img src=".assets/a.png"><img src="notes/.img/b.png">${TELL}`);
@@ -78,7 +78,7 @@ describe("links and images that did not work (MRK-332)", () => {
     await nav.getByText("dots.md", { exact: true }).tap();
     await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots", widths: [31, 32] });
     await nav.getByText("rare.md", { exact: true }).tap();
-    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Rare", widths: process.platform === "win32" ? [33, 34, 32] : [33, 34, 35] });
+    await expect.poll(() => shown(tauri), { timeout: 20_000 }).toMatchObject({ title: "Rare", widths: process.platform === "win32" ? [33, 34, 31] : [33, 34, 35] });
     await nav.getByText("dots.html", { exact: true }).tap();
     await expect.poll(() => page(tauri), { timeout: 20_000 }).toMatchObject({ title: "Dots page", widths: [31, 32] });
   });
