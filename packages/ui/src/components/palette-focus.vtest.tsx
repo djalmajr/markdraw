@@ -15,6 +15,7 @@ import { UpdateAvailableDialog } from "./update-available-dialog.tsx";
 import { SettingsDialog } from "./settings-dialog.tsx";
 import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
 import { ANSWERS_BEHIND_THE_VIEWER } from "./palette-focus.tsx";
+import { pressFrame } from "../lib/frame-press.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -473,6 +474,28 @@ describe("the sign of the focus", () => {
       expect(document.activeElement).toBe(target);
       expect(shown()).toEqual([]);
     }
+  });
+
+  it("a press inside a drawing or a page of HTML takes it away too", () => {
+    app({ editor: false });
+    const target = area();
+    const manager = { panes: () => [{ focusTarget: () => target }], setActivePane: () => {} } as unknown as PaneManager;
+    const frame = document.querySelector(".content-panels")!.appendChild(document.createElement("iframe"));
+    fireEvent.keyDown(target, { key: "Control" });
+    focusPane(manager, 0);
+    expect(shown()).toEqual(["content-panels"]);
+    pressFrame(frame);
+    expect(shown()).toEqual([]);
+    target.blur();
+    focusPane(manager, 0);
+    expect(shown()).toEqual([]);
+  });
+
+  it("is a layer that takes no click, and is not drawn on paper", () => {
+    const sign = css.match(/\n@media screen \{\n([^]*?)\n\}\n/)?.[1];
+    expect(sign?.match(/data-keyboard-focus/g)).toHaveLength(css.match(/data-keyboard-focus/g)!.length);
+    const layer = sign!.match(/::after \{([^}]*)\}/)![1]!;
+    for (const line of ["position: absolute;", "inset: 0;", "pointer-events: none;"]) expect(layer).toContain(line);
   });
 
   it("an empty pane shows it too, and not when the keyboard is elsewhere", () => {

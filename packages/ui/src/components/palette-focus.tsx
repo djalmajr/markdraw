@@ -28,10 +28,13 @@ const KEYBOARD_FOCUS = "data-keyboard-focus";
 let byKeyboard = false;
 if (typeof window !== "undefined") {
   window.addEventListener("keydown", () => { byKeyboard = true; }, true);
-  window.addEventListener("pointerdown", () => {
+  const pressed = () => {
     byKeyboard = false;
     for (const el of document.querySelectorAll(`[${KEYBOARD_FOCUS}]`)) el.removeAttribute(KEYBOARD_FOCUS);
-  }, true);
+  };
+  window.addEventListener("pointerdown", pressed, true);
+  // A press inside a drawing or a page of HTML comes as this one (`pressFrame`).
+  window.addEventListener("mousedown", pressed, true);
 }
 
 /** Gives the focus without a scroll. The style shows it where the keyboard brought
