@@ -816,11 +816,9 @@ export function AppShell(props: AppShellProps) {
     props.onFindInFilesClose?.();
   }
 
-  // The right panel lives inside @dnd-kit's <DragDropProvider>, whose internal
-  // re-render re-evaluates its children — an inline <TocPanel/> would be rebuilt
-  // there, leaking a second, detached panel (and its AiPanel) whose effects keep
-  // running. Memoizing it returns the SAME instance across those re-renders.
-  const rightPanelToc = createMemo(() => (
+  // Called once, inside the provider of its drags: a tab made anywhere else finds
+  // no manager, and nothing says that it cannot be dragged (MRK-428).
+  const rightPanelToc = () => (
     <TocPanel
       tocVisible={s.tocVisible()}
       hasRoot={!!props.hasRoot}
@@ -918,7 +916,7 @@ export function AppShell(props: AppShellProps) {
         />
       }
     />
-  ));
+  );
 
   return (
     <AppProvider state={props.state}>
