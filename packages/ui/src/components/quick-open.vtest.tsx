@@ -237,6 +237,50 @@ describe("QuickOpen", () => {
   });
 });
 
+// MRK-95 (QO0): a row matched through its path must not repeat the file name
+// in its meta suffix — every row shows the folder alone, whatever matched.
+describe("Quick Open row meta stays folder-only on a path match (MRK-95)", () => {
+  const FILES = [
+    f("r1", "alpha", "partials/intro.adoc"),
+    f("r1", "alpha", "src/guide.adoc"),
+  ];
+
+  function metaOf(name: string): Element {
+    const row = screen.getAllByRole("option").find((el) =>
+      el.querySelector(".quick-open-row-name")?.textContent === name,
+    )!;
+    const meta = row.querySelector(".quick-open-row-meta");
+    expect(meta).not.toBeNull();
+    return meta!;
+  }
+
+  it("the meta suffix of every row is the folder alone, with the matched folder letters marked", () => {
+    render(() => (
+      <QuickOpen open files={FILES} onSelect={() => {}} onClose={() => {}} />
+    ));
+    // Control: with no query the suffix is already folder-only.
+    expect(metaOf("intro.adoc").textContent).toBe("alpha·partials");
+
+    const input = screen.getByPlaceholderText(/Type a file name/i) as HTMLInputElement;
+    // "s" hits both paths (partials, src) and neither basename.
+    fireEvent.input(input, { target: { value: "s" } });
+    flush();
+
+    // Obligation: the suffix never repeats the basename, whatever row or match.
+    expect(metaOf("intro.adoc").textContent).toBe("alpha·partials");
+    expect(metaOf("guide.adoc").textContent).toBe("alpha·src");
+    // One piece in the row, which puts a space between its pieces.
+    expect(metaOf("intro.adoc").children).toHaveLength(3);
+    // The letters that matched in the folder stay marked.
+    const introMarks = metaOf("intro.adoc").querySelectorAll("mark.quick-open-hit");
+    expect(introMarks).toHaveLength(1);
+    expect(introMarks[0]?.textContent).toBe("s");
+    const guideMarks = metaOf("guide.adoc").querySelectorAll("mark.quick-open-hit");
+    expect(guideMarks).toHaveLength(1);
+    expect(guideMarks[0]?.textContent).toBe("s");
+  });
+});
+
 // MRK-96 (Q5): the Quick Open file source honours the tree's "Show All
 // Files" preference — with it off, only the file types the tree shows are
 // listed (bugbash QO4). These mount the real AppShell so the test walks the

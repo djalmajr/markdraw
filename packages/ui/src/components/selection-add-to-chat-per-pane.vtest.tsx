@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { EditorMode, PaneStore } from "../composables/create-pane-store.ts";
 import { createAppState, type AppState } from "../composables/create-app-state.ts";
+import { buildContextPreamble } from "../composables/ai-context.ts";
 import { AppShell } from "./app-shell.tsx";
 
 // happy-dom dispatches `selectionchange` inside the change of the selection; a
@@ -214,5 +215,48 @@ describe("Add to chat names the document of the selection (MRK-410)", () => {
     expect(item!.label).toBe("selection:1-1");
     expect(item!.path).toBeUndefined();
     expect(item!.rootId).toBeUndefined();
+  });
+});
+
+// MRK-121-9: a piece taken from a tab without a name is the text itself. It
+// stays in the conversation when that tab closes, and the sent message carries
+// it as a nameless piece, with no file to point at.
+describe("the piece of a draft tab that closes (MRK-121-9)", () => {
+  it("survives the close and rides the message as the text of a nameless piece", async () => {
+    const { state, manager } = await mount();
+    const pane = manager.panes()[0]!;
+    // The "+" draft tab: an open tab with no file behind it, as the host
+    // opens it — content of its own, no file selected.
+    pane.tabs.openTab({ name: "", path: "", kind: "file" }, "/vault");
+    pane.setSelectedFile(null);
+    pane.setEditorContent("held words in the draft");
+    pane.setSavedContent("held words in the draft");
+    flush();
+    // The popover capture of the draft, as the editor takes it (MRK-410),
+    // answered by the real popover handler.
+    const doc = state.selectionDocOf(pane);
+    state.setSelectionPopover({ from: 0, to: 10, text: "held words", left: 1, bottom: 2, doc });
+    // The browser build stages signal writes until flush.
+    flush();
+    state.addSelectionContextFromPopover();
+    flush();
+    expect(state.selectionPopover(), "the answer clears the popover").toBeNull();
+    const item = chip(state);
+    expect(item, "the click answers").toBeDefined();
+    expect(item!.content).toBe("held words");
+    expect(item!.path).toBeUndefined();
+
+    // The draft tab closes. The piece stays in the conversation: it is the
+    // text that was selected, not a pointer to the tab.
+    pane.tabs.closeTab(pane.tabs.activeTabId()!);
+    flush();
+    expect(chip(state)?.content).toBe("held words");
+
+    // What the send attaches (create-app-state.ts:1546): the captured text
+    // under a nameless source, with no path to a file that is gone.
+    const preamble = buildContextPreamble(state.aiContextItems())!;
+    expect(preamble).toContain('<context kind="selection" source="selection:1-1">');
+    expect(preamble).toContain("held words");
+    expect(preamble).not.toContain("path=");
   });
 });

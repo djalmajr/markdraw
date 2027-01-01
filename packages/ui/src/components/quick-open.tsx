@@ -118,21 +118,14 @@ function renderHighlighted(text: string, positions: readonly number[]) {
 
 function renderRowMeta(result: RankedResult) {
   const file = result.file;
-  if (result.pathPositions.length > 0) {
-    return (
-      <>
-        <span class="quick-open-row-root">{file.rootName}</span>
-        <span class="quick-open-row-sep">·</span>
-        {renderHighlighted(file.path, result.pathPositions)}
-      </>
-    );
-  }
+  // The folder alone: the name of the file is already beside it.
+  const folderPositions = result.pathPositions.filter((p) => p < file.parentDir.length);
   return (
     <>
       <span class="quick-open-row-root">{file.rootName}</span>
       <Show when={file.parentDir.length > 0}>
         <span class="quick-open-row-sep">·</span>
-        <span>{file.parentDir}</span>
+        <span>{renderHighlighted(file.parentDir, folderPositions)}</span>
       </Show>
     </>
   );

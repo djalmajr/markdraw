@@ -312,3 +312,42 @@ describe("O2/O3: outline built from rendered headings", () => {
     expect(host.querySelector("#toc > ul > li > ul > li > ul > li > a")?.textContent).toBe("Sub");
   });
 });
+
+// MRK-121-4: walking the history changes the document of the pane through the
+// same surface a tree click uses (the preview slot). The outline must show the titles of the document
+// that arrives, in each direction and in each pane.
+describe("O7: the outline follows the document across history navigation", () => {
+  it("back and forward over the preview slot swap the titles both ways", async () => {
+    const { state, open, outlineState } = mountShell();
+    const pane = state.paneManager.activePane();
+    await open(pane, "a.md", "# Alpha\n\ntext\n");
+    expect(outlineState().list).toEqual(["Alpha"]);
+    await open(pane, "b.md", "# Beta\n\ntext\n");
+    expect(outlineState().list).toEqual(["Beta"]);
+    // "Go back" to a.md: the host reopens it in the preview slot.
+    await open(pane, "a.md", "# Alpha\n\ntext\n");
+    expect(outlineState().list).toEqual(["Alpha"]);
+    // "Go forward" returns to b.md.
+    await open(pane, "b.md", "# Beta\n\ntext\n");
+    expect(outlineState().list).toEqual(["Beta"]);
+  });
+
+  it("a second pane walks its own history, and the outline follows the focus", async () => {
+    const { state, open, outlineState } = mountShell();
+    const first = state.paneManager.activePane();
+    await open(first, "a.md", "# Alpha\n");
+    const second = state.paneManager.splitFromActive()!;
+    await open(second, "c.md", "# Gamma\n");
+    expect(outlineState().list).toEqual(["Gamma"]);
+    await open(second, "d.md", "# Delta\n");
+    expect(outlineState().list).toEqual(["Delta"]);
+    await open(second, "c.md", "# Gamma\n");
+    expect(outlineState().list).toEqual(["Gamma"]);
+    await open(second, "d.md", "# Delta\n");
+    expect(outlineState().list).toEqual(["Delta"]);
+    // The other pane keeps the outline of its own document.
+    state.paneManager.setActivePane(0);
+    await settle();
+    expect(outlineState().list).toEqual(["Alpha"]);
+  });
+});

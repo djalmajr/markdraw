@@ -366,3 +366,32 @@ describe("a document without text has an empty preview (MRK-251)", () => {
     expect(pane.tabs.getTab(edited)).toMatchObject({ editorContent: "", html: "" });
   });
 });
+
+// MRK-123-5: two panes and one file — the modes and the status line describe
+// the pane that holds the focus, and a split takes the focus to its new,
+// still empty pane. The note saw the empty pane, not a pane that lost its file.
+describe("the chrome follows the focused pane across a split (MRK-123-5)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("the empty pane answers for modes and status line; the file pane brings them back", async () => {
+    vi.useFakeTimers();
+    const app = mountDocument();
+    await app.open("note.md", "---\ntitle: hidden\n---\n# Top title\n\nThree words here.\n\n## Other part\n");
+    expect(app.words()).toBe("7 words");
+
+    app.state.paneManager.splitFromActive();
+    flush();
+    // A split focuses the new pane (create-pane-manager.ts:145).
+    expect(app.state.paneManager.activePaneIndex()).toBe(1);
+    // With the empty pane focused: no number, every mode off.
+    expect(app.words()).toBeUndefined();
+    const tabs = () => [...document.querySelectorAll('.toolbar-center [role="tab"]')];
+    for (const tab of tabs()) expect(tab.getAttribute("aria-disabled")).toBe("true");
+
+    // The pane with the document answers for the chrome once it has the focus.
+    app.state.paneManager.setActivePane(0);
+    flush();
+    expect(app.words()).toBe("7 words");
+    expect(tabs().some((t) => t.getAttribute("aria-disabled") !== "true")).toBe(true);
+  });
+});
