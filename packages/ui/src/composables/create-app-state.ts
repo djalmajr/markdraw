@@ -298,13 +298,12 @@ interface AppStateConfig {
 
 export { FontFamilies, FontSizes };
 
-export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | null {
+/** The entry of `path`, or null. Only the folders on the way to it are entered: the
+ *  tree can have hundreds of thousands of files (MRK-412). */
+export function findEntryInTree(entries: readonly FSEntry[], path: string): FSEntry | null {
   for (const entry of entries) {
     if (entry.path === path) return entry;
-    if (entry.children) {
-      const found = findEntryInTree(entry.children, path);
-      if (found) return found;
-    }
+    if (path.startsWith(`${entry.path}/`)) return findEntryInTree(entry.children ?? [], path);
   }
   return null;
 }

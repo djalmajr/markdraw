@@ -264,7 +264,7 @@ describe("Escape in the composer", () => {
       <AiPanel
         store={quietStore()}
         skills={[SKILL]}
-        mentionFiles={[FILE]}
+        mentionFiles={() => [FILE]}
         slashCommands={[{ name: "review", template: "r" } as never]}
       />
     ));
@@ -276,7 +276,7 @@ describe("Escape in the composer", () => {
   });
 
   it("closes the search first, and only then leaves the edit", () => {
-    render(() => <AiPanel store={quietStore(HISTORY)} mentionFiles={[FILE]} />);
+    render(() => <AiPanel store={quietStore(HISTORY)} mentionFiles={() => [FILE]} />);
     act(() => fireEvent.click(document.querySelector('[aria-label="Edit and resend"]')!));
     const field = type("q1 @zz");
     act(() => fireEvent.keyDown(field, { key: "Escape" }));
@@ -383,7 +383,7 @@ describe("one chip for one file", () => {
           activeFileContext={state.activeFileContext()}
           contextItems={state.aiContextItems()}
           sentContextItems={state.sentContextItems}
-          mentionFiles={[FILE]}
+          mentionFiles={() => [FILE]}
           onMention={onMention}
           onRemoveContext={state.removeAiContext}
           onReorderContext={state.reorderAiContext}

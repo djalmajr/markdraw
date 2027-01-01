@@ -696,7 +696,8 @@ export function AppShell(props: AppShellProps) {
   // Workspace files + folders for @-mention autocomplete in the chat composer.
   // Folders (including the workspace roots themselves, as `path: ""`) get a
   // trailing "/" label and attach a subtree listing instead of file content.
-  const mentionFiles = createMemo((): AiMentionEntry[] => {
+  // The chat asks for it when a mention starts: it is not kept (MRK-412).
+  const mentionFiles = (): AiMentionEntry[] => {
     const roots = s.rootsList();
     // rootLabel disambiguates duplicate names across workspaces — only set
     // (and only rendered) when more than one root is open. Root entries
@@ -728,7 +729,8 @@ export function AppShell(props: AppShellProps) {
       walkDirs(root.entries, root.id);
     }
     return entries;
-  });
+  };
+  const workspaceOpen = createMemo(() => s.rootsList().length > 0);
 
   /** "Delete" of a chat, from its tab and from the history: it asks first,
    *  unless there is nothing to lose. */
@@ -878,7 +880,7 @@ export function AppShell(props: AppShellProps) {
           onRemoveContext={s.removeAiContext}
           onReorderContext={s.reorderAiContext}
           onDismissActiveFile={s.dismissActiveFileContext}
-          mentionFiles={mentionFiles()}
+          mentionFiles={workspaceOpen() ? mentionFiles : undefined}
           slashCommands={props.aiSlashCommands}
           skills={props.aiSkills}
           onMention={(f) => props.onAddFileMention?.(f)}
