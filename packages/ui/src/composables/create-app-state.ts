@@ -2100,12 +2100,11 @@ export function createAppState(config: AppStateConfig) {
     // pane is another entry, and two equal ones never follow each other (MRK-202).
     const current = navStack()[navIndex()];
     if (current && current.path === entry.path && current.rootId === rootId && current.paneId === pane) return;
-    const stack = navStack().slice(0, navIndex() + 1);
-    isStartOnly = false;
-    stack.push({ path: entry.path, rootId, paneId: pane });
-    if (stack.length > NAV_LIMIT) stack.splice(0, stack.length - NAV_LIMIT);
-    setNavStack(stack);
-    setNavIndex(stack.length - 1);
+    const place = { path: entry.path, rootId, paneId: pane };
+    // The document that the person leaves enters too, when it was the app that
+    // showed it: the one of the session, or a draft left by a folder that closed.
+    const isLeftOut = shown && !samePlace(shown, current) && !samePlace(shown, place);
+    enterHistory(...(isLeftOut ? [shown!] : []), place);
     // MRK-66: deliberately NO chip reset here. pushNavHistory runs for every
     // openFile(..., pushHistory=true) — Find in Files, the symbol palette,
     // backlinks, wikilinks — and the owner's decision (2026-12-16) re-shows
@@ -2121,10 +2120,6 @@ export function createAppState(config: AppStateConfig) {
    *  growing it. It counts until the changes made now are published, in the turn
    *  they come in: to publish them here would show a change that is half made. */
   let recordedAway = 0;
-  /** Nothing of what the person did is in the history yet: it starts at the
-   *  document on the screen, also when the app itself changes that one, as when
-   *  a draft comes back after a crash. */
-  let isStartOnly = true;
   function withoutNavHistory<T>(run: () => T): T {
     recordedAway += 1;
     try {
@@ -2144,31 +2139,34 @@ export function createAppState(config: AppStateConfig) {
   const samePlace = (a: NavPlace | null | undefined, b: NavPlace | null | undefined) =>
     a == null ? b == null : !!b && navKey(a) === navKey(b) && a.paneId === b.paneId;
 
+  /** Puts these places after the one of now, and takes away what was ahead. */
+  function enterHistory(...places: NavPlace[]) {
+    const stack = [...navStack().slice(0, navIndex() + 1), ...places].slice(-NAV_LIMIT);
+    setNavStack(stack);
+    setNavIndex(stack.length - 1);
+  }
+
   // One place that sees the document in use change (MRK-202): a click on a tab,
   // Ctrl+Tab, a tab that closes and the one that takes its place, and the focus
   // that goes to the other pane all end here. What opens a file already pushed
   // the entry where it was opened, and finds it as the entry of now below.
   let shown: NavPlace | null = untrack(shownNow);
-  createEffect(shownNow, (doc) => {
-    const was = shown;
-    shown = doc;
-    if (!doc || samePlace(was, doc)) return;
-    if (recordedAway > 0) {
-      // What the session brought back is where the history starts: "Go back"
-      // returns to it after the first change, and it leads nowhere alone.
-      if (!isStartOnly) return;
-      setNavStack([doc]);
-      setNavIndex(0);
-      return;
+  function enterShown(doc: NavPlace | null) {
+    const now = navStack()[navIndex()];
+    if (!doc) {
+      // To an empty tab: "Go back" leads to what was there.
+      if (shown && !samePlace(now, shown)) enterHistory(shown);
+    } else if (!samePlace(now, doc)) {
+      pushNavHistory({
+        entry: { kind: "file", name: doc.path.slice(doc.path.lastIndexOf("/") + 1), path: doc.path },
+        rootId: doc.rootId,
+        paneId: doc.paneId,
+      });
     }
-    // The walk lands on the entry it moved to, in the pane that entry names: it
-    // makes no entry of its own (MRK-202).
-    if (samePlace(untrack(() => navStack()[navIndex()]), doc)) return;
-    untrack(() => pushNavHistory({
-      entry: { kind: "file", name: doc.path.slice(doc.path.lastIndexOf("/") + 1), path: doc.path },
-      rootId: doc.rootId,
-      paneId: doc.paneId,
-    }));
+  }
+  createEffect(shownNow, (doc) => {
+    if (recordedAway === 0 && !samePlace(shown, doc)) untrack(() => enterShown(doc));
+    shown = doc;
   });
 
   // The entries of a pane that closes go with its documents to the pane that

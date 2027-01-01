@@ -3192,7 +3192,6 @@ export function App() {
           return rootPath !== undefined && await isOnDisk(rootPath, filePath) === false;
         },
         () => state.paneManager.panes(),
-        state.withoutNavHistory,
       ),
     };
   });

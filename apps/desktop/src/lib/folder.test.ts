@@ -169,6 +169,7 @@ function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState 
   // `folder.ts` actually touches.
   return {
     paneManager,
+    withoutNavHistory: (run: () => unknown) => run(),
     get selectedRootId() { return paneManager.activePane().selectedRootId; },
     get setSelectedRootId() { return paneManager.activePane().setSelectedRootId; },
     get selectedFile() { return paneManager.activePane().selectedFile; },

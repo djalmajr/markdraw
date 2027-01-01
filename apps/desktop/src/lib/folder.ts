@@ -1010,6 +1010,12 @@ export function createFolder(deps: FolderDeps) {
     else console.error("Failed to save before closing the workspace:", error);
   }
 
+  /** The tabs of a closed folder go away: the document that takes their place is
+   *  not one that the person chose (MRK-202). */
+  function sweepTabs(pane: PaneStore, tabIds: string[], discard = false): void {
+    state.withoutNavHistory(() => pane.tabs.closeTabs(tabIds, { discard }));
+  }
+
   /** MRK-108 round 2 (F3 + the close step): the gesture closes the tabs of
    *  the SNAPSHOT roots in EVERY current pane, synchronously. The caller runs
    *  it in the same turn as the final scan that found nothing dirty — no
@@ -1025,8 +1031,8 @@ export function createFolder(deps: FolderDeps) {
   function closeSnapshotRootTabs(rootIds: readonly string[], discard = false): void {
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
-      pane.tabs.closeTabs(rootIds.flatMap((rootId) =>
-        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)), { discard });
+      sweepTabs(pane, rootIds.flatMap((rootId) =>
+        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)), discard);
     }
   }
 
@@ -1048,7 +1054,7 @@ export function createFolder(deps: FolderDeps) {
           return hasWritten ? editor === written : editor === saved;
         })
         .map((tab) => tab.id);
-      if (clean.length > 0) pane.tabs.closeTabs(clean);
+      if (clean.length > 0) sweepTabs(pane, clean);
     }
   }
 

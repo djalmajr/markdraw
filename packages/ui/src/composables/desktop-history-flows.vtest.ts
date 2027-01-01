@@ -307,20 +307,20 @@ describe("the history of \"Go back\" over the mounted app (MRK-202)", () => {
     flush();
     const activate = restore.settle([workspace]);
     expect(activate).toBe(`${workspace}::b.md`);
-    // activateRestoredTab: what the session brought back is where the history
-    // starts, and there is nowhere to go back to yet.
+    // activateRestoredTab: what the session brought back enters when the person
+    // leaves it, and there is nowhere to go yet.
     state.withoutNavHistory(() => { void actions.activateTab(paneManager.panes()[0]!, activate!); });
     flush();
     await vi.advanceTimersByTimeAsync(10);
     flush();
-    expect([stack(), state.canGoBack(), state.canGoForward()]).toEqual([["b.md@pane-0"], false, false]);
+    expect([stack(), state.canGoBack(), state.canGoForward()]).toEqual([[], false, false]);
 
     // A file that is read again by a change on the disk.
     const refreshed = loader.refreshFromDisk!(b, workspace);
     await vi.advanceTimersByTimeAsync(10);
     await refreshed;
     flush();
-    expect(stack()).toEqual(["b.md@pane-0"]);
+    expect(stack()).toEqual([]);
 
     // A rename in the app: the entry follows the file, and is not made again
     // (the order folder.ts uses: moveNavHistory before the tab's rename).
@@ -330,10 +330,9 @@ describe("the history of \"Go back\" over the mounted app (MRK-202)", () => {
     flush();
     await vi.advanceTimersByTimeAsync(10);
     flush();
-    expect(stack()).toEqual(["kept.md@pane-0"]);
+    expect(stack()).toEqual([]);
 
-    // "Close All": the document in use leaves the screen, and nothing is asked
-    // to be remembered.
+    // "Close All": the document that leaves the screen is where "Go back" leads.
     paneManager.panes()[0]!.tabs.closeAllTabs();
     flush();
     expect(stack()).toEqual(["kept.md@pane-0"]);
@@ -443,36 +442,40 @@ describe("the history of \"Go back\" over the mounted app (MRK-202)", () => {
     state.removeRoot(workspace);
     await vi.advanceTimersByTimeAsync(0);
     flush();
-    expect(pane.tabs.getActiveTab()?.filePath).not.toBe("");
+    const left = pane.tabs.getActiveTab()!;
+    expect(left.filePath).not.toBe("");
     expect([stack(), state.navIndex()]).toEqual([before, 0]);
+
+    // The person leaves what the app showed: "Go back" returns to it.
+    state.addRoot({ id: workspace, name: "w", collapsed: false, entries: [a, b, c, image] });
+    flush();
+    await open(c);
+    expect(stack()).toEqual(["a.md@pane-0", `${left.filePath}@pane-0`, "c.md@pane-0"]);
+    navigation.handleGoBack();
+    await vi.advanceTimersByTimeAsync(10);
+    flush();
+    expect(pane.tabs.getActiveTab()?.id).toBe(left.id);
   });
 
-  it("the document of the session is gone from the disk: the history starts at the one that takes its place", async () => {
-    setTabSession({ tabs: ["gone.md", "b.md"].map((name) => (
-      { id: `${workspace}::${name}`, rootId: workspace, filePath: name, fileName: name, isPinned: true, editorMode: "preview" as const }
-    )), activeTabId: `${workspace}::gone.md` }, "markdraw-tab-session-pane-0");
-    const system = invoke.getMockImplementation()!;
-    invoke.mockImplementation(async (command, args) => {
-      if (command === "read_file" && String(args?.path).endsWith("gone.md")) throw "No such file or directory (os error 2)";
-      return system(command, args);
-    });
-    const { state, paneManager, actions, stack } = setup();
-    const pane = paneManager.panes()[0]!;
-    const answer = Promise.withResolvers<boolean>();
-    const restore = createSessionRestore(pane, (p, r) => state.findEntryByPath(p, r),
-      () => answer.promise, () => paneManager.panes(), state.withoutNavHistory);
-    restore.rootsChanged([workspace]);
+  it("the tabs of a folder that closed go away: the document that takes their place does not enter", async () => {
+    const { state, paneManager, actions, open, stack, handleActivateTab, navigation } = setup();
+    await open(a);
+    await open(b);
+    const pane = paneManager.activePane();
+    const draftId = pane.tabs.openTab(makeScratchEntry("markdown"), SCRATCH_ROOT_ID, { background: true });
     flush();
-    const activate = restore.settle([workspace])!;
-    state.withoutNavHistory(() => { void actions.activateTab(pane, activate); });
-    await vi.advanceTimersByTimeAsync(10);
+    await handleActivateTab(draftId, 0);
     flush();
-    expect(stack()).toEqual(["gone.md@pane-0"]);
-
-    answer.resolve(true);
-    await vi.advanceTimersByTimeAsync(10);
+    const before = stack();
+    for (let i = 0; i < 2; i++) {
+      navigation.handleGoBack();
+      await vi.advanceTimersByTimeAsync(10);
+      flush();
+    }
+    actions.closeRootTabs(workspace, pane);
+    await vi.advanceTimersByTimeAsync(0);
     flush();
-    expect([pane.tabs.getActiveTab()?.filePath, stack(), state.canGoBack()]).toEqual(["b.md", ["b.md@pane-0"], false]);
+    expect([pane.tabs.getActiveTab()?.id, stack(), state.navIndex()]).toEqual([draftId, before, 0]);
   });
 
   it("H6: the history holds the last 200 entries", () => {

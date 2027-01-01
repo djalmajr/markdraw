@@ -315,7 +315,8 @@ export function createTabActions({
    *  in every current pane itself (folder.ts closeSnapshotRootTabs),
    *  synchronously with its final scan. */
   function closeRootTabs(rootId: string, pane: PaneStore = manager.activePane()) {
-    pane.tabs.closeTabsByRoot(rootId);
+    // The document that takes their place is not one that the person chose.
+    state.withoutNavHistory(() => pane.tabs.closeTabsByRoot(rootId));
   }
 
   /** The files of these tabs went to the Trash: the tabs close in every pane. A
