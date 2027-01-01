@@ -2121,7 +2121,9 @@ export function createAppState(config: AppStateConfig) {
    *  growing it. It counts until the changes made now are published, in the turn
    *  they come in: to publish them here would show a change that is half made. */
   let recordedAway = 0;
-  /** The history has only the document that the app itself showed first. */
+  /** Nothing of what the person did is in the history yet: it starts at the
+   *  document on the screen, also when the app itself changes that one, as when
+   *  a draft comes back after a crash. */
   let isStartOnly = true;
   function withoutNavHistory<T>(run: () => T): T {
     recordedAway += 1;
@@ -2430,10 +2432,12 @@ export function createAppState(config: AppStateConfig) {
    *  the pane, such as a draft, takes its place (MRK-276). */
   function leaveEmptyTab(pane: PaneStore) {
     if (pane.tabs.getActiveTab()?.filePath !== "" || !holdsDocument(pane)) return;
-    pane.tabs.closeTabsWithoutReopen(pane.tabs.tabs().filter((tab) => !tab.filePath).map((tab) => tab.id));
-    // The host closes the tabs of the folder next, in this same turn, and the
-    // tab store reads its active tab as of the last flush.
-    flush();
+    withoutNavHistory(() => {
+      pane.tabs.closeTabsWithoutReopen(pane.tabs.tabs().filter((tab) => !tab.filePath).map((tab) => tab.id));
+      // The host closes the tabs of the folder next, in this same turn, and the
+      // tab store reads its active tab as of the last flush.
+      flush();
+    });
   }
 
   function reorderRoots(newOrder: string[]) {
