@@ -31,7 +31,7 @@ import type { EditorApi } from "./editor.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
 import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
-import { fromRpTabDndId } from "./right-panel-tabs.tsx";
+import { fromRpTabDndId, restorePanelKeyboard } from "./right-panel-tabs.tsx";
 import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
 import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
@@ -746,7 +746,13 @@ export function AppShell(props: AppShellProps) {
         confirmLabel: m.ai_chat_delete(),
         variant: "destructive",
       });
-      if (!confirmed || !find()) return;
+      if (!confirmed) {
+        // The question held the keyboard; it is gone and nothing closed. What
+        // the strip owed the keyboard before the question lands it now (MRK-417).
+        restorePanelKeyboard();
+        return;
+      }
+      if (!find()) return;
     }
     s.deleteChat(id);
   }
@@ -810,11 +816,9 @@ export function AppShell(props: AppShellProps) {
     props.onFindInFilesClose?.();
   }
 
-  // The right panel lives inside @dnd-kit's <DragDropProvider>, whose internal
-  // re-render re-evaluates its children — an inline <TocPanel/> would be rebuilt
-  // there, leaking a second, detached panel (and its AiPanel) whose effects keep
-  // running. Memoizing it returns the SAME instance across those re-renders.
-  const rightPanelToc = createMemo(() => (
+  // Called once, inside the provider of its drags: a tab made anywhere else finds
+  // no manager, and nothing says that it cannot be dragged (MRK-428).
+  const rightPanelToc = () => (
     <TocPanel
       tocVisible={s.tocVisible()}
       hasRoot={!!props.hasRoot}
@@ -912,7 +916,7 @@ export function AppShell(props: AppShellProps) {
         />
       }
     />
-  ));
+  );
 
   return (
     <AppProvider state={props.state}>

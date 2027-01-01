@@ -42,12 +42,13 @@ export interface AIUsage {
  *  on the buffered path, chunked before the answer text); `source` carries
  *  one URL source the model used; `incomplete` is emitted right before
  *  `usage`/`done` when a tool-calling run still ended `empty`/`pending`
- *  after its one completion nudge. */
+ *  after its one completion nudge, or when the model stopped with
+ *  `length` — the reply hit the model's size limit and was cut. */
 export type AIStreamPart =
   | { type: "text-delta"; text: string }
   | { type: "reasoning-delta"; text: string }
   | { type: "source"; id: string; url: string; title?: string }
-  | { type: "incomplete"; reason: "empty" | "pending" }
+  | { type: "incomplete"; reason: "empty" | "pending" | "length" }
   | { type: "citation"; file: string; line: number }
   | { type: "tool-call"; toolCallId: string; toolName: string; source?: string; inApp?: true; args: unknown }
   | { type: "tool-result"; toolCallId: string; toolName: string; result: unknown; isError?: boolean }

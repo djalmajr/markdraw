@@ -39,40 +39,34 @@ fi
 
 echo "${CURRENT} -> ${VERSION}"
 
-# 1. apps/desktop/package.json
-bun --eval "
-  const path = '${ROOT}/apps/desktop/package.json';
-  const pkg = JSON.parse(await Bun.file(path).text());
-  pkg.version = '${VERSION}';
-  await Bun.write(path, JSON.stringify(pkg, null, 2) + '\n');
-"
+# Only the text of the version changes, in the five files that have it.
+ROOT="$ROOT" VERSION="$VERSION" bun --eval '
+  const { ROOT, VERSION } = process.env;
+  const places = {
+    "apps/desktop/package.json": /^(  "version": ")[^"]*/m,
+    "apps/desktop/src-tauri/tauri.conf.json": /^(  "version": ")[^"]*/m,
+    "apps/desktop/src-tauri/Cargo.toml": /^(version = ")[^"]*/m,
+    "apps/desktop/src-tauri/Cargo.lock": /^(name = "markdraw"\nversion = ")[^"]*/m,
+    "bun.lock": /^( +"name": "@markdraw\/desktop",\n +"version": ")[^"]*/m,
+  };
+  const texts = [];
+  for (const [file, place] of Object.entries(places)) {
+    const text = await Bun.file(`${ROOT}/${file}`).text();
+    if (!place.test(text)) throw new Error(`no version in ${file}: nothing was changed`);
+    texts.push([file, text.replace(place, (_, before) => before + VERSION)]);
+  }
+  console.log(`Bumped to ${VERSION}:`);
+  for (const [file, text] of texts) {
+    await Bun.write(`${ROOT}/${file}`, text);
+    console.log(`  - ${file}`);
+  }
+'
 
-# 2. apps/desktop/src-tauri/tauri.conf.json
-bun --eval "
-  const path = '${ROOT}/apps/desktop/src-tauri/tauri.conf.json';
-  const conf = JSON.parse(await Bun.file(path).text());
-  conf.version = '${VERSION}';
-  await Bun.write(path, JSON.stringify(conf, null, 2) + '\n');
-"
-
-# 3. apps/desktop/src-tauri/Cargo.toml (only the package version, first occurrence)
-bun --eval "
-  const path = '${ROOT}/apps/desktop/src-tauri/Cargo.toml';
-  let toml = await Bun.file(path).text();
-  toml = toml.replace(/^version = \".*\"/m, 'version = \"${VERSION}\"');
-  await Bun.write(path, toml);
-"
-
-echo "Bumped to ${VERSION}:"
-echo "  - apps/desktop/package.json"
-echo "  - apps/desktop/src-tauri/tauri.conf.json"
-echo "  - apps/desktop/src-tauri/Cargo.toml"
 echo ""
-echo "Next steps:"
-echo "  git add -u && git commit -m 'chore: bump version to ${VERSION}'"
-echo "  git tag v${VERSION}"
-echo "  git push origin main"
-echo "  git push origin v${VERSION}   # push the SINGLE tag — never 'git push --tags'"
+echo "Next steps, on the release/${VERSION%%-*} branch:"
+echo "  git add -u && git commit -m 'chore: release ${VERSION}'"
+echo "  git push origin release/${VERSION%%-*}   # then the pull request to main"
+echo "  git tag v${VERSION} && git push origin v${VERSION}   # the SINGLE tag — never 'git push --tags'"
 echo
 echo "  ⚠  Pushing >3 tags at once (e.g. 'git push --tags') makes GitHub Actions"
 echo "     skip the tag trigger, so the release pipeline never runs."

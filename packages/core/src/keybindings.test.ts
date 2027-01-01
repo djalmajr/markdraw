@@ -4,9 +4,11 @@ import {
   clearKeybinding,
   deadKeybinding,
   effectiveKeys,
+  findShortcut,
   formatBinding,
   getStoredKeybindings,
   keybindingConflicts,
+  keyToken,
   matchBinding,
   parseBinding,
   resetStoredKeybinding,
@@ -68,6 +70,107 @@ describe("matchBinding", () => {
   it("matches punctuation/digit codes (⌘\\ , ⌘1)", () => {
     expect(matchBinding(ev({ metaKey: true, key: "\\", code: "Backslash" }), ["⌘", "\\"])).toBe(true);
     expect(matchBinding(ev({ metaKey: true, key: "1", code: "Digit1" }), ["⌘", "1"])).toBe(true);
+  });
+});
+
+describe("findShortcut, by the layout of the keyboard (MRK-430)", () => {
+  beforeEach(() => localStorage.clear());
+  const find = (key: string, code: string, over: Partial<KeyEventLike> = { ctrlKey: true }) =>
+    findShortcut(ev({ code, key, ...over }), over.metaKey ? "mac" : "other")?.id;
+
+  it.each([
+    ["French: undo", "z", "KeyW", undefined],
+    ["French: close", "w", "KeyZ", "tab.close"],
+    ["Dvorak: copy", "c", "KeyI", undefined],
+    ["Dvorak: redo", "y", "KeyT", undefined],
+    ["Dvorak: settings", ",", "KeyW", "app.settings"],
+    ["Dvorak: chat", "l", "KeyP", "ai.openChat"],
+    ["Dvorak: save", "s", "Semicolon", "file.save"],
+    ["Colemak: R", "r", "KeyS", undefined],
+  ])("%s: the letter rules", (_, key, code, id) => {
+    expect(find(key, code)).toBe(id);
+  });
+
+  it.each([
+    ["Russian: save", "ы", "KeyS", "file.save"],
+    ["Greek: close", "ς", "KeyW", "tab.close"],
+    ["Hebrew: close", "'", "KeyW", "tab.close"],
+    ["French: first pane", "&", "Digit1", "view.focusFirstPane"],
+    ["a key that says nothing", "Unidentified", "KeyP", "nav.quickOpen"],
+  ])("%s: the place of the key helps", (_, key, code, id) => {
+    expect(find(key, code)).toBe(id);
+  });
+
+  it("AltGr types a character, and Ctrl+Alt of a keyboard that is not Latin is a shortcut", () => {
+    const both = { altKey: true, ctrlKey: true };
+    expect(find("ó", "KeyO", both)).toBeUndefined();
+    expect(find("Ó", "KeyO", { ...both, shiftKey: true })).toBeUndefined();
+    expect(find("o", "KeyO", both)).toBe("nav.workspaceSymbols");
+    expect(find("щ", "KeyO", both)).toBe("nav.workspaceSymbols");
+    setStoredKeybinding("tab.close", { mac: ["⌘", "⌥", "Q"], other: ["Ctrl", "Alt", "Q"] });
+    expect(find("@", "KeyQ", both)).toBeUndefined();
+  });
+
+  it("Option changes the letter on a Mac", () => {
+    expect(find("ø", "KeyO", { altKey: true, metaKey: true })).toBe("nav.workspaceSymbols");
+  });
+
+  it("looks only among the commands that run, with the keys of the person", () => {
+    const press = ev({ ctrlKey: true, key: "p", code: "KeyP" });
+    expect(findShortcut(press, "other", (id) => id !== "nav.quickOpen")).toBeUndefined();
+    setStoredKeybinding("nav.quickOpen", { mac: ["⌘", "B"], other: ["Ctrl", "B"] });
+    setStoredKeybinding("tab.close", { mac: ["⌘", "P"], other: ["Ctrl", "P"] });
+    expect(findShortcut(press, "other")?.id).toBe("tab.close");
+  });
+});
+
+describe("keyToken, the key of a shortcut that the person records (MRK-430)", () => {
+  beforeEach(() => localStorage.clear());
+  const ctrl = { ctrlKey: true };
+  const ctrlAlt = { altKey: true, ctrlKey: true };
+  const option = { altKey: true, metaKey: true };
+
+  it.each<[string, string, string, Partial<KeyEventLike>, string]>([
+    ["US", "u", "KeyU", ctrl, "U"],
+    ["US, with Shift", "U", "KeyU", { ...ctrl, shiftKey: true }, "U"],
+    ["US, Shift and a sign", "?", "Slash", { ...ctrl, shiftKey: true }, "/"],
+    ["US, Shift and a number", "!", "Digit1", { ...ctrl, shiftKey: true }, "1"],
+    ["US, Ctrl+Alt and a number", "1", "Digit1", ctrlAlt, "1"],
+    ["Dvorak, a letter in the place of U", "g", "KeyU", ctrl, "G"],
+    ["Dvorak, a sign in the place of W", ",", "KeyW", ctrl, ","],
+    ["Dvorak, a letter in the place of a sign", "s", "Semicolon", ctrl, "S"],
+    ["French, the key 1", "&", "Digit1", ctrl, "1"],
+    ["French, the key 2", "é", "Digit2", ctrl, "2"],
+    ["French, a letter", "z", "KeyW", ctrl, "Z"],
+    ["ABNT2, a sign in the place of another", ";", "Slash", ctrl, ";"],
+    ["Russian", "ы", "KeyS", ctrl, "S"],
+    ["Russian, Ctrl+Alt", "щ", "KeyO", ctrlAlt, "O"],
+    ["Polish, AltGr on Windows", "ó", "KeyO", ctrlAlt, "Ó"],
+    ["German, AltGr on Windows", "@", "KeyQ", ctrlAlt, "@"],
+    ["German, a letter with no capital of one letter", "ß", "Minus", ctrlAlt, "ß"],
+    ["Mac, Option", "ø", "KeyO", option, "O"],
+    ["Mac of Germany, Option", "@", "KeyL", option, "L"],
+    ["a dead key", "Dead", "KeyE", option, "E"],
+    ["a dead key, with AltGr on Windows", "Dead", "KeyE", ctrlAlt, "E"],
+    ["the space", " ", "Space", ctrl, "Space"],
+    ["Enter", "Enter", "Enter", ctrl, "Enter"],
+    ["an arrow", "ArrowUp", "ArrowUp", ctrl, "ArrowUp"],
+    ["the numbers on the side", "5", "Numpad5", ctrl, "5"],
+  ])("%s: %s", (_, key, code, held, token) => {
+    const press = ev({ code, key, ...held });
+    expect(keyToken(press)).toBe(token);
+    // The same press runs the command, once the others of the same keys have none.
+    const keys = [held.metaKey && "⌘", held.ctrlKey && "Ctrl", held.altKey && "Alt", held.shiftKey && "Shift", token].filter((each) => !!each) as string[];
+    const platform = held.metaKey ? "mac" : "other";
+    for (const other of keybindingConflicts("nav.quickOpen", keys, platform, press)) clearKeybinding(other.id, platform);
+    setStoredKeybinding("nav.quickOpen", { mac: keys, other: keys });
+    expect(findShortcut(press, platform)?.id).toBe("nav.quickOpen");
+  });
+
+  it("the place of a key that types a sign is not taken: nothing stops the shortcut", () => {
+    // Dvorak: the "," is where others have the W of "Close Tab", which is fixed.
+    const press = ev({ ctrlKey: true, key: ",", code: "KeyW" });
+    expect(keybindingConflicts("nav.quickOpen", ["Ctrl", ","], "other", press).map(({ id }) => id)).toEqual(["app.settings"]);
   });
 });
 

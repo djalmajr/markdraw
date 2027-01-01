@@ -54,8 +54,8 @@ async function waitForDom(
 }
 
 describe("file-tree free-area context menu (MRK-106)", () => {
-  test(
-    "right-click on the free area, close all with confirm, and the tree is empty",
+  for (const from of ["the free area", "the command palette"]) test(
+    `Close All Workspaces from ${from}, with confirm, and the tree is empty`,
     { platforms: ["tauri"] },
     async ({ app, screen, tauri }) => {
       // A second workspace root next to the sample, so "Close All" really
@@ -78,22 +78,27 @@ describe("file-tree free-area context menu (MRK-106)", () => {
           "both workspace roots open",
         );
 
-        // Right-click the free area: the list element itself (below any
-        // row — rows and root headers keep their own right-click
-        // behaviour, packages/ui file-tree.tsx handleListContextMenu).
-        await tauri.evalJs(
-          `(() => { const list = document.querySelector('.file-tree-list'); if (!list) throw new Error('.file-tree-list not found'); list.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 'menu'; })()`,
-        );
-        await expect(
-          screen.getByRole("menuitem", /open folder/i),
-        ).toBeVisible();
-        await expect(
-          screen.getByRole("menuitem", /close all workspaces/i),
-        ).toBeVisible();
+        if (from === "the command palette") {
+          await screen.getByRole("navigation").press("Control+Shift+p");
+          await screen.getByRole("option", /^Close All Workspaces/).tap();
+        } else {
+          // Right-click the free area: the list element itself (below any
+          // row — rows and root headers keep their own right-click
+          // behaviour, packages/ui file-tree.tsx handleListContextMenu).
+          await tauri.evalJs(
+            `(() => { const list = document.querySelector('.file-tree-list'); if (!list) throw new Error('.file-tree-list not found'); list.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 'menu'; })()`,
+          );
+          await expect(
+            screen.getByRole("menuitem", /open folder/i),
+          ).toBeVisible();
+          await expect(
+            screen.getByRole("menuitem", /close all workspaces/i),
+          ).toBeVisible();
 
-        await screen
-          .getByRole("menuitem", /close all workspaces/i)
-          .tap();
+          await screen
+            .getByRole("menuitem", /close all workspaces/i)
+            .tap();
+        }
 
         // The confirmation dialog counts the workspaces about to close.
         const dialog = screen.getByRole("alertdialog");

@@ -624,16 +624,17 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// folder has no first page of its own, and WebKit sends no `Referer` from here.
 /// It tells of a key with Ctrl or ⌘ that the page leaves alone, after every listener of
 /// the page heard it: the app answers to a few of them (`PAGE_KEY_COMMANDS` in
-/// html-preview.tsx). Ctrl+P is always prevented, or the page would be printed.
+/// html-preview.tsx). Ctrl+P is prevented here, or the page would be printed: from then
+/// on only a call of the page tells that it uses the key.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
 document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
 window.addEventListener('keydown',function(e){\
 if(!e.isTrusted||e.defaultPrevented||!(e.ctrlKey||e.metaKey))return;\
 if(/^(Control|Shift|Alt|AltGraph|Meta|OS)$/.test(e.key))return;\
-var print=/^p$/i.test(e.key);if(print)e.preventDefault();\
+var print=/^p$/i.test(e.key),used=false;if(print){e.preventDefault();e.preventDefault=function(){used=true}}\
 var key={type:'markdraw-key',key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey};\
-setTimeout(function(){if(print||!e.defaultPrevented)top.postMessage(key,'*')})});\
+setTimeout(function(){if(print?!used:!e.defaultPrevented)top.postMessage(key,'*')})});\
 document.addEventListener('click',function(e){\
 if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;\
 var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(!link)return;\

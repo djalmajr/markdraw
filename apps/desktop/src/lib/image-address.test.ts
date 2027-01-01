@@ -219,6 +219,37 @@ describe("imageAddress", () => {
       .toBe("http://asset.page.localhost/C%3A%5CMeus%20docs%2Fdocs%2Fgr%C3%A1fico%201.png");
   });
 
+  it.each([
+    ["![a](img\\a.png)", "docs/img/a.png"],
+    ["![a](..\\img\\a%201.png)", "img/a 1.png"],
+    ["![a](\\img\\a.png)", "img/a.png"],
+    ["image::img\\a.png[]", "docs/img/a.png"],
+    ["![a](50%5c.png)", "docs/50%5c.png"],
+    ["![a](.assets\\a.png)", "docs/.assets/a.png"],
+    // The language takes the bar before a sign: the guide says so.
+    ["![a](img\\_a.png)", "docs/img_a.png"],
+  ])("on Windows %s is the file %s", async (source, file) => {
+    system("Win32", "windows");
+    const { left } = twoPanes();
+    open(left, "docs/x.md", "win");
+    const { html } = source.startsWith("image::")
+      ? await convertAdoc({ filePath: "docs/x.adoc", fileContent: source, readFile: async () => null })
+      : await convertMarkdown({ filePath: "docs/x.md", fileContent: source, readFile: async () => null });
+    const address = imageAddress(/<img[^>]*src="([^"]*)"/.exec(html)![1]!, left, new Map([["win", "C:/w"]]))!;
+    expect(decodeURIComponent(new URL(address).pathname.slice(1))).toBe(`C:/w/${file}`);
+  });
+
+  it.each([
+    ["\\\\server\\a.png", "/server/a.png"],
+    ["%5C%5Cserver%5Ca.png", "/server/a.png"],
+    ["..\\..\\..\\a.png", "a.png"],
+    ["a\\%2e%2e\\..%2f\\b.png", "docs/a/%2e%2e/..%2f/b.png"],
+  ])("on Windows %s stays in the folder that is open, as with the slash", (address, path) => {
+    system("Win32", "windows");
+    expect(imagePath(address, "docs/x.md")).toBe(path);
+    expect(imagePath(address.replace(/\\|%5C/g, "/"), "docs/x.md")).toBe(path);
+  });
+
   it("gives none for an address with a scheme, a pane with no file or a folder that is not open", () => {
     const { left, right } = twoPanes();
     open(left, "x.md", "one");

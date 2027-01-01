@@ -88,16 +88,57 @@ function codeToKey(code: string | undefined): string {
   return punct[code] ?? "";
 }
 
+/** Whether the character says nothing of the shortcut, and the place of the key does.
+ *  A letter from A to Z is the shortcut: on a French keyboard the Z is where others
+ *  have the W. On Windows AltGr comes as Ctrl+Alt, and the "ó" of a Polish keyboard is
+ *  text; a letter that is not Latin ("щ") is not what AltGr types. */
+function countsPlace(e: KeyEventLike): boolean {
+  if (e.key.length > 1) return true; // "Dead", "Enter"
+  if (/^[a-z]$/i.test(e.key)) return false;
+  return !(e.ctrlKey && e.altKey) || /^(?!\p{Script=Latin})\p{L}$/u.test(e.key);
+}
+
+/** The token that stands for a key that the person presses to choose a shortcut: the
+ *  same press then finds it (`findShortcut`). It is what the key types, or the name of
+ *  its place when the character is no name for it: "&" of the key 1 of a French
+ *  keyboard, "?" of Shift and "/", "ø" of Option and O, "ы". */
+export function keyToken(e: KeyEventLike): string {
+  const place = codeToKey(e.code);
+  const isPlain = /^[!-~]$/.test(e.key) && !e.shiftKey && !e.altKey && !/^\d$/.test(place);
+  const key = place && countsPlace(e) && !isPlain ? place : e.key;
+  if (key === " ") return "Space";
+  const upper = key[0]!.toUpperCase() + key.slice(1);
+  return upper.length === key.length ? upper : key; // "ß" would be "SS"
+}
+
 /** True when the event matches the binding EXACTLY — every modifier (meta, ctrl,
  *  shift, alt) must equal the binding so ⌘T ≠ ⌘⇧T and Cmd+L ≠ Ctrl+L. Pass the
- *  platform-appropriate key array (see `effectiveKeys`). */
+ *  platform-appropriate key array (see `effectiveKeys`). The place of the key
+ *  can count too (`countsPlace`). */
 export function matchBinding(e: KeyEventLike, keys: readonly string[]): boolean {
   const b = parseBinding(keys);
   if (!b.key) return false;
   if (b.meta !== e.metaKey || b.ctrl !== e.ctrlKey || b.shift !== e.shiftKey || b.alt !== e.altKey) {
     return false;
   }
-  return e.key.toLowerCase() === b.key || codeToKey(e.code) === b.key;
+  return e.key.toLowerCase() === b.key || (countsPlace(e) && codeToKey(e.code) === b.key);
+}
+
+/** The press with no place of its key, only the character. */
+const typed = ({ altKey, ctrlKey, key, metaKey, shiftKey }: KeyEventLike): KeyEventLike =>
+  ({ altKey, ctrlKey, key, metaKey, shiftKey });
+
+/** The shortcut of a key press, among the ones that `runs` accepts: the one of the
+ *  character that the key types or, with none, the one of its place. */
+export function findShortcut(
+  e: KeyEventLike,
+  platform: Platform,
+  runs: (id: string) => boolean = () => true,
+): ShortcutDescriptor | undefined {
+  const overrides = getStoredKeybindings();
+  const matching = (event: KeyEventLike) =>
+    SHORTCUTS.find((s) => runs(s.id) && matchBinding(event, effectiveKeys(s.id, platform, overrides)));
+  return matching(typed(e)) ?? matching(e);
 }
 
 /** Render key tokens for display, joined with the platform separator. */
@@ -223,8 +264,8 @@ function sameBinding(a: readonly string[], b: readonly string[]): boolean {
     && x.meta === y.meta && x.ctrl === y.ctrl && x.shift === y.shift && x.alt === y.alt;
 }
 
-/** The other commands that answer to `keys`. Pass the recorded `event` too: on
- *  some layouts one key press matches two different tokens. */
+/** The other commands that answer to `keys`. Pass the recorded `event` too: the
+ *  command of the character that it types comes before the one of its place. */
 export function keybindingConflicts(
   id: string,
   keys: readonly string[],
@@ -235,7 +276,7 @@ export function keybindingConflicts(
   const fixedIds = new Set(FIXED_SHORTCUTS.map((s) => s.id));
   const onLinux = typeof navigator !== "undefined" && /Linux/.test(navigator.platform);
   const uses = (other: readonly string[]) =>
-    sameBinding(keys, other) || (!!event && matchBinding(event, other));
+    sameBinding(keys, other) || (!!event && matchBinding(typed(event), other));
   return [
     ...FIXED_SHORTCUTS.filter((s) => s.alsoRuns !== id && !(onLinux && s.freeOnLinux) && uses(platform === "mac" ? s.keys.mac : s.keys.other)),
     ...SHORTCUTS.filter((s) => !fixedIds.has(s.id) && uses(effectiveKeys(s.id, platform, overrides))),

@@ -2,8 +2,8 @@ import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup, 
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { SHORTCUTS, detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
-import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/core/keybindings.ts";
+import { detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
+import { findShortcut } from "@markdraw/core/keybindings.ts";
 import { isFromFrame, pressFrame } from "../lib/frame-press.ts";
 import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
 import { showToast } from "./ui/toast.tsx";
@@ -146,10 +146,7 @@ function keyFromPage(event: MessageEvent, frame: HTMLIFrameElement): void {
   if (!isFromFrame(event, frame) || document.activeElement !== frame) return;
   if (navigator.userActivation?.isActive === false) return;
   const held = { key, code, ctrlKey, metaKey, shiftKey, altKey };
-  const overrides = getStoredKeybindings();
-  const platform = detectPlatform(navigator.platform);
-  // The first one that matches is the command, as in the app (app.tsx).
-  const shortcut = SHORTCUTS.find(({ id }) => matchBinding(held, effectiveKeys(id, platform, overrides)));
+  const shortcut = findShortcut(held, detectPlatform(navigator.platform));
   if (!shortcut || !PAGE_KEY_COMMANDS.includes(shortcut.id)) return;
   frame.dispatchEvent(new KeyboardEvent("keydown", { ...held, bubbles: true, cancelable: true }));
 }

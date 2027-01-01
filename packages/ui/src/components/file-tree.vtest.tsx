@@ -3934,6 +3934,259 @@ describe("the keys walk the headers too (MRK-418)", () => {
   });
 });
 
+// === MRK-423: from the filter of the tree to its list with the keyboard ===
+// The keys go to the element that has the focus, as a person gives them; the
+// oracle is where the keyboard went (document.activeElement, the marked row)
+// and which file was asked to open — never a copy of the handler.
+describe("from the filter of the tree to its list with the keyboard (MRK-423)", () => {
+  function keysTree(roots: WorkspaceRoot[] | (() => WorkspaceRoot[]), props: Record<string, unknown> = {}) {
+    const onSelect = vi.fn();
+    const t = mountBriefTree(roots, { ...props, onSelect });
+    const nav = t.container.querySelector("nav.file-tree") as HTMLElement;
+    return {
+      ...t,
+      nav,
+      /** The files the tree asked to open, as `rootId:path`. */
+      opened: () => onSelect.mock.calls.map(([entry, rootId]) => `${rootId}:${entry.path}`),
+      /** The marked row, "" for the header of a workspace, undefined for none. */
+      marked: () => t.container
+        .querySelector(".tree-item.focused, .workspace-root-header.focused")
+        ?.getAttribute("data-path"),
+      visibleNames: () => Array.from(t.container.querySelectorAll<HTMLElement>(".tree-item-wrapper"))
+        .filter((el) => el.style.display !== "none")
+        .map((el) => el.querySelector(".tree-name")?.textContent?.trim() ?? ""),
+      /** The key goes to the element that has the focus. False when something
+       *  answered it (the page, then, does not scroll). */
+      press: (key: string, init: KeyboardEventInit = {}) => {
+        const kept = fireEvent.keyDown(document.activeElement!, { key, ...init });
+        flush();
+        return kept;
+      },
+      /** Enter or ArrowDown while an input method is composing. */
+      pressComposing: (key: string) => {
+        const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "isComposing", { value: true });
+        document.activeElement!.dispatchEvent(ev);
+        flush();
+      },
+      inField: () => document.activeElement === t.input(),
+    };
+  }
+
+  it("T1: ArrowDown in the field goes to the first FILE the list shows, and the arrows go on from there", () => {
+    const t = keysTree([makeRoot("r1", "vault", [
+      dir("notes", [file("a.md", "notes/a.md"), file("b.md", "notes/b.md")], "notes"),
+      file("README.md"),
+    ])]);
+    t.type("notes");
+    t.input().focus();
+    // The folder and the header are on the list because of what is inside:
+    // the keyboard goes to the first file, not to them.
+    expect(t.press("ArrowDown"), "the arrow is answered, the page does not scroll").toBe(false);
+    expect(t.inField(), "the keyboard left the field").toBe(false);
+    expect(document.activeElement).toBe(t.nav);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(t.marked()).toBe("notes/a.md");
+    // From there the arrows go on as today.
+    t.press("ArrowDown");
+    expect(t.marked()).toBe("notes/b.md");
+  });
+
+  it("T1: with the list showing no file, ArrowDown in the field goes to the first row that is not a header", () => {
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const t = keysTree([makeRoot("r1", "vault", [unread, file("README.md")])]);
+    t.type("huge");
+    t.input().focus();
+    expect(t.press("ArrowDown")).toBe(false);
+    // Not the header: the folder, which the list shows closed, by its own name.
+    expect(t.marked()).toBe("huge");
+    expect(document.activeElement).toBe(t.nav);
+  });
+
+  it("T1: with the field empty, ArrowDown goes to the first row of the list", () => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md")])]);
+    t.input().focus();
+    expect(t.press("ArrowDown")).toBe(false);
+    // The first row of the list is the workspace's own header (MRK-418).
+    expect(t.marked()).toBe("");
+    expect(document.activeElement).toBe(t.nav);
+  });
+
+  it("T2: Enter in the field gives the first found file the keyboard and opens it, as Enter on its row", () => {
+    const t = keysTree([makeRoot("r1", "vault", [
+      dir("notes", [file("a.md", "notes/a.md")], "notes"),
+      file("README.md"),
+    ])]);
+    t.type("a.md");
+    t.input().focus();
+    expect(t.press("Enter"), "the Enter is answered").toBe(false);
+    // The row got the keyboard and opened exactly as its own Enter does: the
+    // host is asked with the entry and its rootId, as a click on the row asks.
+    expect(t.marked()).toBe("notes/a.md");
+    expect(document.activeElement).toBe(t.nav);
+    expect(t.opened()).toEqual(["r1:notes/a.md"]);
+  });
+
+  it("T2: Enter in the field answers nothing with the field empty or the list showing no file", () => {
+    const unread: FSEntry = { kind: "directory", name: "huge", path: "huge", unread: true };
+    const t = keysTree([makeRoot("r1", "vault", [unread, file("README.md")])]);
+    t.input().focus();
+    expect(t.press("Enter"), "an empty field keeps its Enter").toBe(true);
+    expect(t.inField()).toBe(true);
+    expect(t.marked()).toBeUndefined();
+    t.type("huge"); // a folder, no file in the list
+    expect(t.press("Enter"), "a list with no file keeps the Enter").toBe(true);
+    expect(t.inField(), "the keyboard stayed in the field").toBe(true);
+    expect(t.marked()).toBeUndefined();
+    expect(t.opened()).toEqual([]);
+  });
+
+  it("T3: ArrowUp on the first row gives the field back with the caret at the end; on another row it is as today", () => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md"), file("todo.md")])]);
+    t.type("read");
+    t.input().focus();
+    t.press("ArrowDown"); // the field → README.md (row 1 of the list)
+    expect(t.marked()).toBe("README.md");
+    // On another row: the key is as today — it moves to the row before.
+    t.press("ArrowUp");
+    expect(t.marked()).toBe("");
+    expect(document.activeElement).toBe(t.nav);
+    // On the first row: the field takes the keyboard back, caret at the end.
+    t.press("ArrowUp");
+    expect(t.inField()).toBe(true);
+    expect(t.input().value).toBe("read");
+    expect(t.input().selectionStart).toBe(4);
+    expect(t.input().selectionEnd).toBe(4);
+  });
+
+  it("T4: Enter right after the last letter opens the file of the text now, never the one of the text before", () => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md"), file("todo.md")])]);
+    t.type("todo");
+    t.input().focus();
+    expect(t.press("Enter")).toBe(false);
+    expect(t.opened()).toEqual(["r1:todo.md"]);
+    // The person goes back to the field and types on: Enter answers about the
+    // text of this moment, with the list not yet drawn again.
+    t.input().focus();
+    // Enter right after the last letter: this key arrives with the list of
+    // the text that just went in, and nothing of the text before it may
+    // answer — the handler that opened a saved list would open `todo.md`.
+    fireEvent.input(t.input(), { target: { value: "read" } });
+    flush(); // the work of this keystroke is done, as it is between two keys
+    expect(t.press("Enter")).toBe(false);
+    expect(t.marked()).toBe("README.md");
+    expect(t.opened()).toEqual(["r1:todo.md", "r1:README.md"]);
+  });
+
+  it("T5: with no result nothing moves, the text stays, and the arrow does not scroll the page", () => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md")])]);
+    t.type("zzz");
+    t.input().focus();
+    expect(t.press("ArrowDown"), "the arrow is answered: the page does not scroll").toBe(false);
+    expect(t.inField(), "the keyboard stayed in the field").toBe(true);
+    expect(t.input().value).toBe("zzz");
+    expect(t.marked(), "the list did not move").toBeUndefined();
+    expect(t.press("Enter")).toBe(true); // Enter: nothing, as with no file in the list
+    expect(t.inField()).toBe(true);
+    expect(t.opened()).toEqual([]);
+  });
+
+  it("T6: spaces at both ends are not part of the search, and only spaces is the empty filter", () => {
+    const t = keysTree([makeRoot("r1", "vault", [
+      dir("notes", [file("a.md", "notes/a.md")], "notes"),
+      file("README.md"),
+    ])]);
+    t.type(" read ");
+    expect(t.input().value, "the field keeps what the person typed").toBe(" read ");
+    expect(t.visibleNames()).toContain("README.md"); // the spaces did not hide the match
+    t.input().focus();
+    expect(t.press("ArrowDown")).toBe(false);
+    expect(t.marked()).toBe("README.md"); // the found row, under the trimmed search
+    // Only spaces is the same as an empty filter: the whole tree.
+    t.type("   ");
+    expect(t.visibleNames()).toEqual(expect.arrayContaining(["notes", "README.md"]));
+    expect(t.visibleNames()).not.toContain("a.md"); // the unfiltered tree, folders closed
+    t.input().focus();
+    t.press("ArrowDown");
+    expect(t.marked(), "the empty-field answer: the first row").toBe("");
+  });
+
+  it.each([
+    ["ArrowDown", { shiftKey: true }],
+    ["ArrowDown", { ctrlKey: true }],
+    ["ArrowDown", { altKey: true }],
+    ["ArrowDown", { metaKey: true }],
+    ["Enter", { shiftKey: true }],
+    ["Enter", { ctrlKey: true }],
+    ["Enter", { altKey: true }],
+    ["Enter", { metaKey: true }],
+  ] as const)("T7: %s with a modifier is not answered by the list, with text in the field", (key, init) => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md")])]);
+    t.type("read");
+    t.input().focus();
+    t.press(key, init);
+    expect(t.inField(), "the keyboard stayed in the field").toBe(true);
+    expect(t.marked()).toBeUndefined();
+    expect(t.opened()).toEqual([]);
+  });
+
+  it("T7: the keys of an input method that is composing are not answered, and Escape is as today", () => {
+    const t = keysTree([makeRoot("r1", "vault", [file("README.md")])]);
+    t.type("read");
+    t.input().focus();
+    for (const key of ["ArrowDown", "Enter"]) {
+      t.pressComposing(key);
+      expect(t.inField(), `${key} while composing stayed in the field`).toBe(true);
+      expect(t.marked()).toBeUndefined();
+      expect(t.opened()).toEqual([]);
+    }
+    // Escape, as today: the text clears and the field leaves the focus.
+    t.press("Escape");
+    expect(t.input().value).toBe("");
+    expect(t.inField()).toBe(false);
+  });
+
+  it.each([
+    "one folder open, the result inside it",
+    "two folders open, the result in the second one",
+    "the folder closed, the result inside it",
+    "a list so long that only part of its rows is on the page",
+  ])("T8: the field's keys reach the result with %s", (caseName) => {
+    const longTree = caseName.startsWith("a list so long");
+    const entries: FSEntry[] = longTree
+      ? [
+        dir("big", Array.from({ length: 400 }, (_, i) => file(`f${i}.md`, `big/f${i}.md`)), "big"),
+        file("README.md"),
+      ]
+      : caseName.startsWith("two")
+        ? [dir("notes", [file("a.md", "notes/a.md")], "notes"), dir("docs", [file("guide.md", "docs/guide.md")], "docs"), file("README.md")]
+        : [dir("notes", [file("a.md", "notes/a.md")], "notes"), file("README.md")];
+    const found = longTree ? "big/f399.md" : caseName.startsWith("two") ? "docs/guide.md" : "notes/a.md";
+    const query = longTree ? "f399" : caseName.startsWith("two") ? "guide" : "a.md";
+    const expansion = createFileTreeExpansion();
+    if (caseName.startsWith("one")) expansion.expandPaths("r1", ["notes"]);
+    const t = keysTree([makeRoot("r1", "vault", entries)], { expansion });
+    if (longTree) {
+      // Only the rows near the screen have an element: a far row is not on the
+      // page before the key answers.
+      t.type(query);
+      const before = t.container.querySelector<HTMLElement>(`.tree-item[data-path="${found}"]`);
+      expect(before === null || before.closest(".tree-item-wrapper")!.style.display === "none").toBe(true);
+    } else {
+      t.type(query);
+    }
+    t.input().focus();
+    // One Enter in the field: the row is found in the data, gets the keyboard,
+    // and opens — also when its element was not on the page.
+    expect(t.press("Enter")).toBe(false);
+    expect(t.marked()).toBe(found);
+    expect(document.activeElement).toBe(t.nav);
+    expect(t.opened()).toEqual([`r1:${found}`]);
+    expect(t.container.querySelector<HTMLElement>(`.tree-item[data-path="${found}"]`)!
+      .closest(".tree-item-wrapper")!.style.display).not.toBe("none");
+  });
+});
+
 describe("the workspace menu shows the keys of the tree (MRK-83)", () => {
   it("for the actions the two menus share, the workspace menu shows the key the row menu shows", async () => {
     onTestFinished(keepPopupsInPlace());

@@ -44,7 +44,7 @@ const test = base.extend<{ folder: string }>({
 /** The current row, whether the tree has the focus, and the open name fields. */
 const tree = async (tauri: Tauri) =>
   JSON.parse(String(await tauri.evalJs(
-    `(() => { const nav = document.querySelector('nav.file-tree'); return JSON.stringify({ current: nav.querySelector('.tree-item.focused')?.dataset.path ?? null, focus: document.activeElement === nav || !!document.activeElement?.matches('nav.file-tree .tree-item'), fields: nav.querySelectorAll('.tree-create-input, .tree-name-editing').length }); })()`,
+    `(() => { const nav = document.querySelector('nav.file-tree'); return JSON.stringify({ current: nav.querySelector('.tree-item.focused, .workspace-root-header.focused')?.dataset.path ?? null, focus: document.activeElement === nav || !!document.activeElement?.matches('nav.file-tree .tree-item'), fields: nav.querySelectorAll('.tree-create-input, .tree-name-editing').length }); })()`,
   ))) as { current: string | null; focus: boolean; fields: number };
 const on = (current: string) => ({ current, focus: true, fields: 0 });
 
@@ -167,6 +167,35 @@ describe("create-rename-delete-in-tree: the keyboard of the tree", () => {
       )));
       expect(await settled(open)).toEqual([["media", "false"], ["papers", "true"]]);
       await expect(nav.getByText("page.md", { exact: true })).toBeVisible();
+    },
+  );
+
+  test(
+    "create-rename-delete-in-tree: from the filter, ArrowDown reaches the file, ArrowUp gives back the field, Enter opens it",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, folder }) => {
+      // Asked for only to have a folder of its own.
+      void folder;
+      const fieldCaret = async () => JSON.parse(String(await tauri.evalJs(
+        `JSON.stringify([document.activeElement.matches('.file-tree-search'), document.activeElement.selectionStart])`,
+      ))) as [boolean, number | null];
+      const filter = screen.getByPlaceholder("Filter files…");
+      await filter.tap();
+      await filter.fill("gamma");
+      // The field answers ArrowDown: the keyboard goes to the first file the
+      // list shows — the workspace's header is before it and does not stop it.
+      await press(tauri, "ArrowDown");
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on("gamma.md"));
+      // ArrowUp moves; on the first row of the list, the field takes the
+      // keyboard back, with the caret at the end of its text.
+      await press(tauri, "ArrowUp");
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on(""));
+      await press(tauri, "ArrowUp");
+      await expect.poll(() => fieldCaret(), { timeout: 10_000 }).toEqual([true, "gamma".length]);
+      // Enter in the field: the same row gets the keyboard and opens.
+      await press(tauri, "Enter");
+      await expect(screen.getByRole("heading", "Text of gamma.md")).toBeVisible();
+      await expect.poll(() => tree(tauri), { timeout: 10_000 }).toEqual(on("gamma.md"));
     },
   );
 

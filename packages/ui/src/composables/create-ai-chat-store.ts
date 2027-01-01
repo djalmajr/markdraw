@@ -109,7 +109,7 @@ export interface ChatTurn {
   /** URL sources used on this turn, deduped by `url` in arrival order. */
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
-  incomplete?: "empty" | "pending";
+  incomplete?: "empty" | "pending" | "length";
   /** The reply was stopped with a tool call still open. */
   interrupted?: true;
   /** Why this reply failed (assistant turns only). It stays with the reply:
@@ -480,7 +480,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   // Per-turn state mirrored outside `runTurn` so `clear()` can drop it even
   // while the turn's finally-append is still pending.
   let turnReasoningMs: number | undefined;
-  let turnIncomplete: "empty" | "pending" | undefined;
+  let turnIncomplete: "empty" | "pending" | "length" | undefined;
   let turnError: AiChatError | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);

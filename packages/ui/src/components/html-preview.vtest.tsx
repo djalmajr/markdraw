@@ -494,6 +494,8 @@ describe("HtmlPreview", () => {
         const { press } = pageScript();
         expect((await press({ key: "1", code: "Digit1", ctrlKey: true })).sent).toHaveLength(1);
         expect((await press({ key: "1", code: "Digit1", ctrlKey: true }, (event) => event.preventDefault())).sent).toEqual([]);
+        // Ctrl+P, which the script prevents by itself.
+        expect(await press({ key: "p", code: "KeyP", ctrlKey: true }, (event) => event.preventDefault())).toEqual({ sent: [], prevented: true });
       });
 
       it("takes only the print key, and leaves copy, paste, select-all and undo to the page (P2)", async () => {
@@ -708,6 +710,8 @@ describe("HtmlPreview", () => {
         ["Ctrl+Backspace for the trash", { key: "Backspace", code: "Backspace", ctrlKey: true }],
         ["Delete for the trash", { key: "Delete", code: "Delete", ctrlKey: false }],
         ["F11 for the reader", { key: "F11", code: "F11", ctrlKey: false }],
+        ["Ctrl+, where P is on other keyboards", { key: ",", code: "KeyP", ctrlKey: true }],
+        ["Ctrl+Alt (AltGr) for a sign", { key: "π", code: "KeyP", ctrlKey: true, altKey: true }],
       ];
       it.each(SILENT)("answers to nothing else: %s (P5)", async (_name, key) => {
         const page = await mountPage();

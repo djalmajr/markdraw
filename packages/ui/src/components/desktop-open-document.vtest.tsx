@@ -224,6 +224,106 @@ async function type(text: string) {
   await settle(3_000);
 }
 
+describe("the keys of a French keyboard (MRK-430)", () => {
+  const tabs = () => all("[data-tab-id]").length;
+  const pressed = async (key: string, code: string) => {
+    fireEvent.keyDown(document.activeElement!, { key, code, ctrlKey: true });
+    await settle(400);
+  };
+
+  it("Ctrl+Z undoes and keeps the tab, and Ctrl+W closes it", async () => {
+    await mount([A], [{ path: "README.md", mode: "edit" }, { path: "other.md", mode: "edit" }]);
+    const view = EditorView.findFromDOM(paneAt(0).querySelector<HTMLElement>(".cm-editor")!)!;
+    const before = view.state.doc.toString();
+    view.focus();
+    view.dispatch({ changes: { from: 0, insert: "new " }, userEvent: "input.type" });
+    await pressed("z", "KeyW");
+    expect([tabs(), view.state.doc.toString()]).toEqual([2, before]);
+    await pressed("w", "KeyZ");
+    expect(tabs()).toBe(1);
+  }, TIMEOUT);
+});
+
+describe("closing the workspaces (MRK-132)", () => {
+  const names = () => all(".workspace-root-name").map((el) => el.textContent);
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+  const answer = async (label: string) => {
+    await click(all("button", question()!).find((el) => el.textContent!.trim() === label)!);
+    await settle(400);
+  };
+  /** The commands of the palette that close a workspace, without the name of their
+   *  group, and the palette closed again. */
+  async function closing() {
+    await ctrl("p", true);
+    const found = all('[role="option"]').map((el) => el.textContent!.replace(/Workspace$/, "")).filter((text) => /^Close.*Workspace/.test(text));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await settle(400);
+    return found;
+  }
+
+  it("the palette closes one of them by its name, or by its path when another has the same name", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: one", "Close Workspace: two"]);
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), question()]).toEqual([["one"], null]);
+    await openFolder("/other/one");
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: /other/one", "Close Workspace: /work/one"]);
+    await runCommand("Close Workspace: /work/one");
+    await settle(400);
+    expect(all(".workspace-root-block").map((el) => el.querySelector<HTMLElement>("[data-root-id]")!.dataset.rootId)).toEqual(["/other/one"]);
+  }, TIMEOUT);
+
+  const ALL: [string, () => Promise<void>][] = [
+    ["the palette", () => runCommand("Close All Workspaces")],
+    ["the menu of a workspace", () => runInWorkspace("two", "Close All Workspaces")],
+  ];
+  it.each(ALL)("all of them from %s, after a question that says how many", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    await ask();
+    expect(question()!.textContent).toContain("2 workspaces will be closed");
+    await answer("Cancel");
+    expect([names(), question()]).toEqual([["one", "two"], null]);
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(await closing()).toEqual([]);
+  }, TIMEOUT);
+
+  it("the keyboard goes to the tree when the button that had it is gone with its workspace", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect(names()).toEqual(["one"]);
+    expect(document.activeElement).toBe(document.querySelector("nav.file-tree"));
+  }, TIMEOUT);
+
+  it.each(ALL)("with all of them closed from %s, it goes to the first recent one, and not to the button that clears the list", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    workspace("two").querySelector<HTMLElement>(".workspace-root-btn")!.focus();
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(document.activeElement!.className).toBe("recent-item-main");
+  }, TIMEOUT);
+
+  it("and stays in the document when it was there", async () => {
+    await mount([A, B], [{ path: "README.md", mode: "edit" }]);
+    const editor = paneAt(0).querySelector<HTMLElement>(".cm-content")!;
+    editor.focus();
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), document.activeElement === editor]).toEqual([["one"], true]);
+  }, TIMEOUT);
+
+  it("with one open, its menu closes only it", async () => {
+    await mount([A], [{ path: "README.md" }]);
+    await click(workspace("one").querySelector<HTMLElement>(".workspace-root-btn")!);
+    expect(all('[role="menuitem"]').map((el) => el.textContent!.trim()).filter((text) => text.startsWith("Close"))).toEqual(["Close Workspace"]);
+  }, TIMEOUT);
+});
+
 describe("the row of the open document (MRK-181)", () => {
   it.each([
     { what: "the folder of the document first", first: A, second: B, open: "README.md" },

@@ -8,6 +8,7 @@ import {
   grokCliEngine,
 } from "./cli-bridge.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
+import type { AIStreamPart } from "../types.ts";
 
 const resolved: ResolvedModel = {
   id: "claude-sub/claude-sonnet-4-6",
@@ -77,6 +78,88 @@ describe("cli-bridge", () => {
     }
     expect(parts.some((p) => p.type === "text-delta" && p.text === "Hello")).toBe(true);
     expect(parts.some((p) => p.type === "done")).toBe(true);
+  });
+
+  it("a reply cut by the size limit is told as one incomplete/length before usage and done", async () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [{ type: "text", text: "cut here" }],
+          stop_reason: "max_tokens",
+        },
+      }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        usage: { input_tokens: 4, output_tokens: 512 },
+      }),
+    ];
+    const provider = claudeCliEngine.createProvider(resolved, async () => undefined, {
+      cliHost: {
+        streamChat: async (_req, onEvent) => {
+          for (const line of lines) onEvent({ type: "line", line });
+          onEvent({ type: "done" });
+        },
+      },
+    });
+    const parts: AIStreamPart[] = [];
+    for await (const part of provider.chat([{ role: "user", content: "hi" }])) {
+      parts.push(part);
+    }
+    expect(parts.some((p) => p.type === "text-delta" && p.text === "cut here")).toBe(true);
+    const incIdx = parts.findIndex((p) => p.type === "incomplete");
+    expect(parts[incIdx]).toEqual({ type: "incomplete", reason: "length" });
+    expect(parts.filter((p) => p.type === "incomplete")).toHaveLength(1);
+    expect(parts.slice(incIdx + 1).map((p) => p.type)).toEqual(["usage", "done"]);
+  });
+
+  it("a normal end_turn stays whole, and the LAST assistant message decides the reason", async () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "A" }], stop_reason: "max_tokens" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "AB" }], stop_reason: "end_turn" },
+      }),
+      JSON.stringify({ type: "result", subtype: "success" }),
+    ];
+    const provider = claudeCliEngine.createProvider(resolved, async () => undefined, {
+      cliHost: {
+        streamChat: async (_req, onEvent) => {
+          for (const line of lines) onEvent({ type: "line", line });
+          onEvent({ type: "done" });
+        },
+      },
+    });
+    const parts: AIStreamPart[] = [];
+    for await (const part of provider.chat([{ role: "user", content: "hi" }])) {
+      parts.push(part);
+    }
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it.each([
+    ["the result says that it was cut, and the message says nothing", null, "max_tokens", true],
+    ["the result says that the reply is whole, after a message that was cut", "max_tokens", "end_turn", false],
+    ["the result says nothing: the message rules", "max_tokens", null, true],
+  ])("%s", async (_, ofMessage, ofResult, cut) => {
+    const provider = claudeCliEngine.createProvider(resolved, async () => undefined, {
+      cliHost: {
+        streamChat: async (_req, onEvent) => {
+          const message = { content: [{ type: "text", text: "some words" }], stop_reason: ofMessage };
+          onEvent({ type: "line", line: JSON.stringify({ type: "assistant", message }) });
+          onEvent({ type: "line", line: JSON.stringify({ type: "result", subtype: "success", stop_reason: ofResult }) });
+          onEvent({ type: "done" });
+        },
+      },
+    });
+    const parts: AIStreamPart[] = [];
+    for await (const part of provider.chat([{ role: "user", content: "hi" }])) parts.push(part);
+    expect(parts.filter((part) => part.type === "incomplete")).toEqual(cut ? [{ type: "incomplete", reason: "length" }] : []);
   });
 
   it("surfaces CLI transport errors", async () => {

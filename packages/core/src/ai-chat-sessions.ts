@@ -101,7 +101,8 @@ const PersistedChatMessageSchema = v.object({
   reasoning: v.optional(v.string()),
   reasoningMs: v.optional(v.number()),
   sources: v.optional(v.array(PersistedChatSourceSchema)),
-  incomplete: v.optional(v.picklist(["empty", "pending"] as const)),
+  // A reason of a newer version loses the mark, and not the message.
+  incomplete: v.fallback(v.optional(v.picklist(["empty", "pending", "length"] as const)), undefined),
   error: v.fallback(v.optional(PersistedChatErrorSchema), undefined),
   /** The reply was stopped with a tool call still open. */
   interrupted: v.fallback(v.optional(v.boolean()), undefined),
