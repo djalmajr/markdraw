@@ -170,11 +170,12 @@ describe("open-media-and-diagram-files: zoom and position belong to the tab (MRK
       expect(narrow.page).toBe(4);
       expect(Math.abs(narrow.into - before.into)).toBeLessThanOrEqual(1);
 
-      // Pane 2 is the active one after the split.
+      // Pane 2 is the active one after the split — and holds a PDF of its
+      // own (MRK-207), so pane 1's tab is the first.
       await open(screen, tauri, PHOTO, 1);
       await screen.getByRole("button", "Zoom in").nth(1).tap();
       await expect.poll(async () => (await readViewer(tauri, 1)).zoom).toBe("125%");
-      await fileTabs(screen, PDF).tap();
+      await fileTabs(screen, PDF).first().tap();
       await open(screen, tauri, PHOTO);
       expect((await settled(() => readViewer(tauri))).zoom).toBe("Fit");
       expect((await readViewer(tauri, 1)).zoom).toBe("125%");
