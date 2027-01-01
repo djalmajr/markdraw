@@ -145,9 +145,10 @@ describe("the keyboard stays in the layer covering the document", () => {
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
       await screen.getByRole("navigation").getByText("notes.md").tap();
+      await screen.getByRole("tab", "Edit").tap();
       await editorOfNotes(screen).press("Control+p");
       // The key goes to the field of the palette itself: `press` focuses it.
-      const field = screen.getByPlaceholder("Type to filter…");
+      const field = screen.getByPlaceholder("Type a file name…");
       await expect.poll(() => focusState(tauri), { timeout: 10_000 }).toMatchObject({ inPalette: true, onField: true });
 
       // The field is the only stop: the edge wraps inside, the page is not reached.
@@ -175,8 +176,10 @@ describe("the keyboard stays in the layer covering the document", () => {
       await screen.getByRole("navigation").getByText("notes.md").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
       await screen.getByRole("tab", "Preview").tap();
-      // The chat takes the keyboard, away from the document; pane 0 is the
-      // active one and shows only the preview.
+      // Ctrl+1 answers only with two panes.
+      await screen.getByRole("button", /split editor/i).tap();
+      // The chat takes the keyboard, away from the document; pane 0 shows
+      // only the preview.
       const heading = screen.getByRole("heading", "Sample notes");
       await heading.press("Control+l");
       const composer = screen.getByPlaceholder(/ask about|ask anything/i);
