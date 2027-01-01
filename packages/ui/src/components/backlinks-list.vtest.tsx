@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { BacklinksList } from "./backlinks-list.tsx";
+import { BacklinksList, backlinkRowLabels } from "./backlinks-list.tsx";
 
 afterEach(cleanup);
 
@@ -97,6 +97,45 @@ describe("BacklinksList", () => {
     const shown = names.map((name) => `${name}/notes.md`);
     expect(rows.map((el) => el.textContent)).toEqual(shown);
     expect(rows.map((el) => el.getAttribute("aria-label"))).toEqual(shown);
+  });
+
+  it.each([
+    { roots: ["/w", "/x/one", "/y/two"], shown: ["w/one/notes.md", "x/one/notes.md", "two/notes.md"] },
+    { roots: ["C:\\w", "C:\\x\\one", "C:\\y\\two"], shown: ["w/one/notes.md", "x/one/notes.md", "two/notes.md"] },
+  ])("a path inside a folder and the name of another one never look the same: $roots (MRK-409)", ({ roots, shown }) => {
+    const paths = ["one/notes.md", "notes.md", "notes.md"];
+    const { baseElement } = render(() => (
+      <BacklinksList entries={roots.map((rootId, i) => ({ path: paths[i]!, label: "notes.md", rootId }))} onSelect={() => {}} />
+    ));
+    expect([...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent)).toEqual(shown);
+  });
+
+  it("one file with two rows, of a folder and of the one around it, is shown by the path in each one", () => {
+    const { baseElement } = render(() => (
+      <BacklinksList
+        entries={[
+          { path: "docs/notes.md", label: "notes.md", rootId: "/w" },
+          { path: "notes.md", label: "notes.md", rootId: "/w/docs" },
+        ]}
+        onSelect={() => {}}
+      />
+    ));
+    expect([...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent)).toEqual(["docs/notes.md", "notes.md"]);
+  });
+
+  it("any rows of different files look different", () => {
+    const names = ["one", "two", "notes.md"];
+    const places = names.flatMap((a) => names.flatMap((b) => [`/${a}`, `/${a}/${b}`]));
+    for (let seed = 1; seed <= 400; seed += 1) {
+      let now = seed;
+      const pick = <T,>(from: readonly T[]): T => from[(now = (now * 48271) % 2147483647) % from.length]!;
+      const entries = Array.from({ length: 5 }, () => ({ rootId: pick(places), path: pick(["notes.md", "one/notes.md", "two/one/notes.md"]), label: "notes.md" }));
+      const labels = backlinkRowLabels(entries);
+      const file = (i: number) => `${entries[i]!.rootId}/${entries[i]!.path}`;
+      for (let a = 0; a < 5; a += 1) for (let b = 0; b < a; b += 1) {
+        if (file(a) !== file(b)) expect(labels[a], JSON.stringify(entries)).not.toBe(labels[b]);
+      }
+    }
   });
 
   it("keeps the basename when no name repeats", () => {
