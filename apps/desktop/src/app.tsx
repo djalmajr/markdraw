@@ -146,8 +146,7 @@ import { modelRefOnConnect } from "./lib/ai-default-model.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { AppShell, toggleTocPanel } from "@markdraw/ui/components/app-shell.tsx";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
-import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
-import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/core/keybindings.ts";
+import { findShortcut } from "@markdraw/core/keybindings.ts";
 import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
@@ -4466,15 +4465,11 @@ export function App() {
         },
       };
 
-      // Single configurable dispatch: first catalog shortcut whose effective
-      // keys match the event wins.
-      const overrides = getStoredKeybindings();
-      for (const sc of SHORTCUTS) {
-        const cmd = keyCommands[sc.id];
-        if (cmd && matchBinding(e, effectiveKeys(sc.id, platform, overrides))) {
-          cmd(e);
-          return;
-        }
+      // Single configurable dispatch, with the keys the person chose.
+      const shortcut = findShortcut(e, platform, (id) => id in keyCommands);
+      if (shortcut) {
+        keyCommands[shortcut.id]!(e);
+        return;
       }
 
       // ── Shortcuts NOT in the catalog (not user-remappable) ──────────────────

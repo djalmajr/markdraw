@@ -224,6 +224,26 @@ async function type(text: string) {
   await settle(3_000);
 }
 
+describe("the keys of a French keyboard (MRK-430)", () => {
+  const tabs = () => all("[data-tab-id]").length;
+  const pressed = async (key: string, code: string) => {
+    fireEvent.keyDown(document.activeElement!, { key, code, ctrlKey: true });
+    await settle(400);
+  };
+
+  it("Ctrl+Z undoes and keeps the tab, and Ctrl+W closes it", async () => {
+    await mount([A], [{ path: "README.md", mode: "edit" }, { path: "other.md", mode: "edit" }]);
+    const view = EditorView.findFromDOM(paneAt(0).querySelector<HTMLElement>(".cm-editor")!)!;
+    const before = view.state.doc.toString();
+    view.focus();
+    view.dispatch({ changes: { from: 0, insert: "new " }, userEvent: "input.type" });
+    await pressed("z", "KeyW");
+    expect([tabs(), view.state.doc.toString()]).toEqual([2, before]);
+    await pressed("w", "KeyZ");
+    expect(tabs()).toBe(1);
+  }, TIMEOUT);
+});
+
 describe("the row of the open document (MRK-181)", () => {
   it.each([
     { what: "the folder of the document first", first: A, second: B, open: "README.md" },

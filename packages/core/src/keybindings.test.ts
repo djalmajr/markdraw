@@ -4,6 +4,7 @@ import {
   clearKeybinding,
   deadKeybinding,
   effectiveKeys,
+  findShortcut,
   formatBinding,
   getStoredKeybindings,
   keybindingConflicts,
@@ -68,6 +69,57 @@ describe("matchBinding", () => {
   it("matches punctuation/digit codes (⌘\\ , ⌘1)", () => {
     expect(matchBinding(ev({ metaKey: true, key: "\\", code: "Backslash" }), ["⌘", "\\"])).toBe(true);
     expect(matchBinding(ev({ metaKey: true, key: "1", code: "Digit1" }), ["⌘", "1"])).toBe(true);
+  });
+});
+
+describe("findShortcut, by the layout of the keyboard (MRK-430)", () => {
+  beforeEach(() => localStorage.clear());
+  const find = (key: string, code: string, over: Partial<KeyEventLike> = { ctrlKey: true }) =>
+    findShortcut(ev({ code, key, ...over }), over.metaKey ? "mac" : "other")?.id;
+
+  it.each([
+    ["French: undo", "z", "KeyW", undefined],
+    ["French: close", "w", "KeyZ", "tab.close"],
+    ["Dvorak: copy", "c", "KeyI", undefined],
+    ["Dvorak: redo", "y", "KeyT", undefined],
+    ["Dvorak: settings", ",", "KeyW", "app.settings"],
+    ["Dvorak: chat", "l", "KeyP", "ai.openChat"],
+    ["Dvorak: save", "s", "Semicolon", "file.save"],
+    ["Colemak: R", "r", "KeyS", undefined],
+  ])("%s: the letter rules", (_, key, code, id) => {
+    expect(find(key, code)).toBe(id);
+  });
+
+  it.each([
+    ["Russian: save", "ы", "KeyS", "file.save"],
+    ["Greek: close", "ς", "KeyW", "tab.close"],
+    ["Hebrew: close", "'", "KeyW", "tab.close"],
+    ["French: first pane", "&", "Digit1", "view.focusFirstPane"],
+    ["a key that says nothing", "Unidentified", "KeyP", "nav.quickOpen"],
+  ])("%s: the place of the key helps", (_, key, code, id) => {
+    expect(find(key, code)).toBe(id);
+  });
+
+  it("AltGr types a character, and Ctrl+Alt of a keyboard that is not Latin is a shortcut", () => {
+    const both = { altKey: true, ctrlKey: true };
+    expect(find("ó", "KeyO", both)).toBeUndefined();
+    expect(find("Ó", "KeyO", { ...both, shiftKey: true })).toBeUndefined();
+    expect(find("o", "KeyO", both)).toBe("nav.workspaceSymbols");
+    expect(find("щ", "KeyO", both)).toBe("nav.workspaceSymbols");
+    setStoredKeybinding("tab.close", { mac: ["⌘", "⌥", "Q"], other: ["Ctrl", "Alt", "Q"] });
+    expect(find("@", "KeyQ", both)).toBeUndefined();
+  });
+
+  it("Option changes the letter on a Mac", () => {
+    expect(find("ø", "KeyO", { altKey: true, metaKey: true })).toBe("nav.workspaceSymbols");
+  });
+
+  it("looks only among the commands that run, with the keys of the person", () => {
+    const press = ev({ ctrlKey: true, key: "p", code: "KeyP" });
+    expect(findShortcut(press, "other", (id) => id !== "nav.quickOpen")).toBeUndefined();
+    setStoredKeybinding("nav.quickOpen", { mac: ["⌘", "B"], other: ["Ctrl", "B"] });
+    setStoredKeybinding("tab.close", { mac: ["⌘", "P"], other: ["Ctrl", "P"] });
+    expect(findShortcut(press, "other")?.id).toBe("tab.close");
   });
 });
 
