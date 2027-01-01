@@ -431,6 +431,25 @@ export function createFolder(deps: FolderDeps) {
     };
   }
   const rootsWith = (paths: readonly string[]) => changedIn(paths).rootIds;
+  /** The paths of an event from each open folder that has them, by the path of the
+   *  folder. `whole` when one is there by another name only (a link), or is the folder
+   *  itself or one above it. Nothing for an event with many paths: to ask about each
+   *  file once costs less then. */
+  function placesOf(paths: readonly string[]): Map<string, { files: string[]; whole: boolean }> | undefined {
+    if (paths.length > 100) return undefined;
+    const places = new Map<string, { files: string[]; whole: boolean }>();
+    for (const path of paths) {
+      for (const rootId of rootsWith([path])) {
+        const root = rootPaths().get(rootId)!;
+        const place = places.get(root) ?? { files: [], whole: false };
+        const inside = pathFrom(root, path);
+        if (inside) place.files.push(inside);
+        else place.whole = true;
+        places.set(root, place);
+      }
+    }
+    return places;
+  }
 
   /** A text of an earlier page is of a folder that did not open in this one. */
   function adoptClosedRoot(rootId: string, path: string): void {
@@ -2263,6 +2282,7 @@ export function createFolder(deps: FolderDeps) {
     openUnreadFolder,
     collapseOnDemand,
     changedIn,
+    placesOf,
     rootsWith,
   };
 }

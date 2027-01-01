@@ -714,6 +714,21 @@ describe("one file in more than one open folder", () => {
       expect(folder.rootsWith([changed])).toEqual(expected);
     });
 
+    it("the place of each path in the open folders, and the folder whole when a link hides it", async () => {
+      const { folder } = await opened(["/w", "/w/sub", "/link"], { "/link": "/w/sub" });
+      const places = (paths: string[]) => Object.fromEntries(folder.placesOf(paths)!);
+      expect(places(["/w/a.md"])).toEqual({ "/w": { files: ["a.md"], whole: false } });
+      expect(places(["/w/a.md", "/w/sub/b.md"])).toEqual({
+        "/w": { files: ["a.md", "sub/b.md"], whole: false },
+        "/w/sub": { files: ["b.md"], whole: false },
+        "/link": { files: [], whole: true },
+      });
+      expect(places(["/link/c.md", "/w/sub/b.md"])["/link"]).toEqual({ files: ["c.md"], whole: true });
+      expect(places(["/w/sub"])["/w/sub"]).toEqual({ files: [], whole: true });
+      expect(places(["/elsewhere/a.md"])).toEqual({});
+      expect(folder.placesOf(Array.from({ length: 101 }, (_, i) => `/w/${i}.md`))).toBeUndefined();
+    });
+
     it("a folder opened by a link inside another open one is told by the innermost name", async () => {
       const { folder } = await opened(["/w", "/w/link", "/real"], { "/w/link": "/real" });
       expect(folder.rootsWith(["/w/link/a.md"])).toEqual(["/w", "/w/link", "/real"]);
