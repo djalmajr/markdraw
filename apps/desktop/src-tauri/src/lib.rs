@@ -403,9 +403,20 @@ fn read_dir_walk(
     Ok(entries)
 }
 
+/// The dialogs already asked for: one that is sent again opens no second window.
+#[derive(Default)]
+struct DialogCalls(invoke_once::Once);
+
 #[tauri::command]
-async fn open_directory_dialog(app: AppHandle) -> Result<Option<String>, String> {
+async fn open_directory_dialog<R: Runtime>(
+    app: AppHandle<R>,
+    calls: tauri::State<'_, DialogCalls>,
+    call_id: String,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    if !calls.0.claim(&call_id) {
+        return Ok(None);
+    }
     let path = app.dialog().file().blocking_pick_folder();
     Ok(path.map(|p| p.to_string()))
 }
@@ -471,12 +482,17 @@ impl SaveDialog {
 }
 
 #[tauri::command]
-async fn save_file_dialog(
-    app: AppHandle,
+async fn save_file_dialog<R: Runtime>(
+    app: AppHandle<R>,
+    calls: tauri::State<'_, DialogCalls>,
+    call_id: String,
     default_dir: Option<String>,
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    if !calls.0.claim(&call_id) {
+        return Ok(None);
+    }
     // `_made` stays until the person answered.
     let SaveDialog {
         filter,
@@ -2632,6 +2648,7 @@ pub fn run() {
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
+        .manage(DialogCalls::default())
         .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
@@ -2971,6 +2988,113 @@ mod tests {
             respect_gitignore: respect,
             opened,
         }
+    }
+
+    /// The dialogs app: no dialog plugin, so touching a dialog panics — which
+    /// is how these tests see whether a call reached one.
+    fn dialog_app() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .manage(DialogCalls::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    fn mtime(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_re_sent_open_directory_dialog_answers_cancelled_and_opens_nothing() {
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        assert!(calls.0.claim("call-1"), "the first call took the id");
+        let answer = tauri::async_runtime::block_on(open_directory_dialog(
+            app.handle().clone(),
+            calls,
+            "call-1".into(),
+        ));
+        assert_eq!(answer, Ok(None), "a re-send is answered like a cancel");
+    }
+
+    #[test]
+    fn a_re_sent_save_file_dialog_answers_cancelled_and_makes_no_folder() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join(".markdraw/chats");
+        let before = mtime(dir.path());
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        assert!(calls.0.claim("call-1"), "the first call took the id");
+        let answer = tauri::async_runtime::block_on(save_file_dialog(
+            app.handle().clone(),
+            calls,
+            "call-1".into(),
+            Some(missing.display().to_string()),
+            "chat.md".into(),
+        ));
+        assert_eq!(answer, Ok(None), "a re-send is answered like a cancel");
+        assert!(!missing.exists(), "the re-send leaves no folder behind");
+        // `MadeFolders` rolls its folders back on the way out, so the parent's
+        // clock is what shows a folder was made and un-made at all.
+        assert_eq!(mtime(dir.path()), before, "the re-send touches no folder");
+    }
+
+    #[test]
+    fn the_first_call_of_each_dialog_is_not_answered_by_the_guard() {
+        // Without the dialog plugin, reaching a dialog panics: the panic is the
+        // proof that the guard let the first call through.
+        let app = dialog_app();
+        let calls = app.state::<DialogCalls>();
+        let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(open_directory_dialog(
+                app.handle().clone(),
+                calls.clone(),
+                "call-1".into(),
+            ))
+        }));
+        assert!(reached.is_err(), "the first open call never reached a dialog");
+        let dir = tempdir().unwrap();
+        let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tauri::async_runtime::block_on(save_file_dialog(
+                app.handle().clone(),
+                calls,
+                "call-2".into(),
+                Some(dir.path().join("chats").display().to_string()),
+                "chat.md".into(),
+            ))
+        }));
+        assert!(reached.is_err(), "the first save call never reached a dialog");
+    }
+
+    #[test]
+    fn two_sends_of_one_save_at_the_same_time_open_one_dialog() {
+        // The app is leaked so the two tasks own only `Send` pieces, as the
+        // spawn of `ai_http.rs` does: what reaches the dialog panics there,
+        // and the panic travels back as the failure of its join.
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join(".markdraw/chats");
+        let app: &'static tauri::App<tauri::test::MockRuntime> =
+            Box::leak(Box::new(dialog_app()));
+        let sends = [0, 1].map(|_| {
+            tauri::async_runtime::spawn(save_file_dialog(
+                app.handle().clone(),
+                app.state::<DialogCalls>(),
+                "call-1".into(),
+                Some(missing.display().to_string()),
+                "chat.md".into(),
+            ))
+        });
+        let answers: Vec<_> = tauri::async_runtime::block_on(async move {
+            let [first, second] = sends;
+            vec![first.await, second.await]
+        });
+        let reached = answers.iter().filter(|answer| answer.is_err()).count();
+        let cancelled = answers
+            .iter()
+            .filter(|answer| matches!(answer, Ok(Ok(None))))
+            .count();
+        assert_eq!(reached, 1, "exactly one call opened a dialog");
+        assert_eq!(cancelled, 1, "the call at the same time was answered the cancel");
+        assert!(!missing.exists(), "the folder of the canceled window is gone");
     }
 
     #[test]

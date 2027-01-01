@@ -2021,6 +2021,11 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
   color: hsl(var(--foreground));
   background: hsl(var(--bg-selected));
 }
+/* WebKitGTK can stop this animation near transparent, and the button never looks open. */
+.rp-icon-btn[data-open],
+.ai-mp-trigger[data-open] {
+  transition: none;
+}
 
 .rp-overflow-menu {
   min-width: 11rem;

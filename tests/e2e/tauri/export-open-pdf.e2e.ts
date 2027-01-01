@@ -86,7 +86,7 @@ describe("export-pdf: a PDF that is open is copied (MRK-284)", () => {
         .toBe(true);
       expect(readdirSync(dirs.outside)).toEqual(["my copy.pdf"]);
       expect(readFileSync(original).equals(bytes)).toBe(true);
-      expect(JSON.parse(String(await tauri.evalJs(`(() => window.__mrk284Asked)()`)))).toEqual({
+      expect(JSON.parse(String(await tauri.evalJs(`(() => window.__mrk284Asked)()`)))).toMatchObject({
         defaultDir: join(dirs.root, "media"),
         defaultName: "sample.pdf",
       });

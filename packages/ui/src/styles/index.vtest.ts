@@ -205,3 +205,65 @@ describe("MRK-115 tree row marks paint immediately (cascade-evaluated)", () => {
     expect(sameValue(cs.outlineColor, `hsl(${themeVar("--primary")})`)).toBe(true);
   });
 });
+
+// MRK-124 — the same MRK-115 shape on the two menu triggers: `.rp-icon-btn`
+// and `.ai-mp-trigger` animate their background, and an open menu shows
+// through another background on `[data-open]`. The state must paint at once,
+// and hover must keep its own transition. Cascade-evaluated as above: the
+// document carries the real index.css and the assertions read what wins.
+describe("MRK-124 open menu marks paint immediately (cascade-evaluated)", () => {
+  let closedIconBtn: HTMLElement;
+  let openIconBtn: HTMLElement;
+  let closedTrigger: HTMLElement;
+  let openTrigger: HTMLElement;
+
+  beforeAll(() => {
+    const style = document.createElement("style");
+    style.textContent = stripTailwindDirectives(cssSource);
+    document.head.appendChild(style);
+    // `[data-open]` is what PopoverTrigger puts on the trigger (popover.vtest.tsx).
+    const renderBtn = (cls: string, open: boolean): HTMLElement => {
+      const el = document.createElement("button");
+      el.className = cls;
+      if (open) el.setAttribute("data-open", "");
+      document.body.appendChild(el);
+      return el;
+    };
+    closedIconBtn = renderBtn("rp-icon-btn", false);
+    openIconBtn = renderBtn("rp-icon-btn", true);
+    closedTrigger = renderBtn("ai-mp-trigger", false);
+    openTrigger = renderBtn("ai-mp-trigger", true);
+    expect(themeVar("--bg-selected"), ":root --bg-selected not visible in the test document").not.toBe("");
+    expect(themeVar("--bg-hover-deep"), ":root --bg-hover-deep not visible in the test document").not.toBe("");
+  });
+
+  it("M1: the open icon button's mark paints at once — background does not animate and is the --bg-selected token", () => {
+    expect(
+      animatesBackground(computed(openIconBtn)),
+      `open icon button animates background (computed transition: "${computed(openIconBtn).transition}") — the mark would ride the hover transition (MRK-124)`,
+    ).toBe(false);
+    expect(sameValue(computed(openIconBtn).backgroundColor, `hsl(${themeVar("--bg-selected")})`)).toBe(true);
+  });
+
+  it("M2: control — a closed icon button keeps its hover background transition", () => {
+    expect(
+      animatesBackground(computed(closedIconBtn)),
+      `closed icon button no longer animates background (computed transition: "${computed(closedIconBtn).transition}") — hover feedback frozen`,
+    ).toBe(true);
+  });
+
+  it("M3: the open model trigger's mark paints at once — background does not animate and is the --bg-hover-deep token", () => {
+    expect(
+      animatesBackground(computed(openTrigger)),
+      `open model trigger animates background (computed transition: "${computed(openTrigger).transition}") — the mark would ride the hover transition (MRK-124)`,
+    ).toBe(false);
+    expect(sameValue(computed(openTrigger).backgroundColor, `hsl(${themeVar("--bg-hover-deep")})`)).toBe(true);
+  });
+
+  it("M4: control — a closed model trigger keeps its hover background transition", () => {
+    expect(
+      animatesBackground(computed(closedTrigger)),
+      `closed model trigger no longer animates background (computed transition: "${computed(closedTrigger).transition}") — hover feedback frozen`,
+    ).toBe(true);
+  });
+});
