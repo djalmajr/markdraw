@@ -73,8 +73,9 @@ function isUsable(target: Element | null | undefined): target is HTMLElement {
     && (target.checkVisibility?.() ?? true);
 }
 
-/** The editor of the active pane, else the document it shows. */
-function documentTarget(): HTMLElement | null {
+/** The editor of the active pane, else the document it shows. Exported for
+ *  what gives the keyboard back like a palette does: the panel tab strip (MRK-417). */
+export function documentKeyboardTarget(): HTMLElement | null {
   const pane = findInApp(document, ".pane-view-active") ?? document;
   const selection = document.getSelection();
   const selected = selection && !selection.isCollapsed ? selection.anchorNode?.parentElement : null;
@@ -105,7 +106,7 @@ function giveBack(origin: Element | null): void {
     putFocus(place);
     if (document.activeElement === place) return;
   }
-  documentTarget()?.focus({ preventScroll: true });
+  documentKeyboardTarget()?.focus({ preventScroll: true });
 }
 
 /** Tab goes around inside `viewer`: the page behind it is not reached. What is
@@ -192,5 +193,5 @@ export function createDialogReturn(isOpen: () => boolean): () => HTMLElement | n
     },
     () => {},
   );
-  return () => placeAfter(origin) ?? documentTarget();
+  return () => placeAfter(origin) ?? documentKeyboardTarget();
 }

@@ -24,6 +24,8 @@ coverage:
   - `tests/e2e/tauri/outline-titles.e2e.ts`
   - `packages/ui/src/components/toc-panel-button.vtest.tsx`
   - `tests/e2e/tauri/outline-button-expand-all.e2e.ts`
+  - `packages/ui/src/components/panel-close-focus.vtest.tsx`
+  - `tests/e2e/tauri/panel-tab-close-keeps-keyboard.e2e.ts`
 files:
   - packages/ui/src/components/toc-panel.tsx
   - packages/ui/src/components/backlinks-list.tsx
@@ -50,6 +52,7 @@ Navegar pela estrutura do documento e ver quem aponta para ele.
 10. Variação: quando **dois arquivos da lista têm o mesmo nome**, cada um mostra o caminho dentro da pasta aberta (e o nome da pasta aberta, se os caminhos também forem iguais); o leitor de tela anuncia o mesmo. Sem nome repetido, a lista mostra só o nome do arquivo.
 11. **Clicar num link para um título durante um "Refresh Workspace"** → se o índice já conhece o título, ele abre de imediato; título desconhecido é buscado depois da leitura, e quem trocou de documento antes não é levado de volta.
 12. **"Reload document"** com o arquivo mudado no disco, sem aviso do sistema → o documento recarrega e a aba "References", os símbolos e os títulos passam a seguir o novo texto. Com alterações não salvas, o app pergunta antes: cancelar mantém o texto, confirmar recarrega do disco.
+13. **Fechar uma aba do painel** — pelo ×, pelo botão do meio ou pelo menu da aba ("Close", "Close Others", "Close to the Right", "Close All") → o teclado fica na aba que passa para a frente, ou no documento do painel em uso quando o painel fecha; quem escrevia no documento, no chat ou no campo do renomeio fica com o teclado, e a pergunta de exclusão o segura enquanto está aberta (MRK-417).
 
 ## Resultado esperado
 O outline dirige a rolagem e a lista de referências mostra quem linka para o documento, conforme o último texto salvo.

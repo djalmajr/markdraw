@@ -31,7 +31,7 @@ import type { EditorApi } from "./editor.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
 import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
-import { fromRpTabDndId } from "./right-panel-tabs.tsx";
+import { fromRpTabDndId, restorePanelKeyboard } from "./right-panel-tabs.tsx";
 import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
 import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
@@ -746,7 +746,13 @@ export function AppShell(props: AppShellProps) {
         confirmLabel: m.ai_chat_delete(),
         variant: "destructive",
       });
-      if (!confirmed || !find()) return;
+      if (!confirmed) {
+        // The question held the keyboard; it is gone and nothing closed. What
+        // the strip owed the keyboard before the question lands it now (MRK-417).
+        restorePanelKeyboard();
+        return;
+      }
+      if (!find()) return;
     }
     s.deleteChat(id);
   }

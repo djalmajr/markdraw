@@ -141,6 +141,7 @@ export function TocPanel(props: TocPanelProps) {
       <RightPanelTabs
         tabs={props.tabs ?? []}
         activeId={activeTab()}
+        visible={props.tocVisible && props.hasRoot}
         onSelect={changeTab}
         onClose={(id) => props.onClose?.(id)}
         onCloseOthers={(id) => props.onCloseOthers?.(id)}
