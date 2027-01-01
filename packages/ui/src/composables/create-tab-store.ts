@@ -1,4 +1,4 @@
-import { createSignal, getOwner, onCleanup } from "solid-js";
+import { createEffect, createSignal, getOwner, onCleanup } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import {
   type TabId,
@@ -119,6 +119,10 @@ export interface TabStore {
    *  reopen stack keeps in its place (a draft with no file) or null to drop it. */
   updateTabFile(tabId: TabId, newFilePath: string, newFileName: string, newRootId?: string, content?: TabContent, resolveCollision?: (displaced: TabState) => TabState | null): TabState | undefined;
   markTabNeedsLoad(tabId: TabId): void;
+  /** A tab coming back from the saved session: the mode it was left in, and whether it
+   *  was fixed or temporary. The pane keeps one temporary tab: the last one to come back
+   *  is the temporary one, an earlier one comes back fixed. No tab takes another's place. */
+  restoreTabState(tabId: TabId, saved: Pick<PersistedTab, "editorMode" | "isPinned">): void;
 
   getTab(tabId: TabId): TabState | undefined;
   /** The tab showing a file: the one with the canonical id, else a tab of that
@@ -721,6 +725,15 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     );
   }
 
+  function restoreTabState(tabId: TabId, saved: Pick<PersistedTab, "editorMode" | "isPinned">): void {
+    setTabList((prev) => prev.map((tab) => {
+      if (tab.id === tabId) return { ...tab, editorMode: saved.editorMode, isPinned: saved.isPinned };
+      // The temporary place passes to the one coming back: an earlier one is fixed.
+      if (!saved.isPinned && !tab.isPinned) return { ...tab, isPinned: true };
+      return tab;
+    }));
+  }
+
   function pinTab(tabId: TabId): void {
     const tab = latestTab(tabId);
     if (!tab || tab.isPinned) return;
@@ -748,13 +761,16 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     if (discarded) return;
     clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
+      // The mode of the tab on the screen lives in the pane until a snapshot:
+      // the session saves what is on it, so changing the mode alone writes it.
+      const shownId = activeId();
       const live: PersistedTab[] = tabList().map((t) => ({
         id: t.id,
         filePath: t.filePath,
         rootId: t.rootId,
         fileName: t.fileName,
         isPinned: t.isPinned,
-        editorMode: t.editorMode,
+        editorMode: t.id === shownId ? pane.editorMode() : t.editorMode,
       }));
       const liveIds = new Set(live.map((t) => t.id));
       const held = pendingSession?.tabs.filter((t) => !liveIds.has(t.id)) ?? [];
@@ -775,6 +791,17 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       if (typeof localStorage === "undefined") return;
       setTabSession({ tabs, activeTabId }, storageKey);
     }, 500);
+  }
+
+  // A change of the mode on the screen is a change of the saved session even
+  // when it is the only thing the person did: the write is armed for it.
+  if (getOwner()) {
+    createEffect(
+      () => pane.editorMode(),
+      (_mode, before) => {
+        if (before !== undefined) persistSession();
+      },
+    );
   }
 
   function holdPendingSession(pending: PersistedTabSession | null): void {
@@ -824,6 +851,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     clearTabDiskChange,
     updateTabFile,
     markTabNeedsLoad,
+    restoreTabState,
 
     getTab,
     findTabByFile,

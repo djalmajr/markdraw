@@ -117,7 +117,8 @@ export interface RestoredTabs {
 
 /**
  * Restore the persisted tabs of the roots that just opened into `pane`'s tab
- * store, marking each tab `needsLoad` so activation reads it from disk.
+ * store, marking each tab `needsLoad` so activation reads it from disk. Each
+ * one comes back in the mode it was saved in, fixed or temporary as it was.
  *
  * `session` is the snapshot the caller took before anything reopened, never
  * the live storage: the tab store rewrites that key while roots are still
@@ -155,6 +156,7 @@ export function restoreTabsForRoots(
     if (pane.tabs.getTab(persisted.id)) continue;
 
     const id = pane.tabs.openTab(entry, persisted.rootId, { background: true });
+    pane.tabs.restoreTabState(id, { editorMode: persisted.editorMode, isPinned: persisted.isPinned });
     pane.tabs.markTabNeedsLoad(id);
     firstTabId ??= id;
     tabIds.push(id);

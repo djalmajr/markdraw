@@ -573,6 +573,25 @@ describe("createTabStore", () => {
       expect(store.getTab(id)?.previewScrollAnchor).toEqual({ blockIndex: 1, offset: 12 });
     });
   });
+  it("restoreTabState gives the restored tab its mode and pin, and the pane one temporary tab", () => {
+    // MRK-395. Mutation captured: pinning every tab would lose the temporary
+    // one; pinning none would leave two; always pinning the others would take
+    // the place of the person's temporary tab on a restore that is itself fixed.
+    withStore((store) => {
+      store.loadInActiveTab(entry("user.md"), "r"); // the person's temporary tab
+      flush();
+      store.openTab(entry("a.md"), "r", { background: true });
+      store.restoreTabState("r::a.md", { editorMode: "edit", isPinned: true });
+      flush();
+      expect(store.getTab("r::a.md")).toMatchObject({ editorMode: "edit", isPinned: true });
+      expect(store.getTab("r::user.md")?.isPinned).toBe(false);
+      store.openTab(entry("b.md"), "r", { background: true });
+      store.restoreTabState("r::b.md", { editorMode: "split", isPinned: false });
+      flush();
+      expect(store.getTab("r::b.md")).toMatchObject({ editorMode: "split", isPinned: false });
+      expect(store.getTab("r::user.md")?.isPinned).toBe(true); // the older temporary is fixed
+    });
+  });
 });
 
 describe("closeTabsWithoutReopen (MRK-131 F3)", () => {
