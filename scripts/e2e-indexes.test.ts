@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
@@ -60,4 +60,19 @@ test.skipIf(!hasLock)("a data folder that is not absolute is not used, as in the
   const real = index(".local/share", "app.markdraw-e2e");
   expect(await run("hold_e2e_indexes; clear_e2e_indexes", "data").exited).toBe(0);
   expect([existsSync(beside), existsSync(real)]).toEqual([true, false]);
+});
+
+test("a run holds the indexes before the app starts, and only the end of it takes them away", () => {
+  const lines = readFileSync(join(import.meta.dir, "run-e2e.sh"), "utf8").split("\n").filter((line) => !/^\s*#/.test(line));
+  const only = (pattern: RegExp) => {
+    const found = lines.flatMap((line, at) => (pattern.test(line) ? [at] : []));
+    expect(found, String(pattern)).toHaveLength(1);
+    return found[0]!;
+  };
+  const order = [
+    /^\. scripts\/e2e-indexes\.sh$/, /^cleanup\(\) \{$/, /^\s+clear_e2e_indexes$/, /^trap cleanup EXIT INT TERM$/,
+    /^hold_e2e_indexes$/, /^\(cd apps\/desktop && .*scripts\/dev\.sh /,
+  ].map(only);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(lines.filter((line) => line.includes("ai-index"))).toEqual([]);
 });
