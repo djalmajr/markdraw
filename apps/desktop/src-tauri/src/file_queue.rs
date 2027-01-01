@@ -1095,7 +1095,6 @@ mod tests {
 
     /// A rename is about the file that its path leads to at its turn, and not about
     /// one that the path led to while it waited.
-    #[cfg(unix)]
     #[test]
     fn a_rename_goes_by_the_file_of_its_turn() {
         let page = Page::new();
@@ -1124,7 +1123,8 @@ mod tests {
         all_known(dir.path());
         go.send(()).unwrap();
         was_moved.recv_timeout(DEADLINE).unwrap();
-        fs::remove_file(&link).unwrap();
+        // On Windows a link to a folder is removed as a folder.
+        fs::remove_file(&link).or_else(|_| fs::remove_dir(&link)).unwrap();
         link_dir(path("two"), &link);
         go.send(()).unwrap();
         finish(earlier).unwrap().unwrap();
