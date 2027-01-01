@@ -35,6 +35,8 @@ use tauri::{
 };
 use tokio::{sync::watch, time::Instant};
 
+use crate::safe_write;
+
 /// How long an operation waits for an earlier one that has not learned yet
 /// which files it touches.
 const UNKNOWN: Duration = Duration::from_millis(200);
@@ -55,6 +57,9 @@ struct Operation {
     stage: Stage,
     /// Every name of what it touches, as asked and as found on the disk.
     names: HashSet<PathBuf>,
+    /// The names of the first path: what a rename, a move or a delete takes
+    /// away. Its destination is not its own.
+    takes: HashSet<PathBuf>,
     /// The ones of `names` that a copy only reads: its source.
     read: HashSet<PathBuf>,
     kind: Kind,
@@ -108,12 +113,19 @@ impl Operation {
     }
 }
 
-/// What an operation took away, for the ones that were already waiting.
+/// What an operation took away, for the ones that were already in the list.
 struct Removal {
-    by: u64,
     /// The operations before this one had arrived.
     before: u64,
-    names: Vec<PathBuf>,
+    names: Vec<Taken>,
+}
+
+#[derive(Clone)]
+struct Taken {
+    name: PathBuf,
+    was: Option<(u64, u64)>,
+    /// Nothing had the name when the removal ended.
+    gone: bool,
 }
 
 #[derive(Default)]
@@ -174,16 +186,21 @@ impl List {
             .any(|o| o.kind == Kind::Copy && o.stage == Stage::Running && own.touches(o))
     }
 
-    fn gone(&self, id: u64) -> bool {
+    /// The records of the removals that ended while it was in the list, over the
+    /// files it works on. Of a rename, a move or a delete, only what it takes counts.
+    fn taken(&self, id: u64) -> Vec<Taken> {
         let own = &self.operations[self.position(id)];
-        self.removals.iter().any(|removal| {
-            removal.by < id
-                && id < removal.before
-                && own
-                    .names
-                    .iter()
-                    .any(|name| removal.names.iter().any(|gone| within(name, gone)))
-        })
+        let names = match own.kind {
+            Kind::Removal => &own.takes,
+            _ => &own.names,
+        };
+        self.removals
+            .iter()
+            .filter(|removal| id < removal.before)
+            .flat_map(|removal| &removal.names)
+            .filter(|taken| names.iter().any(|name| within(name, &taken.name)))
+            .cloned()
+            .collect()
     }
 
     fn leave(&mut self, id: u64) {
@@ -276,6 +293,7 @@ impl Queue {
             arrived: Instant::now(),
             stage: Stage::Waiting,
             names: paths.iter().cloned().collect(),
+            takes: HashSet::new(),
             read: match kind {
                 Kind::Copy => paths.first().cloned().into_iter().collect(),
                 _ => HashSet::new(),
@@ -401,27 +419,33 @@ impl Place {
         let mut names = self.paths.iter().map(|path| found(path));
         let first = names.next().unwrap_or_default();
         let others: Vec<_> = names.flatten().collect();
-        let gone = {
+        let taken = {
             let mut list = self.queue.list();
             let position = list.position(self.id);
             let own = &mut list.operations[position];
             if self.kind == Kind::Copy {
                 own.read.extend(first.iter().cloned());
             }
-            own.names.extend(first.into_iter().chain(others));
+            own.names.extend(first.iter().cloned().chain(others));
+            own.takes.extend(first);
             own.known = true;
             let free = matches!(list.look(self.id), Look::Free);
             if free {
                 list.operations[position].stage = Stage::Running;
             }
-            let gone = list.gone(self.id);
+            let taken = list.taken(self.id);
             drop(list);
             self.queue.changed.send_replace(());
             if !free {
                 return Step::Wait(self, work);
             }
-            gone
+            taken
         };
+        // Without the lock: a disk that does not answer would hold the window too.
+        let gone = taken.iter().any(|taken| match self.kind {
+            Kind::Removal => !still_there(&taken.name, taken.was),
+            _ => taken.gone,
+        });
         let present = match self.kind {
             Kind::Removal => self.present(),
             _ => vec![],
@@ -438,31 +462,84 @@ impl Place {
         Step::Done(result)
     }
 
-    /// The names of the first path that exist now: what a rename, a move or a
-    /// delete takes away.
-    fn present(&self) -> Vec<PathBuf> {
+    /// The names on the disk of what a rename, a move or a delete takes away,
+    /// and what each one was.
+    fn present(&self) -> Vec<(PathBuf, Option<(u64, u64)>)> {
         let source = self.paths.first();
         let mut names: Vec<_> = source.iter().flat_map(|path| found(path)).collect();
         names.extend(source.cloned());
-        names.retain(|name| std::fs::symlink_metadata(name).is_ok());
         names
+            .into_iter()
+            .filter_map(|name| match std::fs::symlink_metadata(&name) {
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                // A name whose identity cannot be read is recorded without one.
+                _ => {
+                    let which = safe_write::entry_identity(&name);
+                    Some((name, which))
+                }
+            })
+            .collect()
     }
 
-    fn note_removal(&self, mut names: Vec<PathBuf>) {
-        names.retain(|name| {
-            std::fs::symlink_metadata(name).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        });
-        if names.is_empty() {
+    fn note_removal(&self, names: Vec<(PathBuf, Option<(u64, u64)>)>) {
+        let taken: Vec<_> = names
+            .into_iter()
+            .filter_map(|(name, was)| {
+                let now = match std::fs::symlink_metadata(&name) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        return Some(Taken { name, was, gone: true });
+                    }
+                    Err(_) => return None,
+                    Ok(_) => safe_write::entry_identity(&name),
+                };
+                // The name is there: only a different file in its place was
+                // taken. Without an identity to tell, the name is left alone.
+                match (was, now) {
+                    (Some(before), Some(now)) if before != now => {
+                        Some(Taken { name, was, gone: false })
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if taken.is_empty() {
             return;
         }
         let mut list = self.queue.list();
         let before = list.next;
         list.removals.push(Removal {
-            by: self.id,
             before,
-            names,
+            names: taken,
         });
     }
+}
+
+/// Does the name still have the file it had? Yes when nobody can tell: then the
+/// operation goes on, and answers its own error.
+fn still_there(name: &Path, was: Option<(u64, u64)>) -> bool {
+    match std::fs::symlink_metadata(name) {
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(_) => match (was, safe_write::entry_identity(name)) {
+            (Some(was), Some(now)) => was == now,
+            _ => true,
+        },
+    }
+}
+
+/// Is a folder above `path` a link to what is not there any more? A target that
+/// does not answer, or that the person may not read, is not gone.
+pub(crate) fn leads_to_nothing(path: &Path) -> bool {
+    let mut name = path.parent();
+    while let Some(part) = name {
+        if std::fs::symlink_metadata(part).is_ok_and(|meta| meta.file_type().is_symlink())
+            && std::fs::metadata(part).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            return true;
+        }
+        name = part.parent();
+    }
+    false
 }
 
 /// The arguments that make the paths of each command, in pairs: a folder and
@@ -859,6 +936,138 @@ mod tests {
         assert_eq!(read(&doc), "again");
     }
 
+    /// The person asked two operations over one file. The first took it away;
+    /// meanwhile, another program made a new file with that name. The second,
+    /// which waited for the first, must not act on a file the person never saw.
+    #[test]
+    fn a_second_removal_refuses_the_file_that_came_to_the_name_after_the_first_took_it_away() {
+        for second in ["rename", "move", "delete"] {
+            let page = Page::new();
+            let dir = tempdir().unwrap();
+            let doc = dir.path().join("doc.md");
+            fs::write(&doc, "old").unwrap();
+            let (running, runs) = mpsc::channel::<()>();
+            let (taken, takes) = mpsc::channel::<()>();
+            let (ended, ends) = mpsc::channel::<()>();
+            // The first operation, held inside its work on both sides of the
+            // take. It renames the file away, as the real commands and the
+            // Trash do: some disks give the next file the same identity.
+            let (source, gone_to) = (doc.clone(), dir.path().join("first.md"));
+            let first = spawn(Place::last(&[&doc]), move |_| {
+                running.send(()).unwrap();
+                let _ = ends.recv();
+                fs::rename(&source, &gone_to).map_err(|e| e.to_string())?;
+                taken.send(()).unwrap();
+                let _ = ends.recv();
+                Ok(())
+            });
+            runs.recv_timeout(DEADLINE).unwrap();
+            let answer = match second {
+                "rename" => page.rename(dir.path(), "doc.md", "moved.md"),
+                "move" => {
+                    let to = dir.path().join("to");
+                    fs::create_dir(&to).unwrap();
+                    page.move_to(dir.path(), "doc.md", &to, "doc.md")
+                }
+                _ => page.call("trash_path", json!({ "root": dir.path(), "relative": "doc.md" })),
+            };
+            ended.send(()).unwrap();
+            takes.recv_timeout(DEADLINE).unwrap();
+            fs::write(&doc, "made by another program").unwrap();
+            ended.send(()).unwrap();
+            finish(first).unwrap().unwrap();
+            assert_eq!(answer.get().unwrap_err(), GONE, "{second}");
+            assert_eq!(read(&doc), "made by another program", "{second}");
+            assert!(!dir.path().join("moved.md").exists(), "{second}");
+        }
+    }
+
+    /// Two renames in a row, the second asked by the new name the first gives:
+    /// when its turn comes, the file is there under the name the person saw.
+    #[test]
+    fn two_renames_in_a_row_follow_the_new_name_of_one_file() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(&doc);
+        let first = page.rename(dir.path(), "doc.md", "one.md");
+        let second = page.rename(dir.path(), "one.md", "two.md");
+        drop(held);
+        first.get().unwrap();
+        second.get().unwrap();
+        assert_eq!(read(&dir.path().join("two.md")), "old");
+    }
+
+    /// The rename waited behind a save of the same file, and the editor of
+    /// another program put a new file in the place of the old one, by a
+    /// rename, as editors do: the file that is there when its turn comes is
+    /// the one the person sees, and the rename acts on it.
+    #[test]
+    fn a_rename_acts_on_the_file_that_an_editor_saved_in_the_place_of_the_old_one() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(dir.path());
+        let saved = page.save(&doc, "the editor's text");
+        let renamed = page.rename(dir.path(), "doc.md", "moved.md");
+        let fresh = dir.path().join("fresh.md");
+        fs::write(&fresh, "made elsewhere").unwrap();
+        fs::rename(&fresh, &doc).unwrap();
+        drop(held);
+        saved.get().unwrap();
+        renamed.get().unwrap();
+        assert_eq!(read(&dir.path().join("moved.md")), "the editor's text");
+    }
+
+    /// Where a rename goes is not a name it takes away. `a` is being taken
+    /// away, and `b` is renamed to `a` while that runs: the second acts.
+    #[test]
+    fn a_rename_to_a_name_another_removal_is_taking_away_is_done() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let (running, runs) = mpsc::channel::<()>();
+        let (ended, ends) = mpsc::channel::<()>();
+        let (source, away) = (a.clone(), dir.path().join("away.md"));
+        let deleting = spawn(Place::last(&[&a]), move |_| {
+            running.send(()).unwrap();
+            let _ = ends.recv();
+            fs::rename(&source, &away).map_err(|e| e.to_string())
+        });
+        runs.recv_timeout(DEADLINE).unwrap();
+        let renamed = page.rename(dir.path(), "b.md", "a.md");
+        ended.send(()).unwrap();
+        renamed.get().unwrap();
+        finish(deleting).unwrap().unwrap();
+        assert_eq!(read(&a), "b");
+        assert_eq!(read(&dir.path().join("away.md")), "a");
+    }
+
+    /// One file through three renames: "a to b", "b to a", "a to c". The
+    /// record of the first took `a`; the second brought the same file back to
+    /// it, so the third acts, whatever the record says about the name.
+    #[test]
+    fn three_renames_in_a_row_carry_one_file_through_the_names_it_took_back() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a.md");
+        fs::write(&a, "one").unwrap();
+        let held = hold(&a);
+        let first = page.rename(dir.path(), "a.md", "b.md");
+        let second = page.rename(dir.path(), "b.md", "a.md");
+        let third = page.rename(dir.path(), "a.md", "c.md");
+        drop(held);
+        first.get().unwrap();
+        second.get().unwrap();
+        third.get().unwrap();
+        assert_eq!(read(&dir.path().join("c.md")), "one");
+        assert!(!a.exists());
+    }
+
     #[test]
     fn a_save_after_a_rename_that_failed_is_done() {
         let page = Page::new();
@@ -929,6 +1138,142 @@ mod tests {
         assert_eq!(late.get().unwrap_err(), GONE);
         assert!(fs::symlink_metadata(real.join("link.md")).is_err());
         assert_eq!(read(&real.join("doc.md")), "old");
+    }
+
+    /// `/link` leads to `sub` and the person has `/w` and `/link` open. Taking
+    /// `sub` away in the tree of `/w` takes away the place the drawings opened
+    /// through `/link` save to: a save by the link is refused before and after
+    /// the removal ends, and nothing makes the folder again.
+    #[test]
+    fn a_save_through_a_link_is_refused_around_the_removal_of_the_folder_it_leads_to() {
+        for take in ["delete", "rename", "move"] {
+            let page = Page::new();
+            let dir = tempdir().unwrap();
+            let w = dir.path().join("w");
+            let sub = w.join("sub");
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join("doc.md"), "old").unwrap();
+            link_dir(&sub, dir.path().join("link"));
+            let through = dir.path().join("link/doc.md");
+            let (running, runs) = mpsc::channel::<()>();
+            let (taken, takes) = mpsc::channel::<()>();
+            let (ended, ends) = mpsc::channel::<()>();
+            let (sub_work, w_work, away) = (sub.clone(), w.clone(), dir.path().join("away"));
+            fs::create_dir(&away).unwrap();
+            // What the tree of `w` does to `sub`, held inside its work.
+            let removing = spawn(Place::last(&[&sub]), move |_| {
+                running.send(()).unwrap();
+                let _ = ends.recv();
+                match take {
+                    "rename" => fs::rename(&sub_work, w_work.join("moved")),
+                    "move" => fs::rename(&sub_work, away.join("sub")),
+                    _ => fs::remove_dir_all(&sub_work),
+                }
+                .map_err(|e| e.to_string())?;
+                taken.send(()).unwrap();
+                let _ = ends.recv();
+                Ok(())
+            });
+            runs.recv_timeout(DEADLINE).unwrap();
+            // Asked while the folder is there: the save is in the list before
+            // anything lets the removal answer it.
+            let before = page.save(&through, "before");
+            until(&QUEUE, "the save arrives in the list", |list| {
+                list.operations.iter().any(|o| {
+                    o.stage == Stage::Waiting && o.names.iter().any(|n| *n == through)
+                })
+            });
+            assert!(!before.arrived(), "it waits for the folder being taken away");
+            ended.send(()).unwrap();
+            takes.recv_timeout(DEADLINE).unwrap();
+            let during = page.save(&through, "during");
+            until(&QUEUE, "the second save arrives in the list", |list| {
+                list.operations
+                    .iter()
+                    .filter(|o| {
+                        o.stage == Stage::Waiting && o.names.iter().any(|n| *n == through)
+                    })
+                    .count()
+                    >= 2
+            });
+            assert!(!during.arrived(), "the link leads nowhere: it still waits");
+            ended.send(()).unwrap();
+            finish(removing).unwrap().unwrap();
+            // And asked as the answer of the removal arrives, by the old name.
+            let after = page.save(&through, "after");
+            for answer in [before, during, after] {
+                assert_eq!(answer.get().unwrap_err(), GONE, "{take}");
+            }
+            assert!(!sub.exists(), "{take} made the folder again");
+        }
+    }
+
+    /// `/link` leads to a folder the person deleted, and nothing of this run
+    /// knows it: a save to a name under the link, at any depth, is gone, and
+    /// the folder taken away does not come back. A link whose target is there
+    /// but answers as no folder is not gone: the save keeps its own error.
+    #[test]
+    fn a_save_under_a_link_to_a_folder_that_is_gone_is_refused() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let w = dir.path().join("w");
+        fs::create_dir_all(w.join("sub/inner")).unwrap();
+        link_dir(w.join("sub"), dir.path().join("link"));
+        fs::remove_dir_all(&w).unwrap();
+        let late = page.save(&dir.path().join("link/inner/doc.md"), "late");
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(!w.exists(), "the save made the deleted folder again");
+        fs::write(dir.path().join("plain.md"), "x").unwrap();
+        link_file(dir.path().join("plain.md"), dir.path().join("filelink"));
+        let under = page.save(&dir.path().join("filelink/doc.md"), "text");
+        let error = under.get().unwrap_err();
+        assert_ne!(error, GONE, "{error}");
+        assert!(fs::symlink_metadata(dir.path().join("filelink")).is_ok());
+    }
+
+    /// A folder that is not there yet is not one that was taken away.
+    #[test]
+    fn a_save_makes_the_folders_that_are_not_there_yet() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        link_dir(dir.path().join("real"), dir.path().join("link"));
+        for folder in ["new/deep", "link/new/deep"] {
+            let doc = dir.path().join(folder).join("doc.md");
+            page.save(&doc, "text").get().unwrap();
+            assert_eq!(read(&doc), "text", "{folder}");
+        }
+    }
+
+    /// The save was asked first but has not learned yet what it touches: the
+    /// delete does not wait for files it does not see in it, runs, and a new
+    /// folder takes the name. The stroke must not land in that folder.
+    #[test]
+    fn a_save_passed_by_a_removal_it_had_not_learned_is_refused() {
+        let queue = Queue::new();
+        let dir = tempdir().unwrap();
+        let w = dir.path().join("w");
+        let sub = w.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("doc.md"), "old").unwrap();
+        link_dir(&sub, dir.path().join("link"));
+        let through = dir.path().join("link/doc.md");
+        let save = queue.enter(vec![through.clone()], Kind::Save);
+        let removed = queue.enter(vec![sub.clone()], Kind::Removal);
+        let sub_work = sub.clone();
+        let deleting =
+            spawn(removed, move |_| fs::remove_dir_all(&sub_work).map_err(|e| e.to_string()));
+        finish(deleting).unwrap().unwrap();
+        // A new folder with the name the person deleted stands in its place:
+        // the link leads there again, but it is not the folder of the person.
+        fs::create_dir(w.join("sub")).unwrap();
+        // The same turn as `write_file`: what is gone refuses the text.
+        let stroke = spawn(save, move |turn| match turn.gone {
+            true => Err(GONE.into()),
+            false => fs::write(&through, "stroke").map_err(|e| e.to_string()),
+        });
+        assert_eq!(finish(stroke).unwrap().unwrap_err(), GONE);
+        assert!(!w.join("sub").join("doc.md").exists(), "the stroke landed under the old name");
     }
 
     /// What it waited for changed the files its path leads to.
