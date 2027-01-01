@@ -7322,9 +7322,12 @@ mod tests {
         let name = |path: &Path| path.to_string_lossy().into_owned();
         let upper = dir.path().join("Plan");
         write_file(&upper, "a");
-        // The hard link of `Plan` named `plan`: one file behind two names.
+        // One file behind two names: so it is on Windows and macOS. On Linux a hard link
+        // stands for the disk that does not tell capitals apart.
         let lower = dir.path().join("plan");
-        fs::hard_link(&upper, &lower).unwrap();
+        if !lower.exists() {
+            fs::hard_link(&upper, &lower).unwrap();
+        }
         assert!(
             super::are_one_file(name(&upper), name(&lower)).await,
             "two names of one file"
