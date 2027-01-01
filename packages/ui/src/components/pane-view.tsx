@@ -713,7 +713,7 @@ export function PaneView(props: PaneViewProps) {
         jump,
         file: pane().selectedFile(),
         rootId: docRootId(),
-        hasTab: pane().tabs.findTabByFile(jump.path, jump.rootId) !== undefined,
+        hasTab: pane().tabs.tabs().some((tab) => tab.rootId === jump.rootId && tab.filePath === jump.path),
       };
     },
     (place) => {

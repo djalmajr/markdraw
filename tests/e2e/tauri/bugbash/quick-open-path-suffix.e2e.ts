@@ -4,15 +4,13 @@
 // the same row's suffix became "partials/intro.adoc",
 // duplicating the file name already shown as the row title,
 // while sibling rows kept folder-only suffixes. Verdict: app
-// defect (low, display). renderRowMeta switches representation
+// defect (low, display). renderRowMeta switched representation
 // on HOW the match landed (packages/ui/src/components/
-// quick-open.tsx:96): a path match (pathPositions non-empty,
-// :98) renders the FULL file.path including the basename,
-// while a name match or empty query renders parentDir only
-// (:107). "s" misses intro.adoc's basename (no "s") but hits
-// its path ("partials"), so the same row flips format by
-// query. Expected failure until the meta format is stable
-// across match kinds (folder-only, or full path consistently).
+// quick-open.tsx): a path match rendered the FULL file.path
+// including the basename, so the row format flipped by query.
+// Corrected: the meta is the folder alone on every row, with
+// matched folder letters still marked (pinned by
+// quick-open.vtest.tsx).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators; the
 // meta is read in the DOM because <mark> chunks split the row
@@ -70,7 +68,6 @@ describe("bugbash QO0 Quick Open row path suffix", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "QO0 app defect: renderRowMeta prints the full file.path (basename included) for path matches but parentDir only otherwise (quick-open.tsx:98), so the suffix duplicates the row title for path hits",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

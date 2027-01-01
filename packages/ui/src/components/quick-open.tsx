@@ -77,7 +77,7 @@ function Row(props: { result: RankedResult }) {
   return (
     <>
       <div class="quick-open-row-name">
-        {renderHighlighted(props.result.file.name, props.result.namePositions)}
+        {renderHighlighted(props.result.file.name.normalize(), props.result.namePositions)}
       </div>
       <div class="quick-open-row-meta">
         {renderRowMeta(props.result)}
@@ -118,21 +118,16 @@ function renderHighlighted(text: string, positions: readonly number[]) {
 
 function renderRowMeta(result: RankedResult) {
   const file = result.file;
-  if (result.pathPositions.length > 0) {
-    return (
-      <>
-        <span class="quick-open-row-root">{file.rootName}</span>
-        <span class="quick-open-row-sep">·</span>
-        {renderHighlighted(file.path, result.pathPositions)}
-      </>
-    );
-  }
+  // The folder alone: the name of the file is already beside it.
+  // The search counts its positions on the composed letters.
+  const folder = file.parentDir.normalize();
+  const folderPositions = result.pathPositions.filter((p) => p < folder.length);
   return (
     <>
       <span class="quick-open-row-root">{file.rootName}</span>
-      <Show when={file.parentDir.length > 0}>
+      <Show when={folder.length > 0}>
         <span class="quick-open-row-sep">·</span>
-        <span>{file.parentDir}</span>
+        <span>{renderHighlighted(folder, folderPositions)}</span>
       </Show>
     </>
   );

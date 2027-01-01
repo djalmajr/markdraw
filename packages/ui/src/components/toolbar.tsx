@@ -464,7 +464,8 @@ export function Toolbar(props: ToolbarProps) {
       <Show when={!props.minimal && props.showEditorTabs}>
         <div class="toolbar-center" data-tauri-drag-region={props.inWindowFrame ? "" : undefined}>
           <Tabs
-            value={props.editorMode}
+            // With no file every mode is off, and none of them is the one in use.
+            value={props.hasFile ? props.editorMode : ""}
             onChange={(v: unknown) => props.onEditorModeChange(String(v) as "edit" | "split" | "preview")}
           >
             <TabsList>

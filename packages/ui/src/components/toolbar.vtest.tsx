@@ -190,6 +190,31 @@ describe("Toolbar — editor-mode tabs gated by capabilities", () => {
     );
   }
 
+  // MRK-123-3: with no tab open every mode is off, and "Preview" also read as
+  // the chosen one (the pane's default mode still drove the selection).
+  function chosenState(baseElement: Element) {
+    const tabs = [...baseElement.querySelectorAll('.toolbar-center [role="tab"]')];
+    return Object.fromEntries(
+      tabs.map((t) => [t.textContent?.trim(), t.getAttribute("aria-selected") === "true"]),
+    );
+  }
+
+  it("no mode looks chosen while every mode is off: no file open selects no trigger", () => {
+    const { baseElement } = render(() => <Toolbar {...BASE_PROPS} />);
+    expect(chosenState(baseElement)).toEqual({
+      "Edit": false,
+      "Edit & Preview": false,
+      "Preview": false,
+    });
+  });
+
+  it("with a file open the mode in use stays the chosen one", () => {
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} hasFile supportsEdit supportsPreview />
+    ));
+    expect(chosenState(baseElement)["Preview"]).toBe(true);
+  });
+
   it("media (preview-only): edit + split disabled, preview enabled", () => {
     // Mutation captured: wiring `disabled` to !supportsPreview on the
     // edit tab (the pre-feature behavior) would re-enable Edit for an
