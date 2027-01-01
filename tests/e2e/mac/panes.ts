@@ -45,9 +45,10 @@ const PRESS = `const seen = (el) => el.getClientRects().length > 0;
   const press = (el) => { for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
     el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, detail: 1, button: 0, pointerId: 1, isPrimary: true, pointerType: "mouse" })); };`;
 
+/** Presses it as soon as it is on: the button of a mode is off while a drawing is shown. */
 const press = (app: App, selector: string, text: string) =>
   until(`"${text}" to press`, 10_000, () => app.read(`${PRESS}
-    const has = (each) => seen(each) && (each.textContent.trim() === ${JSON.stringify(text)} || (each.getAttribute("aria-label") ?? "").startsWith(${JSON.stringify(text)}));
+    const has = (each) => seen(each) && !each.disabled && each.getAttribute("aria-disabled") !== "true" && (each.textContent.trim() === ${JSON.stringify(text)} || (each.getAttribute("aria-label") ?? "").startsWith(${JSON.stringify(text)}));
     let el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(has);
     for (let inner = el; inner; inner = [...inner.children].find(has)) el = inner;
     if (el) press(el); return Boolean(el);`));
@@ -86,6 +87,10 @@ async function panes(app: App): Promise<string> {
   await press(app, "button", "Split editor");
   await until("two panes", 10_000, async () => (await app.read(`return document.querySelectorAll("[data-pane-index]").length;`)) === 2);
   await press(app, "nav *", "page.html");
+  // The new pane took Edit from the first one. While the file is read the app shows
+  // Preview as the mode in use, and a press on it then does nothing (MRK-444).
+  await until("the text of the page", 20_000, () => app.read(`return [...document.querySelectorAll('[data-pane-index="1"] .cm-content')]
+    .some((el) => el.getClientRects().length > 0 && el.textContent.toLowerCase().includes("<!doctype html>"));`));
   await press(app, '[role="tab"]', "Preview");
   await until("the web page", 20_000, async () => String(await said(app)).includes('"page"'));
   // The drawing starts after its frame is there.
