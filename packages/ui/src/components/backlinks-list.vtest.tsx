@@ -1,3 +1,4 @@
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { BacklinksList, backlinkRowLabels } from "./backlinks-list.tsx";
@@ -121,6 +122,17 @@ describe("BacklinksList", () => {
       />
     ));
     expect([...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent)).toEqual(["docs/notes.md", "notes.md"]);
+  });
+
+  it("the rows follow the list when it changes on the screen", () => {
+    const row = (rootId: string, path: string) => ({ path, label: "notes.md", rootId });
+    const [entries, setEntries] = createSignal([row("/x/one", "notes.md"), row("/y/two", "notes.md")]);
+    const { baseElement } = render(() => <BacklinksList entries={entries()} onSelect={() => {}} />);
+    const shown = () => [...baseElement.querySelectorAll(".backlinks-link")].map((el) => el.textContent);
+    expect(shown()).toEqual(["one/notes.md", "two/notes.md"]);
+    setEntries((before) => [row("/w", "one/notes.md"), ...before]);
+    flush();
+    expect(shown()).toEqual(["w/one/notes.md", "x/one/notes.md", "two/notes.md"]);
   });
 
   it("any rows of different files look different", () => {
