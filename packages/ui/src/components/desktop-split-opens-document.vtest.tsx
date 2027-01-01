@@ -28,6 +28,9 @@ document.addEventListener("selectionchange", (event) => event.stopImmediatePropa
 let disk: Map<string, string>;
 /** What a write waits for: a disk that answers late. */
 let slowDisk: Promise<void> | undefined;
+/** The writes that were asked, and whether the disk refuses them. */
+let writes: string[];
+let isRefused: boolean;
 let unmount: (() => void) | undefined;
 
 function readDir(root: string, parent = ""): FSEntry[] {
@@ -42,6 +45,8 @@ function readDir(root: string, parent = ""): FSEntry[] {
 
 beforeEach(() => {
   slowDisk = undefined;
+  writes = [];
+  isRefused = false;
   vi.useFakeTimers();
   localStorage.clear();
   switchLocale("en");
@@ -60,7 +65,9 @@ beforeEach(() => {
         if (!disk.has(args.path!)) throw "No such file or directory (os error 2)";
         return disk.get(args.path!);
       case "write_file":
+        writes.push(args.content!);
         await slowDisk;
+        if (isRefused) throw "Permission denied (os error 13)";
         disk.set(args.path!, args.content!);
         return;
       case "open_directory_dialog": return null;
@@ -271,6 +278,17 @@ describe("the split opens the document of the pane in use (MRK-207)", () => {
     await settle(400);
     expect([textIn(0), textIn(1)]).toEqual(Array(2).fill("page of one typed now and while it saves"));
     expect(disk.get(`${A}/docs/page.md`)).toBe("page of one typed now and while it saves");
+  }, TIMEOUT);
+
+  it("a text that the disk refuses is tried once: the second pane shows the disk, and the first one keeps the text", async () => {
+    await mount({ path: "docs/page.md" });
+    await editMode();
+    isRefused = true;
+    type(0, " typed now");
+    await click(splitButton());
+    expect(writes).toEqual(["page of one typed now"]);
+    expect([tabsIn(1), textIn(1)]).toEqual([["page.md"], "page of one"]);
+    expect(textIn(0)).toBe("page of one typed now");
   }, TIMEOUT);
 
   it("with a slow disk, the file chosen meanwhile stays in the second pane, and a closed pane stays closed", async () => {
