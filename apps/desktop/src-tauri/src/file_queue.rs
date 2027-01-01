@@ -1231,6 +1231,20 @@ mod tests {
         assert!(fs::symlink_metadata(dir.path().join("filelink")).is_ok());
     }
 
+    /// A folder that is not there yet is not one that was taken away.
+    #[test]
+    fn a_save_makes_the_folders_that_are_not_there_yet() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        link_dir(dir.path().join("real"), dir.path().join("link"));
+        for folder in ["new/deep", "link/new/deep"] {
+            let doc = dir.path().join(folder).join("doc.md");
+            page.save(&doc, "text").get().unwrap();
+            assert_eq!(read(&doc), "text", "{folder}");
+        }
+    }
+
     /// The save was asked first but has not learned yet what it touches: the
     /// delete does not wait for files it does not see in it, runs, and a new
     /// folder takes the name. The stroke must not land in that folder.
