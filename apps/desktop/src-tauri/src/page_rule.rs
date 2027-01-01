@@ -382,15 +382,22 @@ impl PageEnds {
 /// opens without the tabs when the load whose place it takes was to do so: one of them
 /// may be what ends the page.
 pub fn load_for_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    load_for_close_with(app, |window, safe| {
+        #[cfg(target_os = "linux")]
+        crate::page_ends::load_again(window, safe);
+        #[cfg(not(target_os = "linux"))]
+        load_again(window.as_ref(), safe);
+    });
+}
+
+fn load_for_close_with<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    load: impl FnOnce(&tauri::WebviewWindow<R>, bool),
+) {
     use tauri::Manager;
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let safe = app.state::<PageEnds>().opens_safe();
-    #[cfg(target_os = "linux")]
-    crate::page_ends::load_again(&window, safe);
-    #[cfg(not(target_os = "linux"))]
-    load_again(window.as_ref(), safe);
+    if let Some(window) = app.get_webview_window("main") {
+        load(&window, app.state::<PageEnds>().opens_safe());
+    }
 }
 
 struct Texts {
@@ -493,6 +500,7 @@ pub fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tau
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    use tauri::Manager;
     use PageAction::{Ignore, LoadAgain, LogOnly, RestartApp};
 
     const AGAIN: Option<Load> = Some(Load {
@@ -694,6 +702,55 @@ mod tests {
         assert!(!ends.is_dead());
         assert!(ends.ended(false, at(11)).is_some());
         assert_eq!(ends.close_decision(true, at(11)), CloseDecision::BringBack);
+    }
+
+    /// The window of the app, of no system: it keeps the address that it is sent to.
+    fn window_with_a_page() -> tauri::WebviewWindow<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_builder()
+            .manage(PageEnds::default())
+            .manage(crate::unsaved_text::UnsavedText::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        crate::unsaved_text_read(window.app_handle().clone(), window.as_ref().clone());
+        window
+    }
+
+    #[test]
+    fn a_page_that_asks_for_its_text_leaves_its_address() {
+        let window = window_with_a_page();
+        let address = window.state::<PageEnds>().address();
+        assert_eq!(address, Some(window.url().unwrap()));
+    }
+
+    #[test]
+    fn a_close_loads_the_window_as_the_last_end_asked() {
+        for (times, safe) in [(1, false), (2, false), (3, true), (4, true)] {
+            let window = window_with_a_page();
+            let now = Instant::now();
+            for _ in 0..times {
+                window.state::<PageEnds>().ended(false, now);
+            }
+            let mut loads = Vec::new();
+            load_for_close_with(window.app_handle(), |to, safe| {
+                loads.push((to.label().to_owned(), safe));
+            });
+            assert_eq!(loads, [("main".to_owned(), safe)], "{times} ends");
+            // The load itself, where the system has no address by then.
+            #[cfg(not(target_os = "linux"))]
+            {
+                let address = window.url().unwrap();
+                window.navigate("about:blank".parse().unwrap()).unwrap();
+                load_for_close(window.app_handle());
+                assert_eq!(
+                    window.url().unwrap(),
+                    safe_url(&address, safe),
+                    "{times} ends"
+                );
+            }
+        }
     }
 
     #[test]
