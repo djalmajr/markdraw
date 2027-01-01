@@ -232,7 +232,7 @@ describe("export-pdf with a PDF open (MRK-284)", () => {
     await mount([["docs/paper.pdf"]]);
     picked = "/home/me/copy.pdf";
     await run();
-    expect(calls("save_file_dialog")).toEqual([{ defaultDir: `${ROOT}/docs`, defaultName: "paper.pdf" }]);
+    expect(calls("save_file_dialog")).toEqual([{ callId: expect.any(String), defaultDir: `${ROOT}/docs`, defaultName: "paper.pdf" }]);
     expect(calls("save_file_copy")).toEqual([PAPER]);
     expect(calls("print_webview")).toEqual([]);
     expect(calls("write_file")).toEqual([]);
@@ -241,7 +241,7 @@ describe("export-pdf with a PDF open (MRK-284)", () => {
   it("a file at the top of the folder starts there", async () => {
     await mount([["other.pdf"]]);
     await WAYS["the native menu"]();
-    expect(calls("save_file_dialog")).toEqual([{ defaultDir: ROOT, defaultName: "other.pdf" }]);
+    expect(calls("save_file_dialog")).toEqual([{ callId: expect.any(String), defaultDir: ROOT, defaultName: "other.pdf" }]);
   }, TIMEOUT);
 
   it("a dialog that is cancelled copies nothing and says nothing, and the next one works", async () => {
@@ -307,7 +307,7 @@ describe("export-pdf with a PDF open (MRK-284)", () => {
     await focusPane(0);
     await WAYS["the native menu"]();
     expect(calls("print_webview")).toHaveLength(1);
-    expect(calls("save_file_dialog")).toEqual([{ defaultDir: `${ROOT}/docs`, defaultName: "paper.pdf" }]);
+    expect(calls("save_file_dialog")).toEqual([{ callId: expect.any(String), defaultDir: `${ROOT}/docs`, defaultName: "paper.pdf" }]);
   }, TIMEOUT);
 
   it("an image is still printed", async () => {

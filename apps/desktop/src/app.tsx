@@ -186,7 +186,7 @@ import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContex
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
 import { createWorkspaceIndices, supportedFilesOf } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
-import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
+import { createDir, createFile, readFileByPath, readFileContent, readTree, saveFileDialog, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imagePath } from "./lib/image-address.ts";
 import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
@@ -1266,8 +1266,7 @@ export function App() {
       const path = await exportChatArtifact(
         {
           restoreSecrets: fileTextAi,
-          saveFileDialog: (defaultDir, defaultName) =>
-            invoke<string | null>("save_file_dialog", { defaultDir, defaultName }),
+          saveFileDialog,
           writeFile,
         },
         root,
@@ -1285,7 +1284,7 @@ export function App() {
     const root = rootPaths().get(rootId);
     if (!root) return;
     const defaultDir = `${root}/${path}`.slice(0, -name.length - 1);
-    const target = await invoke<string | null>("save_file_dialog", { defaultDir, defaultName: name });
+    const target = await saveFileDialog(defaultDir, name);
     if (!target) return;
     try {
       await invoke("save_file_copy", { root, relativePath: path, target });
@@ -1937,7 +1936,7 @@ export function App() {
   }
 
   const saveAsDeps: SaveAsDeps = {
-    pick: (defaultName) => invoke<string | null>("save_file_dialog", { defaultDir: null, defaultName }),
+    pick: (defaultName) => saveFileDialog(null, defaultName),
     write: writeFile,
     tell: (title) => showToast({ title, variant: "error", duration: 8000 }),
     platform: navigator.platform,
