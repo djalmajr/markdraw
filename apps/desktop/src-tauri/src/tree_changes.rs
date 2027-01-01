@@ -712,6 +712,25 @@ mod tests {
     }
 
     #[test]
+    fn r2_an_opened_folder_inside_an_opened_closed_one_comes_read_when_it_changed() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        write(root, "node_modules/deep/old.md", "o");
+        write(root, "node_modules/deep/new.md", "n");
+        write(root, "node_modules/beside/other.md", "b");
+        let opened = ["node_modules", "node_modules/deep", "node_modules/beside"].map(String::from);
+        let options = opts_opened(false, false, &opened);
+        let changed = ["node_modules/deep", "node_modules/deep/new.md"];
+        let answer = answer_with(root, &changed, &options, 2_000);
+        assert!(!answer.whole);
+        assert_eq!(paths(&answer), ["node_modules"]);
+        let deep = find(list(&answer, "node_modules"), "deep");
+        assert!(!deep.kept, "the page would keep the list without the new file");
+        assert_eq!(names(deep.children.as_deref().unwrap()), ["new.md", "old.md"]);
+        assert!(find(list(&answer, "node_modules"), "beside").kept);
+    }
+
+    #[test]
     fn r2_no_changed_path_inside_the_answered_folder_comes_complete_its_own_way() {
         // A folder that holds a change and is itself in `changed` is read
         // whole: every folder inside it is read too, never left `kept`.
@@ -986,7 +1005,7 @@ mod tests {
         let root = dir.path();
         write(root, "real/f.md", "f");
         write(root, "real/new.md", "n");
-        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        crate::test_links::link_dir(root.join("real"), root.join("link"));
         // A change inside a link: the tree reads nothing in a link.
         let answer = answer_with(root, &["link/f.md"], &opts(false, false), 2_000);
         assert!(!answer.whole);
@@ -1000,11 +1019,12 @@ mod tests {
         assert!(answer.folders.is_empty());
     }
 
+    // Only Linux: the disks of Windows and macOS find "b" by the name "B".
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_changed_path_with_another_case_answers_for_the_folder_above_here() {
-        // Linux compares names as the disk does, byte for byte: "B" is not
-        // "b", so it stands where a gone folder stands and the folder
-        // above answers. Windows and macOS resolve the case in the system.
+        // "B" is not "b", so it stands where a gone folder stands and the
+        // folder above answers.
         let dir = tempdir().unwrap();
         let root = dir.path();
         write(root, "b/f.md", "f");
