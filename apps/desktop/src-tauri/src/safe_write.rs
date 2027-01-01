@@ -1612,13 +1612,13 @@ mod tests {
     fn rename_new_refuses_the_second_name_of_the_same_file() {
         let dir = tempdir().unwrap();
         let from = dir.path().join("a.md");
-        let to = dir.path().join("A.md");
+        let to = dir.path().join("b.md");
         fs::write(&from, "content").unwrap();
         fs::hard_link(&from, &to).unwrap();
         assert_eq!(rename_new(&from, &to).unwrap_err().kind(), ErrorKind::AlreadyExists);
         assert_eq!(read(&from), "content");
         assert_eq!(read(&to), "content");
-        assert_eq!(names(dir.path()), ["A.md", "a.md"]);
+        assert_eq!(names(dir.path()), ["a.md", "b.md"]);
     }
 
     /// A path longer than the 260 characters of Windows, as `std::fs::rename` takes it.

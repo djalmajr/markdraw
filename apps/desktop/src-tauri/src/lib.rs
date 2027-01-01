@@ -7468,7 +7468,8 @@ mod tests {
     fn rename_in_two_steps_refuses_every_kind_made_in_between() {
         for kind in ["file", "link", "broken", "folder"] {
             let dir = tempdir().unwrap();
-            let (from, to) = (dir.path().join("a.md"), dir.path().join("A.md"));
+            // Not only other capitals: on macOS and Windows that is the same name.
+            let (from, to) = (dir.path().join("a.md"), dir.path().join("b.md"));
             write_file(&from, "mine");
             let outside = dir.path().join("outside.md");
             let result = match kind {
