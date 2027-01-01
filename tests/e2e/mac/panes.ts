@@ -45,9 +45,10 @@ const PRESS = `const seen = (el) => el.getClientRects().length > 0;
   const press = (el) => { for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
     el.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, composed: true, detail: 1, button: 0, pointerId: 1, isPrimary: true, pointerType: "mouse" })); };`;
 
+/** Presses it as soon as it is on: the button of a mode is off while a drawing is shown. */
 const press = (app: App, selector: string, text: string) =>
   until(`"${text}" to press`, 10_000, () => app.read(`${PRESS}
-    const has = (each) => seen(each) && (each.textContent.trim() === ${JSON.stringify(text)} || (each.getAttribute("aria-label") ?? "").startsWith(${JSON.stringify(text)}));
+    const has = (each) => seen(each) && !each.disabled && each.getAttribute("aria-disabled") !== "true" && (each.textContent.trim() === ${JSON.stringify(text)} || (each.getAttribute("aria-label") ?? "").startsWith(${JSON.stringify(text)}));
     let el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(has);
     for (let inner = el; inner; inner = [...inner.children].find(has)) el = inner;
     if (el) press(el); return Boolean(el);`));
