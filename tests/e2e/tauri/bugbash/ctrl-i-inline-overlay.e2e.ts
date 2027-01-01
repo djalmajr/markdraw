@@ -97,10 +97,10 @@ describe("bugbash IN0 Ctrl+I decision probe", () => {
       const editor = screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" });
-      // The lines of a new editor move for some 100 ms: the middle of it, where
-      // the taps go, was then an empty line at times, with no word to select.
+      // The lines of a new editor move for some 100 ms. The taps go to a line with
+      // words: the middle of the editor is an empty one in some sizes of the window.
       await settled(() => tauri.evalJs(`document.querySelector('.cm-content').getBoundingClientRect().height`));
-      await editor.doubleTap();
+      await editor.getByText(/A short markdown file/).doubleTap();
       await expect.poll(() => tauri.evalJs(`String(getSelection())`)).not.toBe("");
       await editor.press("Control+i");
 

@@ -91,7 +91,10 @@ describe("tree rows near the screen", () => {
       await expect.poll(() => focused(tauri), { timeout: 10_000 }).toEqual({ path: "d39/f29.md", onScreen: true });
       await pressTree(tauri, "Enter");
       await expect(screen.getByRole("heading", "File 39-29")).toBeVisible();
+      // The first row is the header of the workspace.
       await pressTree(tauri, "Home");
+      await expect.poll(() => tauri.evalJs(`String(document.querySelector('nav.file-tree .workspace-root-header')?.classList.contains('focused'))`), { timeout: 10_000 }).toBe("true");
+      await pressTree(tauri, "ArrowDown");
       await expect.poll(() => focused(tauri), { timeout: 10_000 }).toEqual({ path: "d00", onScreen: true });
       await pressTree(tauri, "End");
 

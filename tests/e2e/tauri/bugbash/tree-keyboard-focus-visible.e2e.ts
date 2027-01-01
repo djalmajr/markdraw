@@ -93,6 +93,8 @@ describe("bugbash OF8 tree keyboard focus highlight (pin)", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
+      // The first row is the header of the workspace; the next one is of a file or a folder.
+      await nav.press("ArrowDown");
       await nav.press("ArrowDown");
 
       await expect

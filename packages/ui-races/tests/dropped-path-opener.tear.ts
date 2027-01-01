@@ -221,11 +221,20 @@ const dndHost = host<DndApp, Act, null, Snap>({
         recByEntryName(app, args.entry.name).recentFiles += 1;
       },
     };
+    const tellNotOpened = (droppedPath: string): void => {
+      app.toasts.push(droppedPath);
+      recByPath(app, droppedPath).outcomes.push("toast");
+      app.counters.toasted += 1;
+    };
     app.opener = createDroppedPathOpener({
-      addRoot: (target) => {
+      // The workspace code tells a folder that does not open, unless it is asked
+      // not to (`tell: false`, for the folder of a dropped file): see `dnd.ts`.
+      addRoot: async (target, opts) => {
         const rec = recByAddRootTarget(app, target);
         rec.addRootCalls += 1;
-        return deferred(app, "addRoot", rec);
+        const opened = await deferred(app, "addRoot", rec);
+        if (!opened && opts?.tell !== false) tellNotOpened(rec.path);
+        return opened;
       },
       openFile: (entry) => {
         const rec = recByEntryName(app, entry.name);
@@ -242,11 +251,7 @@ const dndHost = host<DndApp, Act, null, Snap>({
         }
         return deferred(app, "readTree", rec);
       },
-      toastOpenFailed: (droppedPath) => {
-        app.toasts.push(droppedPath);
-        recByPath(app, droppedPath).outcomes.push("toast");
-        app.counters.toasted += 1;
-      },
+      toastOpenFailed: tellNotOpened,
     });
     return app;
   },
