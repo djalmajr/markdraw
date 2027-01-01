@@ -46,3 +46,35 @@ function createNodeIterator(root: Node): NodeIterator {
 for (const page of [document, document.createElement("template").content.ownerDocument]) {
   Object.defineProperty(page, "createNodeIterator", { configurable: true, value: createNodeIterator });
 }
+
+// A browser tells of a new selection after the code that made it, once for several
+// changes. happy-dom tells in the middle of the call, and an editor that is writing its
+// own selection would then be asked to update itself again.
+const tell = document.dispatchEvent.bind(document);
+let selecting = 0;
+let told = true;
+for (const name of Object.getOwnPropertyNames(Selection.prototype) as (keyof Selection)[]) {
+  const change = Object.getOwnPropertyDescriptor(Selection.prototype, name)!.value as unknown;
+  if (name === ("constructor" as string) || typeof change !== "function") continue;
+  Object.defineProperty(Selection.prototype, name, {
+    configurable: true,
+    writable: true,
+    value(this: Selection, ...args: unknown[]): unknown {
+      selecting += 1;
+      try {
+        return change.apply(this, args);
+      } finally {
+        selecting -= 1;
+      }
+    },
+  });
+}
+document.dispatchEvent = (event) => {
+  if (event.type !== "selectionchange" || selecting === 0) return tell(event);
+  if (told) queueMicrotask(() => {
+    told = true;
+    tell(new Event("selectionchange"));
+  });
+  told = false;
+  return true;
+};
