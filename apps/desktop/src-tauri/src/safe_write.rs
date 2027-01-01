@@ -1063,6 +1063,29 @@ mod tests {
         assert!(!is_one_identity(|| None::<u64>, || None));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn two_names_stay_one_file_while_it_is_saved() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, doc) = folder_with_doc();
+        let other_name = dir.path().join("other-name");
+        std::os::unix::fs::symlink(&doc, &other_name).unwrap();
+        for round in 0..300 {
+            let saved = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let next = dir.path().join("next");
+                    fs::write(&next, "next").unwrap();
+                    fs::rename(&next, &doc).unwrap();
+                    saved.store(true, Ordering::Release);
+                });
+                while !saved.load(Ordering::Acquire) {
+                    assert!(is_same_file(&doc, &other_name), "round {round}");
+                }
+            });
+        }
+    }
+
     #[test]
     fn a_reader_in_the_middle_of_a_save_keeps_the_whole_old_content() {
         let (dir, doc) = folder_with_doc();
