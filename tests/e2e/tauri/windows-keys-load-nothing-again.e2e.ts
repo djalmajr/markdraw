@@ -1,5 +1,6 @@
 // MRK-329 and MRK-304: on Windows no key and no menu of the browser loads the app
-// again, which would lose the text that is not saved. Only there: the keys and the
+// again, which would lose the text that is not saved. MRK-393: the keys of the app that
+// work from a page do so with the real keyboard too. Only there: the keys and the
 // mouse are the real ones of the computer (support/windows-desktop.ts), and the other
 // systems have no such keys. In CI: the job "Windows App", with this file in `files`.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -138,6 +139,25 @@ describe("the keys and the menu of the browser on Windows", () => {
       expect(await heard(tauri)).toEqual(HEARD);
       await sideButtons(empty);
       expect(await heard(tauri)).toEqual([...HEARD, "button 3", "button 4"]);
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: after a click in a page, Ctrl+P and Ctrl+/ are of the app, and Ctrl+W closes nothing (MRK-393)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace }) => {
+      test.skip(process.platform !== "win32", "the real keyboard of Windows");
+      void workspace;
+      const { empty } = await openPage(screen, tauri);
+      await leftClick(empty);
+      await pressKeys(["^w", "^p"]);
+      await expect(screen.getByRole("combobox")).toBeVisible();
+      await pressKeys(["{ESC}"]);
+      await expect(screen.getByRole("combobox")).toBeHidden();
+      await expect(fileTabs(screen, "page.html")).toHaveCount(1);
+      await leftClick(empty);
+      await pressKeys(["^/"]);
+      await expect(screen.getByRole("dialog", "Keyboard shortcuts")).toBeVisible();
     },
   );
 

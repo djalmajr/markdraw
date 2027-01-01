@@ -622,9 +622,18 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// for its pane to be the active one: the app hears nothing of a press in a page.
 /// A form that sends its search to `/` says which page it is of (`effective_rel`): the
 /// folder has no first page of its own, and WebKit sends no `Referer` from here.
+/// It tells of a key with Ctrl or ⌘ that the page leaves alone, after every listener of
+/// the page heard it: the app answers to a few of them (`PAGE_KEY_COMMANDS` in
+/// html-preview.tsx). Ctrl+P is always prevented, or the page would be printed.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
 document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
+window.addEventListener('keydown',function(e){\
+if(!e.isTrusted||e.defaultPrevented||!(e.ctrlKey||e.metaKey))return;\
+if(/^(Control|Shift|Alt|AltGraph|Meta|OS)$/.test(e.key))return;\
+var print=/^p$/i.test(e.key);if(print)e.preventDefault();\
+var key={type:'markdraw-key',key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey};\
+setTimeout(function(){if(print||!e.defaultPrevented)top.postMessage(key,'*')})});\
 document.addEventListener('click',function(e){\
 if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;\
 var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(!link)return;\
