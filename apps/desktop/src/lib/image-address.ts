@@ -35,11 +35,13 @@ function isUrl(address: string): boolean {
  * (`https:`, `data:`), or it is empty.
  */
 export function imagePath(address: string, documentPath: string): string | null {
-  if (typeof navigator !== "undefined" && navigator.platform.startsWith("Win")
-    ? /^[a-z][a-z0-9+.-]*:/i.test(address)
-    : isUrl(address)) return null;
-  const written = address.replace(/[?#].*$/s, "");
+  const isWindows = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  if (isWindows ? /^[a-z][a-z0-9+.-]*:/i.test(address) : isUrl(address)) return null;
+  let written = address.replace(/[?#].*$/s, "");
   if (!written) return null;
+  // No name has a `\` there, and the Markdown converter writes it as `%5C` (a file can
+  // be called `50%5c.png`).
+  if (isWindows) written = written.replace(/\\|%5C/g, "/");
   if (written.startsWith("/")) return written.slice(1).split("/").map(decodeName).join("/");
   const parts = documentPath.split("/").slice(0, -1);
   for (const part of written.split("/")) {
