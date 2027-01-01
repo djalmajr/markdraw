@@ -60,4 +60,31 @@ describe("the index of the chat (MRK-350)", () => {
       await finds("zebradeep").toEqual(["inner/deep.md"]);
     },
   );
+
+  test(
+    "Refresh Workspace finds a change that the system did not tell of",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const finds = (word: string) => expect.poll(() => found(tauri, wsRoot, word), { timeout: 15_000 });
+      await finds("zebraone").toEqual(["listed.md"]);
+
+      await tauri.invoke("stop_watching");
+      await tauri.invoke("stop_watching_dirs");
+      writeFileSync(join(wsRoot, "listed.md"), "# Listed\n\nzebraquiet\n");
+      // Longer than the watcher takes to tell of a change: without this, the test would
+      // pass with a watcher that still works.
+      await new Promise((done) => setTimeout(done, 2_000));
+      expect(await found(tauri, wsRoot, "zebraquiet")).toEqual([]);
+
+      await screen.getByRole("navigation").press("Control+Shift+p");
+      const palette = screen.getByPlaceholder("Type a command…");
+      await expect(palette).toBeVisible();
+      await palette.fill("Refresh Workspace");
+      await screen.getByRole("option", { name: /Refresh Workspace/ }).tap();
+      await expect(palette).toBeHidden();
+
+      await finds("zebraquiet").toEqual(["listed.md"]);
+      await finds("zebraone").toEqual([]);
+    },
+  );
 });

@@ -2186,15 +2186,6 @@ export function App() {
   onSettled(() => {
     const pendingPaths = new Set<string>();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-    // The index of the chat remembers what it read: it has to hear of each change.
-    const forgetDiskChanges = (paths: readonly string[]) => {
-      const changed = folder.changedIn(paths);
-      const rootIds = new Map([...rootPaths()].map(([rootId, abs]) => [abs, rootId] as const));
-      void workspaceIndexer.changedOnDisk((root, path) => {
-        const rootId = rootIds.get(root);
-        return rootId !== undefined && changed.names({ path, rootId });
-      }, folder.placesOf(paths));
-    };
     // Parked documents inside a closed folder arrive on their own event:
     // `fs-change` belongs to the focused content watcher alone, so a save of
     // the document in front is handled once, not twice.
@@ -2203,8 +2194,7 @@ export function App() {
       const tab = pane?.tabs.getActiveTab();
       const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
       // The content watcher tells the indices nothing.
-      indices.changedOnDisk(eventPaths(event.payload));
-      forgetDiskChanges(eventPaths(event.payload));
+      tellIndices(eventPaths(event.payload));
       const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
         ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
         : []);
@@ -2215,8 +2205,7 @@ export function App() {
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
-      indices.changedOnDisk(event.payload.paths);
-      forgetDiskChanges(event.payload.paths);
+      tellIndices(event.payload.paths);
       for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
@@ -3125,7 +3114,7 @@ export function App() {
     const currentTab = currentPane.tabs.getActiveTab();
     const currentEntry = currentPane.selectedFile();
     if (currentPane !== pane || currentTab?.id !== tab.id || currentEntry?.path !== entry.path || !currentTab || !currentEntry) return;
-    indices.changedOnDisk([absolute]);
+    tellIndices([absolute]);
     await loader.loadTabContent(currentPane, currentEntry, currentTab, false, true);
   }
 
@@ -3151,6 +3140,17 @@ export function App() {
     getTier: () => indexingTier(),
     getEmbedding: () => buildEmbeddingProvider(),
   });
+  /** These files or folders changed on the disk. Each index remembers what it read, the
+   *  one of the chat too: the only way to tell one of them is to tell them all. */
+  function tellIndices(paths: readonly string[]): void {
+    indices.changedOnDisk(paths);
+    const changed = folder.changedIn(paths);
+    const rootIds = new Map([...rootPaths()].map(([rootId, abs]) => [abs, rootId] as const));
+    void workspaceIndexer.changedOnDisk((root, path) => {
+      const rootId = rootIds.get(root);
+      return rootId !== undefined && changed.names({ path, rootId });
+    }, folder.placesOf(paths));
+  }
   // The sha of a file does not tell if the index has its vectors: after a change of tier
   // or of model the indexer asks the store. The first run only reads what is new.
   createEffect(
@@ -3737,7 +3737,7 @@ export function App() {
         run: () => {
           void folder.refreshAllRoots({ told: true });
           // The tree says nothing about a text that changed in a file it already has.
-          indices.changedOnDisk([...rootPaths().values()]);
+          tellIndices([...rootPaths().values()]);
         },
       },
       ...openFolders.map(([rootId, path]): Command => ({

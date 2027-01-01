@@ -432,20 +432,35 @@ export function createFolder(deps: FolderDeps) {
   }
   const rootsWith = (paths: readonly string[]) => changedIn(paths).rootIds;
   /** The paths of an event from each open folder that has them, by the path of the
-   *  folder. `whole` when one is there by another name only (a link), or is the folder
-   *  itself or one above it. Nothing for an event with many paths: to ask about each
+   *  folder. `whole` when one is there by another name only (a link, also one that was
+   *  opened inside it), or is the folder itself or one above it. Nothing for an event with many paths: to ask about each
    *  file once costs less then. */
   function placesOf(paths: readonly string[]): Map<string, { files: string[]; whole: boolean }> | undefined {
     if (paths.length > 100) return undefined;
     const places = new Map<string, { files: string[]; whole: boolean }>();
+    /** Each open folder above a link that was opened, and where the link leads. */
+    const through: { root: string; real: string }[] = [];
+    for (const link of everyRoot().values()) {
+      const real = realFolder(link);
+      if (pathFrom(link, real) === "") continue;
+      for (const root of rootPaths().values()) if (pathFrom(root, link)) through.push({ root, real });
+    }
+    const placeOf = (root: string) => {
+      const place = places.get(root) ?? { files: [], whole: false };
+      places.set(root, place);
+      return place;
+    };
     for (const path of paths) {
       for (const rootId of rootsWith([path])) {
         const root = rootPaths().get(rootId)!;
-        const place = places.get(root) ?? { files: [], whole: false };
         const inside = pathFrom(root, path);
-        if (inside) place.files.push(inside);
-        else place.whole = true;
-        places.set(root, place);
+        if (inside) placeOf(root).files.push(inside);
+        else placeOf(root).whole = true;
+      }
+      for (const { root, real } of through) {
+        if (pathFrom(root, path)) continue;
+        const names = [path, realPathOf(path)];
+        if (names.some((name) => pathFrom(real, name) !== null || pathFrom(name, real) !== null)) placeOf(root).whole = true;
       }
     }
     return places;

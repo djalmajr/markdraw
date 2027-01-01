@@ -729,6 +729,28 @@ describe("one file in more than one open folder", () => {
       expect(folder.placesOf(Array.from({ length: 101 }, (_, i) => `/w/${i}.md`))).toBeUndefined();
     });
 
+    // What `names` says of a file, each folder must be asked about: one that is not in
+    // the answer keeps the old text for good.
+    it.each<[string, string[], Record<string, string>, string, string[]]>([
+      ["the folder that a link inside leads to", ["/w", "/w/link", "/real"], { "/w/link": "/real" }, "/real/a.md", ["/w", "/w/link", "/real"]],
+      ["the same, by the name in the link", ["/w", "/w/link", "/real"], { "/w/link": "/real" }, "/w/link/a.md", ["/w", "/w/link", "/real"]],
+      ["a folder above where the link leads", ["/w", "/w/link"], { "/w/link": "/disk/real" }, "/disk", ["/w", "/w/link"]],
+      ["two folders above the link", ["/w", "/w/sub", "/w/sub/link"], { "/w/sub/link": "/real" }, "/real/a.md", ["/w", "/w/sub", "/w/sub/link"]],
+      ["another link to the same folder", ["/w", "/w/link", "/other"], { "/w/link": "/real", "/other": "/real" }, "/other/a.md", ["/w", "/w/link", "/other"]],
+      ["Windows, with other letters", ["D:/w", "D:/w/link"], { "D:/w/link": "E:\\Real" }, "e:/real/a.md", ["D:/w", "D:/w/link"]],
+      ["beside where the link leads", ["/w", "/w/link"], { "/w/link": "/real" }, "/real-2/a.md", []],
+    ])("no open folder is left out: %s", async (_, folders, links, changed, expected) => {
+      const { folder } = await opened(folders, links);
+      const places = folder.placesOf([changed])!;
+      expect([...places.keys()].toSorted()).toEqual(expected.toSorted());
+      const { names } = folder.changedIn([changed]);
+      for (const root of folders) {
+        for (const path of ["a.md", "link/a.md", "sub/link/a.md"]) {
+          if (names({ path, rootId: root })) expect(places.has(root), `${root} has ${path}`).toBe(true);
+        }
+      }
+    });
+
     it("a folder opened by a link inside another open one is told by the innermost name", async () => {
       const { folder } = await opened(["/w", "/w/link", "/real"], { "/w/link": "/real" });
       expect(folder.rootsWith(["/w/link/a.md"])).toEqual(["/w", "/w/link", "/real"]);
