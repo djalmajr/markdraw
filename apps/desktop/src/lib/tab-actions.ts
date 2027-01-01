@@ -12,7 +12,7 @@ import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
 interface TabActionDeps {
-  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
+  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "moveNavHistory" | "withoutNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
     // Tests give a partial state, without the recent files.
     & Partial<Pick<AppState, "debouncedConvert" | "handleFileKept" | "handleRecentFileFailed" | "handleRecentFileShown">>;
   rootPaths: () => ReadonlyMap<string, string>;
@@ -198,7 +198,7 @@ export function createTabActions({
     pane.setLoading(false);
     if (tab && entry) convertReturned(pane, tab);
     if (focused) syncWatcher(entry, rootPath, tab?.includePaths);
-    if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId });
+    if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId, paneId: pane.paneId });
   }
 
   /** Shows a tab whose file no tree lists. Its text is here, and stays on the screen
@@ -234,7 +234,7 @@ export function createTabActions({
     }
     if (isRead && rootPaths().has(tab.rootId)) return loadTabContent(pane, entry, tab, pushHistory, reload);
     pane.setLoading(false);
-    if (pushHistory) state.pushNavHistory({ entry, rootId: tab.rootId });
+    if (pushHistory) state.pushNavHistory({ entry, rootId: tab.rootId, paneId: pane.paneId });
     if (hasTextBuffer(entry.path)) state.handleRecentFileShown?.(tab.rootId, tab.filePath);
   }
 
@@ -332,7 +332,14 @@ export function createTabActions({
    * re-aims the shared OS watcher when focused and restarts a pending read.
    * A move across workspaces replaces the root-bearing tab id.
    */
+  /** A rename in the app is not a change of the document on the screen (MRK-202):
+   *  the entries followed the file (moveNavHistory), and the history records
+   *  nothing. */
   function renameOpenTab(pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId: string = rootId, tabId?: string) {
+    state.withoutNavHistory(() => { renameOpenTabNow(pane, rootId, oldPath, entry, newRootId, tabId); });
+  }
+
+  function renameOpenTabNow(pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId: string = rootId, tabId?: string) {
     const activeTab = pane.tabs.getActiveTab();
     const tab = tabId ? pane.tabs.getTab(tabId) : activeTab?.rootId === rootId && activeTab.filePath === oldPath
       ? activeTab : pane.tabs.findTabByFile(oldPath, rootId);
@@ -488,6 +495,10 @@ export function createTabActions({
     const existingTarget = panes[targetIndex];
     const target = existingTarget ?? manager.splitFromActive();
     if (!target) return;
+    // The history follows the tab: the entries of its document in the source pane
+    // go to the pane that has it now (MRK-202).
+    state.moveNavHistory((entry) => entry.paneId === source.paneId
+      && entry.rootId === tab.rootId && entry.path === tab.filePath ? { paneId: target.paneId } : undefined);
 
     // Only the active source tab owns the pane's live working buffer.
     const content = source.tabs.activeTabId() === tabId && !tab.needsLoad

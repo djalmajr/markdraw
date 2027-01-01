@@ -7135,8 +7135,8 @@ describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (brows
     const notes: FSEntry = { name: "notes.md", path: "notes.md", kind: "file" };
     const readme: FSEntry = { name: "README.md", path: "README.md", kind: "file" };
     const stack = [
-      { path: "notes.md", rootId: "root" },
-      { path: "README.md", rootId: "root" },
+      { path: "notes.md", rootId: "root", paneId: "mrk71-pane" },
+      { path: "README.md", rootId: "root", paneId: "mrk71-pane" },
     ];
     // No createRoot here: the browser build rejects signal writes inside
     // an owned scope, and the file's afterEach clears the persist timers.
@@ -7151,11 +7151,13 @@ describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (brows
 
     const [navIndex, setNavIndex] = createSignal(1);
     const state = {
-      paneManager: { activePane: () => pane },
+      paneManager: { activePane: () => pane, panes: () => [pane], setActivePane: () => {} },
       navStack: () => stack,
       navIndex,
       navTargets: (step: number) => [navIndex() + step],
       setNavIndex,
+      rehomeNavEntry: () => {},
+      withoutNavHistory: (run: () => void) => run(),
       findEntryByPath: (path: string): FSEntry | null =>
         path === "notes.md" ? notes : path === "README.md" ? readme : null,
     } as unknown as AppState;

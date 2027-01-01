@@ -893,7 +893,7 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     }, TIMEOUT);
   });
 
-  it("one history for both panes: it opens in the pane in use", async () => {
+  it("one history for both panes: each document comes back in its own, and the other pane keeps what it shows", async () => {
     disk = files(`${ONE}/a.md`, `${ONE}/b.md`, `${ONE}/c.md`);
     await mount([ONE], [{ path: "a.md", root: ONE }, { path: "a.md", root: ONE }]);
     await open(ONE, "b.md");
@@ -904,6 +904,7 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     disk.delete(`${ONE}/c.md`);
     await tell(`${ONE}/c.md`);
     await back();
-    expect([textOf(0), textOf(1)]).toEqual([`text of ${ONE}/b.md`, `text of ${ONE}/b.md`]);
+    expect([textOf(0), textOf(1)]).toEqual([`text of ${ONE}/b.md`, `text of ${ONE}/a.md`]);
+    expect(document.querySelector(".pane-view-active")!.getAttribute("data-pane-index")).toBe("0");
   }, TIMEOUT);
 });

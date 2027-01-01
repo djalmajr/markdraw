@@ -182,7 +182,7 @@ describe("the history over a file that no tree lists", () => {
   it("a folder closed while its disk is asked: its file does not open, and the walk goes on", async () => {
     const { navigation, opened, state, turns } = setup(["b.md"], [file("a.md"), file("b.md")], ["o.md"]);
     // The history is a, o of the other folder, b.
-    state.setNavStack([{ path: "a.md", rootId: "/w" }, ...state.navStack()]);
+    state.setNavStack([{ path: "a.md", rootId: "/w", paneId: "pane-0" }, ...state.navStack()]);
     state.setNavIndex(2);
     flush();
     const slow = Promise.withResolvers<unknown>();

@@ -632,9 +632,15 @@ describe("one file in more than one open folder", () => {
     const state = makeState(paneManager);
     const trees: string[] = [];
     state.updateRootEntries = (rootId) => { trees.push(rootId); };
-    /** The history, with an entry in each folder. */
-    let history: { path: string; rootId: string }[] = [];
-    state.moveNavHistory = (placeAfter) => { history = history.map((entry) => placeAfter(entry) ?? entry); };
+    /** The history, with an entry in each folder. The entries carry the pane of
+     *  the document they point at, as in the real stack (MRK-202). */
+    let history: { path: string; rootId: string; paneId: string }[] = [];
+    state.moveNavHistory = (placeAfter) => {
+      history = history.map((entry) => {
+        const place = placeAfter(entry);
+        return place ? { ...entry, ...place } : entry;
+      });
+    };
     const tabs: string[] = [];
     const folder = createFolder({
       rootPaths: () => roots,
@@ -657,7 +663,7 @@ describe("one file in more than one open folder", () => {
       show(rootId: string, path: string) {
         paneManager.activePane().tabs.openTab(file(path), rootId);
         flush();
-        history.push({ path, rootId });
+        history.push({ path, rootId, paneId: paneManager.activePane().paneId });
       },
       async rename(rootId: string, path: string, name: string) {
         const before = renameFileCalls.length;
@@ -3476,6 +3482,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
         carryEdit: nothing, flushEditorHistory: nothing, notePreviewFailed: nothing, notePreviewed: nothing,
         pushNavHistory: nothing, rebindReader: nothing, registerReader: nothing, rekeyEditorHistory: nothing,
         rekeyReader: nothing, transferEditorHistory: nothing, transferReader: nothing,
+        withoutNavHistory: (run: () => unknown) => run(),
         convert: async (_path: string, text: string) => ({ html: `<p>${text}</p>`, frontmatter: null, toc: null, meta: {} }),
         findEntryByPath: (path: string, rootId: string) => (disk.has(`${rootId}/${path}`) ? file(path) : null),
         roots: () => new Map(),

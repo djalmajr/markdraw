@@ -786,6 +786,8 @@ function moveTabActions(
     rekeyReader: () => {},
     carryEdit: () => {},
     pushNavHistory: () => {},
+    moveNavHistory: () => {},
+    withoutNavHistory: (run: () => unknown) => run(),
     rebindReader: () => {},
     autoRefresh: () => {},
     // MRK-126 per-tab undo history hooks: no-ops, the move here has no editor.

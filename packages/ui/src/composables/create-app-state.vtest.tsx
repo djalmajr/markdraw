@@ -529,9 +529,13 @@ describe("AppState — navigation slice (DJA-42)", () => {
         flush();
         gone(state, "b.md");
         expect(state.canGoBack()).toBe(false);
+        // Opening the tab of another file is a change of the document on the
+        // screen: it enters, with its pane (MRK-202). The entry of the file on
+        // the screen stays no target, and what is behind it leads.
         tabs.openTab(fsentry("c.md"), "r");
         flush();
-        expect(state.navTargets(-1)).toEqual([0]);
+        expect(state.navIndex()).toBe(3);
+        expect(state.navTargets(-1)).toEqual([2, 0]);
       });
     });
   });
