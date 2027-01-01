@@ -240,7 +240,8 @@ impl Rule {
 #[derive(Default)]
 struct State {
     rule: Rule,
-    /// Where the page is. WKWebView has no address from the moment its process ends.
+    /// Where the page is. WKWebView and WebKitGTK have no address from the moment its
+    /// process ends.
     address: Option<Url>,
     /// The page ended, and no page has asked since.
     dead: bool,
@@ -282,7 +283,6 @@ impl PageEnds {
         load
     }
 
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn address(&self) -> Option<Url> {
         self.state().address.clone()
     }

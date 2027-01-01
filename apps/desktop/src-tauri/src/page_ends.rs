@@ -54,9 +54,14 @@ thread_local! {
 }
 
 pub fn load_again<R: Runtime>(window: &WebviewWindow<R>, safe: bool) {
-    let opened = window.url().and_then(|address| {
-        window.with_webview(move |platform| open(&platform.inner(), &address, safe))
-    });
+    // Not the one of the view: it has none once the process of the page ended.
+    let opened = match window.state::<PageEnds>().address() {
+        Some(address) => {
+            window.with_webview(move |platform| open(&platform.inner(), &address, safe))
+        }
+        // It ended before it asked for anything.
+        None => window.reload(),
+    };
     if let Err(error) = opened {
         crate::warning::warn(format!("The page did not come back: {error}"));
     }

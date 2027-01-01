@@ -172,8 +172,9 @@ export class App {
    *  a page that ends while it still opens its tabs leaves that one as the last in use. */
   async draftIsBack(): Promise<void> {
     // After several ends the page opens without its tabs, and offers the text.
-    await this.read(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Open the unsaved text")?.click(); return true;`);
-    await until("the draft to come back", 15_000, () => this.read(`if (${EDITOR}?.textContent === ${JSON.stringify(DRAFT)}) return true; document.querySelector('[data-tab-id^="__scratch__::"] .tab-bar-item')?.click(); return false;`));
+    await until("the draft to come back", 15_000, () => this.read(`if (${EDITOR}?.textContent === ${JSON.stringify(DRAFT)}) return true;
+      const open = [...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Open the unsaved text");
+      (open ?? document.querySelector('[data-tab-id^="__scratch__::"] .tab-bar-item'))?.click(); return false;`));
   }
 
   questions = async () => JSON.parse(String(await this.read(
