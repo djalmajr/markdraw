@@ -222,6 +222,19 @@ let followed = "";
 /** What the drag library writes on what is dragged, besides its role. */
 const DRAG_ATTRIBUTES = ["aria-describedby", "aria-disabled", "aria-grabbed", "aria-pressed", "aria-roledescription", "tabindex"];
 
+/** The question of every "Close All Workspaces". */
+export function askCloseAllWorkspaces(count: number): Promise<boolean> {
+  return confirm({
+    title: m.tree_close_all_workspaces(),
+    description: count === 1
+      ? m.tree_close_all_workspaces_count_one()
+      : m.tree_close_all_workspaces_count({ count }),
+    confirmLabel: m.tree_close_all_workspaces_confirm(),
+    cancelLabel: m.dialog_cancel(),
+    variant: "destructive",
+  });
+}
+
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   // MRK-122: the filter text, the focused row and the scroll place live in the
@@ -711,20 +724,8 @@ export function FileTree(props: FileTreeProps) {
     if (navRef) openFreeAreaMenu(navRef);
   }
 
-  async function handleFreeAreaCloseAll() {
-    const count = props.roots.length;
-    const confirmed = await confirm({
-      title: m.tree_close_all_workspaces(),
-      description: count === 1
-        ? m.tree_close_all_workspaces_count_one()
-        : m.tree_close_all_workspaces_count({ count }),
-      confirmLabel: m.tree_close_all_workspaces_confirm(),
-      cancelLabel: m.dialog_cancel(),
-      variant: "destructive",
-    });
-    // Cancel (or a dismissed dialog) changes nothing.
-    if (!confirmed) return;
-    await props.onCloseAllWorkspaces?.();
+  async function handleCloseAll() {
+    if (await askCloseAllWorkspaces(props.roots.length)) await props.onCloseAllWorkspaces?.();
   }
 
   const canReorderRoots = createMemo(() => !!props.onReorderRoots && props.roots.length > 1);
@@ -1165,6 +1166,11 @@ export function FileTree(props: FileTreeProps) {
               >
                 <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
               </DropdownMenuItem>
+              <Show when={props.roots.length > 1 && props.onCloseAllWorkspaces}>
+                <DropdownMenuItem class="gap-2" onSelect={() => void handleCloseAll()}>
+                  <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_all_workspaces())}</span>
+                </DropdownMenuItem>
+              </Show>
             </Show>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -1810,7 +1816,7 @@ export function FileTree(props: FileTreeProps) {
             </ContextMenuItem>
           </Show>
           <Show when={props.roots.length > 0 && props.onCloseAllWorkspaces}>
-            <ContextMenuItem class="gap-2" onSelect={() => void handleFreeAreaCloseAll()}>
+            <ContextMenuItem class="gap-2" onSelect={() => void handleCloseAll()}>
               <span class="flex items-center gap-2">
                 <IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_all_workspaces())}
               </span>

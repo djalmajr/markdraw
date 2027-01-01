@@ -224,6 +224,58 @@ async function type(text: string) {
   await settle(3_000);
 }
 
+describe("closing the workspaces (MRK-132)", () => {
+  const names = () => all(".workspace-root-name").map((el) => el.textContent);
+  const question = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
+  const answer = async (label: string) => {
+    await click(all("button", question()!).find((el) => el.textContent!.trim() === label)!);
+    await settle(400);
+  };
+  /** The commands of the palette that close a workspace, without the name of their
+   *  group, and the palette closed again. */
+  async function closing() {
+    await ctrl("p", true);
+    const found = all('[role="option"]').map((el) => el.textContent!.replace(/Workspace$/, "")).filter((text) => /^Close.*Workspace/.test(text));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await settle(400);
+    return found;
+  }
+
+  it("the palette closes one of them by its name, or by its path when another has the same name", async () => {
+    await mount([A, B], [{ path: "README.md" }]);
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: one", "Close Workspace: two"]);
+    await runCommand("Close Workspace: two");
+    await settle(400);
+    expect([names(), question()]).toEqual([["one"], null]);
+    await openFolder("/other/one");
+    expect(await closing()).toEqual(["Close All Workspaces", "Close Workspace: /other/one", "Close Workspace: /work/one"]);
+    await runCommand("Close Workspace: /work/one");
+    await settle(400);
+    expect(all(".workspace-root-block").map((el) => el.querySelector<HTMLElement>("[data-root-id]")!.dataset.rootId)).toEqual(["/other/one"]);
+  }, TIMEOUT);
+
+  it.each([
+    ["the palette", () => runCommand("Close All Workspaces")],
+    ["the menu of a workspace", () => runInWorkspace("two", "Close All Workspaces")],
+  ])("all of them from %s, after a question that says how many", async (_, ask) => {
+    await mount([A, B], [{ path: "README.md" }]);
+    await ask();
+    expect(question()!.textContent).toContain("2 workspaces will be closed");
+    await answer("Cancel");
+    expect([names(), question()]).toEqual([["one", "two"], null]);
+    await ask();
+    await answer("Close All");
+    expect(names()).toEqual([]);
+    expect(await closing()).toEqual([]);
+  }, TIMEOUT);
+
+  it("with one open, its menu closes only it", async () => {
+    await mount([A], [{ path: "README.md" }]);
+    await click(workspace("one").querySelector<HTMLElement>(".workspace-root-btn")!);
+    expect(all('[role="menuitem"]').map((el) => el.textContent!.trim()).filter((text) => text.startsWith("Close"))).toEqual(["Close Workspace"]);
+  }, TIMEOUT);
+});
+
 describe("the row of the open document (MRK-181)", () => {
   it.each([
     { what: "the folder of the document first", first: A, second: B, open: "README.md" },
