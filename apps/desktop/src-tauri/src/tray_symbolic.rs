@@ -4,7 +4,7 @@
 //! bar whose color does not follow the light/dark mode. It paints an icon with
 //! its own text color when the published name ends in `-symbolic`. The name may
 //! be the absolute path of a file, which then has no extension.
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
@@ -70,13 +70,25 @@ fn publish(
     }
 }
 
+fn publish_in_session(
+    var: impl Fn(&str) -> Option<OsString>,
+    system: &Path,
+    set_icon: impl FnOnce(String) -> Result<(), String>,
+) -> bool {
+    publish(
+        crate::hyprland::socket_of(&var).is_some(),
+        var("OMARCHY_PATH").as_deref(),
+        system,
+        var("XDG_RUNTIME_DIR").as_deref(),
+        set_icon,
+    )
+}
+
 /// Blocks on the main thread, so it must run outside of it.
 pub fn show(app: &tauri::AppHandle, id: &str) -> bool {
-    publish(
-        crate::hyprland::active_socket().is_some(),
-        std::env::var_os("OMARCHY_PATH").as_deref(),
+    publish_in_session(
+        |name| std::env::var_os(name),
         Path::new(SYSTEM_OMARCHY),
-        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         |name| {
             let tray = app.tray_by_id(id).ok_or("the tray is gone")?;
             tray.with_inner_tray_icon(move |inner| {
@@ -180,14 +192,32 @@ mod tests {
 
     #[test]
     fn another_desktop_keeps_its_icon_with_omarchy_installed() {
-        let (omarchy, runtime) = (omarchy_dir(), tempdir().unwrap());
-        let path = Some(omarchy.path().as_os_str());
-        let runtime_dir = Some(runtime.path().as_os_str());
-        let answer = publish(false, path, omarchy.path(), runtime_dir, |_| {
-            panic!("the tray got the icon")
-        });
-        assert!(!answer);
-        assert!(files(runtime.path()).is_empty());
+        let omarchy = omarchy_dir();
+        for (session, has_socket, expected) in [
+            (Some("live"), true, true),
+            (Some("ended"), false, false),
+            (None, true, false),
+        ] {
+            let runtime = tempdir().unwrap();
+            if has_socket {
+                fs::create_dir_all(runtime.path().join("hypr/live")).unwrap();
+                fs::write(runtime.path().join("hypr/live/.socket.sock"), "").unwrap();
+            }
+            let var = |name: &str| match name {
+                "XDG_RUNTIME_DIR" => Some(runtime.path().into()),
+                "OMARCHY_PATH" => Some(omarchy.path().into()),
+                "HYPRLAND_INSTANCE_SIGNATURE" => session.map(OsString::from),
+                _ => None,
+            };
+            let mut set = false;
+            let answer = publish_in_session(var, omarchy.path(), |_| {
+                set = true;
+                Ok(())
+            });
+            assert_eq!((answer, set), (expected, expected), "{session:?}");
+            let has_icon = runtime.path().join("tray-icon").exists();
+            assert_eq!(has_icon, expected, "{session:?}");
+        }
     }
 
     #[test]

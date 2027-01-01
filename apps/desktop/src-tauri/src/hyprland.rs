@@ -17,9 +17,15 @@ fn socket_path(runtime: &Path, signature: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub fn active_socket() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let path = socket_path(Path::new(&runtime), &signature)?;
+    socket_of(|name| std::env::var_os(name))
+}
+
+/// The socket of the session that these variables tell of.
+#[cfg(target_os = "linux")]
+pub fn socket_of(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let runtime = var("XDG_RUNTIME_DIR")?;
+    let signature = var("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let path = socket_path(Path::new(&runtime), signature.to_str()?)?;
     path.exists().then_some(path)
 }
 
