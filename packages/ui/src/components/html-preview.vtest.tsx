@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
 import { toast } from "@ui-sdk/solid/toast";
-import { HtmlPreview, injectionPoint, withBase, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
+import { HtmlPreview, injectionPoint, withBase, PAGE_KEY_COMMANDS, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
+import { setStoredKeybinding } from "@markdraw/core/keybindings.ts";
 import { Toaster } from "./ui/toast.tsx";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -364,7 +365,7 @@ describe("HtmlPreview", () => {
           querySelector: (selector: string) => page.querySelector(selector),
         };
         const app = { postMessage: (data: unknown) => sent.push(data) };
-        new Function("window", "document", "location", script)({ top: app }, doc, { origin: PAGE });
+        new Function("window", "document", "location", script)({ top: app, addEventListener() {} }, doc, { origin: PAGE });
         // Any press is told (MRK-372), and says nothing of what was pressed.
         press();
         expect(sent).toEqual([{ type: "markdraw-pressed" }]);
@@ -400,7 +401,7 @@ describe("HtmlPreview", () => {
             addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === "submit") hears = listener; },
             createElement: (name: string) => document.createElement(name),
           };
-          new Function("window", "document", "location", script)({ top: {} }, doc, at);
+          new Function("window", "document", "location", script)({ top: {}, addEventListener() {} }, doc, at);
           const host = document.createElement("div");
           host.innerHTML = html;
           const form = host.querySelector("form")!;
@@ -416,6 +417,364 @@ describe("HtmlPreview", () => {
         expect(send('<form action="https://example.com/"></form>', "/a.html")).toBeNull();
         expect(send('<form action="/" method="post"></form>', "/a.html")).toBeNull();
         expect(send('<form action="/"></form>', "/a.html", { defaultPrevented: true })).toBeNull();
+      });
+    });
+
+    // The script of html_preview.rs itself, with a real engine of scripts.
+    describe("a key of the page (MRK-393)", () => {
+      const AT = "markdraw-preview://r0";
+      const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
+      const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
+
+      /** Runs the script of the page on a window of its own. `listen` is the page that
+       *  adds a listener to it after the script. */
+      function pageScript() {
+        const sent: unknown[] = [];
+        type Listener = (event: PageKey) => void;
+        const heard: { listener: Listener; capture: boolean }[] = [];
+        const win = {
+          top: { postMessage: (data: unknown) => sent.push(data) },
+          addEventListener: (type: string, listener: Listener, capture = false) => {
+            if (type === "keydown" && !heard.some((each) => each.listener === listener && each.capture === capture)) heard.push({ listener, capture });
+          },
+          removeEventListener: (_type: string, listener: Listener, capture = false) => {
+            const at = heard.findIndex((each) => each.listener === listener && each.capture === capture);
+            if (at >= 0) heard.splice(at, 1);
+          },
+        };
+        const doc = { currentScript: { remove() {} }, addEventListener() {}, querySelector: () => null };
+        new Function("window", "document", "location", script)(win, doc, { origin: AT });
+        class PageKey {
+          isTrusted = true; defaultPrevented = false; key = ""; code = "";
+          ctrlKey = false; metaKey = false; shiftKey = false; altKey = false;
+          set returnValue(value: boolean) { if (!value) this.defaultPrevented = true; }
+          preventDefault() { this.defaultPrevented = true; }
+        }
+        // As the browser does: first who captures, then the others, in their order.
+        const press = (over: object = {}) => {
+          const event = Object.assign(new PageKey(), over);
+          sent.length = 0;
+          for (const phase of [true, false]) {
+            for (const { listener } of heard.filter(({ capture }) => capture === phase)) listener(event);
+          }
+          return { sent: [...sent], prevented: event.defaultPrevented };
+        };
+        return { listen: (listener: Listener) => win.addEventListener("keydown", listener), press, PageKey };
+      }
+
+      const KEY_MSG = (over: object = {}) => ({
+        type: "markdraw-key", key: "p", code: "KeyP",
+        ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, ...over,
+      });
+
+      it("tells a real key of the page, and only what the page left alone (P1)", () => {
+        const { press } = pageScript();
+        // What the app hears of Ctrl+P: the letter, the physical key, the modifiers. Nothing else.
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true })).toEqual({
+          sent: [{ type: "markdraw-key", key: "p", code: "KeyP", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }],
+          prevented: true,
+        });
+        expect(press({ key: "P", code: "KeyP", metaKey: true })).toEqual({
+          sent: [{ type: "markdraw-key", key: "P", code: "KeyP", ctrlKey: false, metaKey: true, shiftKey: false, altKey: false }],
+          prevented: true,
+        });
+        expect(press({ key: "P", code: "KeyP", ctrlKey: true, shiftKey: true }).sent).toHaveLength(1);
+        // A key without Ctrl or ⌘ is never told: it stays with the page.
+        expect(press({ key: "a", code: "KeyA" })).toEqual({ sent: [], prevented: false });
+        // A modifier alone says nothing: it is the start of a combination.
+        expect(press({ key: "Control", code: "ControlLeft", ctrlKey: true })).toEqual({ sent: [], prevented: false });
+        expect(press({ key: "Meta", code: "MetaLeft", metaKey: true })).toEqual({ sent: [], prevented: false });
+        // A key another listener of the page took, and a key the page invented: not told.
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, defaultPrevented: true })).toEqual({ sent: [], prevented: true });
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, isTrusted: false })).toEqual({ sent: [], prevented: false });
+      });
+
+      it("says nothing of a key that the page uses, whenever its listener came and however it does it", () => {
+        const print = { key: "p", code: "KeyP", ctrlKey: true };
+        const one = { key: "1", code: "Digit1", ctrlKey: true };
+        const { PageKey } = pageScript();
+        const ways: [string, (event: InstanceType<typeof PageKey>) => void][] = [
+          ["preventDefault", (event) => event.preventDefault()],
+          ["returnValue", (event) => { event.returnValue = false; }],
+          ["the method of the prototype", (event) => PageKey.prototype.preventDefault.call(event)],
+        ];
+        for (const [way, use] of ways) {
+          const { listen, press } = pageScript();
+          // The page adds its listener after the first press too.
+          expect([press(print).sent.length, press(one).sent.length], way).toEqual([1, 1]);
+          listen((event) => use(event as never));
+          expect([press(print), press(one)], way).toEqual([{ sent: [], prevented: true }, { sent: [], prevented: true }]);
+        }
+        const { listen, press } = pageScript();
+        listen(() => {});
+        expect([press(print).sent.length, press(one).sent.length]).toEqual([1, 1]);
+      });
+
+      it("takes only the print key, and leaves copy, paste, select-all and undo to the page (P2)", () => {
+        const { press } = pageScript();
+        for (const [key, code] of [["c", "KeyC"], ["v", "KeyV"], ["a", "KeyA"], ["z", "KeyZ"]] as const) {
+          expect(press({ key, code, ctrlKey: true }).prevented).toBe(false);
+        }
+        // The print key, whatever comes with it: the window of the engine never opens.
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, altKey: true }).prevented).toBe(true);
+        // A key of the page that is not the print key, nor told: the page keeps it whole.
+        expect(press({ key: "Enter", code: "Enter", ctrlKey: true })).toEqual({ sent: [{ ...KEY_MSG({ key: "Enter", code: "Enter" }) }], prevented: false });
+      });
+
+      // ── the app's side: HtmlPreview, mounted, with the message of the page ──
+      let engine: { isActive: boolean } | undefined;
+      let heard: KeyboardEvent[] = [];
+      const onKey = (event: KeyboardEvent) => { heard.push(event); };
+
+      async function mountPage(over: Partial<HtmlPreviewFolderRoot> = {}) {
+        const host: HtmlPreviewFolderRoot = {
+          docOrigin: (token) => `markdraw-preview://${token}`,
+          register: async () => ({ token: "r0", entryRel: "a.html", ownRoot: false }),
+          setOverlay: () => {}, clearOverlay: () => {}, ...over,
+        };
+        const { container } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={host} />);
+        await vi.waitFor(() => expect(container.querySelector("iframe")).not.toBeNull());
+        const page = container.querySelector("iframe") as HTMLIFrameElement;
+        Object.defineProperty(page, "contentWindow", { value: { parent: window } });
+        return page;
+      }
+
+      /** What the page tells the app, from its own window. */
+      async function say(data: unknown, source: Window | null) {
+        const event = new MessageEvent("message", { data, origin: AT });
+        Object.defineProperty(event, "source", { value: source });
+        window.dispatchEvent(event);
+        await tick();
+        return heard.splice(0);
+      }
+
+      beforeEach(async () => {
+        engine = { isActive: true };
+        Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => engine });
+        localStorage.clear();
+        window.addEventListener("keydown", onKey);
+        heard = [];
+      });
+      afterEach(async () => {
+        window.removeEventListener("keydown", onKey);
+        cleanup();
+        vi.restoreAllMocks();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      });
+
+      it("answers with one event of the frame, as a real key of the person would (P3, P4)", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(), page.contentWindow)).toHaveLength(1);
+          const [event] = await say({ ...KEY_MSG({ key: "1", code: "Digit1" }) }, page.contentWindow);
+          expect(event!.type).toBe("keydown");
+          // The handler of the app on `window` is what answers: the event is of the frame.
+          expect([event!.key, event!.code, event!.ctrlKey, event!.bubbles, event!.cancelable, event!.target]).toEqual(["1", "Digit1", true, true, true, page]);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("hears only the frame that has the focus, not one with the pointer over it (P3)", async () => {
+        const page = await mountPage();
+        // No focus: the message changes nothing.
+        expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+        try {
+          expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+        } finally {
+          focus.mockRestore();
+        }
+        page.matches = (selector: string) => selector === ":hover";
+        expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+        const on = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(), page.contentWindow)).toHaveLength(1);
+        } finally {
+          on.mockRestore();
+        }
+      });
+
+      it("hears the page of that frame, and a frame inside it, and nothing of another (P3)", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(), null)).toEqual([]);
+          expect(await say(KEY_MSG(), window)).toEqual([]);
+          expect(await say(KEY_MSG(), { parent: null })).toEqual([]);
+          expect(await say(KEY_MSG(), { parent: page.contentWindow })).toHaveLength(1); // a frame inside the page
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("hears of two pages of the same folder only the one with the focus", async () => {
+        const first = await mountPage();
+        const second = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(first);
+        try {
+          // Both listeners hear the message; the answer is one, and of the focused frame.
+          const answered = await say(KEY_MSG(), first.contentWindow);
+          expect(answered.map((event) => event.target)).toEqual([first]);
+          expect(await say(KEY_MSG(), second.contentWindow)).toEqual([]);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("answers nothing when the engine says nobody touched the window, and does when it cannot tell (P3)", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          engine = { isActive: false };
+          expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+          engine = undefined;
+          expect(await say(KEY_MSG(), page.contentWindow)).toHaveLength(1);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("takes for a key nothing that is not one, of another type, too long, or of another letter", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          const bad: unknown[] = [
+            null, "markdraw-key", {}, { type: "other" },
+            { ...KEY_MSG(), key: 1 }, { ...KEY_MSG(), key: undefined }, { ...KEY_MSG(), code: null },
+            { ...KEY_MSG(), key: "p".repeat(33) }, { ...KEY_MSG(), code: `${"Key".repeat(11)}P` },
+            { ...KEY_MSG(), ctrlKey: "yes" }, { ...KEY_MSG(), metaKey: 0 }, { ...KEY_MSG(), shiftKey: undefined },
+            { ...KEY_MSG(), altKey: null },
+            // The fields of another message, in the shape of this one.
+            { type: "markdraw-key", key: "p", code: "KeyP", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, extra: "x".repeat(4096) },
+          ];
+          const hostile = bad.slice(0, -1);
+          for (const data of hostile) expect(await say(data, page.contentWindow), JSON.stringify(data)).toEqual([]);
+          // An extra field does nothing: the answer is still one event, and only one.
+          expect(await say(bad[bad.length - 1], page.contentWindow)).toHaveLength(1);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("answers a message in a loop, once per message, and keeps the keys to itself (hostile, secret)", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        const logged = [
+          vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error"), vi.spyOn(console, "debug"),
+        ];
+        try {
+          // One answer per message, no throw, nothing said of the keys.
+          for (const key of ["p", "1", "Tab", "."]) {
+            for (let i = 0; i < 200; i++) {
+              const event = new MessageEvent("message", { data: { ...KEY_MSG({ key, code: key === "Tab" ? "Tab" : "Key" }), origin: AT } });
+              Object.defineProperty(event, "source", { value: page.contentWindow });
+              window.dispatchEvent(event);
+            }
+            await tick();
+            expect(heard).toHaveLength(200);
+            heard.length = 0;
+          }
+          for (const spy of logged) expect(spy).not.toHaveBeenCalled();
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      // Each command of the short list, with the keys it has by default.
+      const ANSWERED: [string, Record<string, unknown>][] = [
+        ["Ctrl+P", { key: "p", code: "KeyP", ctrlKey: true }],
+        ["Ctrl+Shift+P", { key: "P", code: "KeyP", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+Shift+O", { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+Shift+F", { key: "F", code: "KeyF", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+Alt+O", { key: "O", code: "KeyO", ctrlKey: true, altKey: true }],
+        ["Ctrl+1", { key: "1", code: "Digit1", ctrlKey: true }],
+        ["Ctrl+2", { key: "2", code: "Digit2", ctrlKey: true }],
+        ["Ctrl+Tab", { key: "Tab", code: "Tab", ctrlKey: true }],
+        ["Ctrl+Shift+Tab", { key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+.", { key: ".", code: "Period", ctrlKey: true }],
+        ["Ctrl+/", { key: "/", code: "Slash", ctrlKey: true }],
+      ];
+      it.each(ANSWERED)("answers to %s of the page, as outside it (P4)", async (_name, key) => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(key), page.contentWindow)).toHaveLength(1);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      // What the page may NOT answer to: these stay with the page or with the menu.
+      const SILENT: [string, Record<string, unknown>][] = [
+        ["Ctrl+W to close", { key: "w", code: "KeyW", ctrlKey: true }],
+        ["Ctrl+S to save", { key: "s", code: "KeyS", ctrlKey: true }],
+        ["Ctrl+T for a new tab", { key: "t", code: "KeyT", ctrlKey: true }],
+        ["Ctrl+Shift+T to reopen", { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+O to open a folder", { key: "o", code: "KeyO", ctrlKey: true }],
+        ["Ctrl+\\ to split", { key: "\\", code: "Backslash", ctrlKey: true }],
+        ["Ctrl+I for the chat chip", { key: "i", code: "KeyI", ctrlKey: true }],
+        ["Ctrl+L to open the chat", { key: "l", code: "KeyL", ctrlKey: true }],
+        ["Ctrl+, for the settings", { key: ",", code: "Comma", ctrlKey: true }],
+        ["Ctrl+N of the tree", { key: "n", code: "KeyN", ctrlKey: true }],
+        ["Ctrl+Shift+N of the tree", { key: "N", code: "KeyN", ctrlKey: true, shiftKey: true }],
+        ["Ctrl+Backspace for the trash", { key: "Backspace", code: "Backspace", ctrlKey: true }],
+        ["Delete for the trash", { key: "Delete", code: "Delete", ctrlKey: false }],
+        ["F11 for the reader", { key: "F11", code: "F11", ctrlKey: false }],
+        ["Ctrl+, where P is on other keyboards", { key: ",", code: "KeyP", ctrlKey: true }],
+        ["Ctrl+Alt (AltGr) for a sign", { key: "π", code: "KeyP", ctrlKey: true, altKey: true }],
+      ];
+      it.each(SILENT)("answers to nothing else: %s (P5)", async (_name, key) => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(key), page.contentWindow), _name).toEqual([]);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("follows the command of the person, not the key: the same key answers differently (P5)", async () => {
+        const page = await mountPage();
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          // The person gave Ctrl+P to closing, and took "open files" away from it:
+          // the key of the page does nothing, though it is the key of Quick Open by default.
+          setStoredKeybinding("tab.close", { mac: ["⌘", "P"], other: ["Ctrl", "P"] });
+          setStoredKeybinding("nav.quickOpen", { mac: ["⌘", "B"], other: ["Ctrl", "B"] });
+          expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+          // The same person gave Ctrl+B to the help of the keys: now that key answers.
+          setStoredKeybinding("help.shortcuts", { mac: ["⌘", "B"], other: ["Ctrl", "B"] });
+          expect(await say(KEY_MSG({ key: "b", code: "KeyB" }), page.contentWindow)).toHaveLength(1);
+          // A listed command that took the key of a fixed one answers too.
+          setStoredKeybinding("tab.next", { mac: ["⌘", "P"], other: ["Ctrl", "P"] });
+          setStoredKeybinding("tab.close", { mac: [], other: [] });
+          expect(await say(KEY_MSG(), page.contentWindow)).toHaveLength(1);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("keeps the answer of srcdoc as it was: a message of a page changes nothing there (P7)", async () => {
+        const { container } = render(() => <HtmlPreview content="<p>x</p>" />);
+        const page = container.querySelector("iframe") as HTMLIFrameElement;
+        Object.defineProperty(page, "contentWindow", { value: { parent: window } });
+        const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(page);
+        try {
+          expect(await say(KEY_MSG(), page.contentWindow)).toEqual([]);
+          expect(await say({ type: "markdraw-pressed" }, page.contentWindow)).toEqual([]);
+        } finally {
+          focus.mockRestore();
+        }
+      });
+
+      it("is the one short list the card says (P6)", () => {
+        expect([...PAGE_KEY_COMMANDS].sort()).toEqual([
+          "help.shortcuts", "nav.commandPalette", "nav.findInFiles", "nav.goToSymbol",
+          "nav.quickOpen", "nav.workspaceSymbols", "tab.next", "tab.prev",
+          "view.focusFirstPane", "view.focusSecondPane", "view.toggleReaderMode",
+        ]);
       });
     });
 

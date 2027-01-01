@@ -2,6 +2,8 @@ import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup, 
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
+import { findShortcut } from "@markdraw/core/keybindings.ts";
 import { isFromFrame, pressFrame } from "../lib/frame-press.ts";
 import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
 import { showToast } from "./ui/toast.tsx";
@@ -114,6 +116,39 @@ function askToOpenLink(event: MessageEvent, pageUrl: string): void {
 function pressPage(event: MessageEvent, frame: HTMLIFrameElement): void {
   if ((event.data as { type?: unknown } | null)?.type !== "markdraw-pressed" || !isFromFrame(event, frame)) return;
   if (frame.matches(":hover") || document.activeElement === frame) pressFrame(frame);
+}
+
+/** The commands that a key pressed in a page can run. Short because a page can send the
+ *  message by itself: none of them saves, closes, creates or removes anything. */
+export const PAGE_KEY_COMMANDS: readonly string[] = [
+  "nav.quickOpen",
+  "nav.commandPalette",
+  "nav.goToSymbol",
+  "nav.findInFiles",
+  "nav.workspaceSymbols",
+  "view.focusFirstPane",
+  "view.focusSecondPane",
+  "tab.next",
+  "tab.prev",
+  "view.toggleReaderMode",
+  "help.shortcuts",
+];
+
+/** A key that the page left alone (`PREVIEW_LINKS` in html_preview.rs). When it is the
+ *  one of a command of the list, the frame gets it, and the app hears it as any other. */
+function keyFromPage(event: MessageEvent, frame: HTMLIFrameElement): void {
+  const data = event.data as Record<string, unknown> | null;
+  if (data?.type !== "markdraw-key") return;
+  const { key, code, ctrlKey, metaKey, shiftKey, altKey } = data;
+  if (typeof key !== "string" || typeof code !== "string" || key.length > 32 || code.length > 32) return;
+  if (typeof ctrlKey !== "boolean" || typeof metaKey !== "boolean" || typeof shiftKey !== "boolean" || typeof altKey !== "boolean") return;
+  // Only the page with the focus is heard: the pointer over it is not enough here.
+  if (!isFromFrame(event, frame) || document.activeElement !== frame) return;
+  if (navigator.userActivation?.isActive === false) return;
+  const held = { key, code, ctrlKey, metaKey, shiftKey, altKey };
+  const shortcut = findShortcut(held, detectPlatform(navigator.platform));
+  if (!shortcut || !PAGE_KEY_COMMANDS.includes(shortcut.id)) return;
+  frame.dispatchEvent(new KeyboardEvent("keydown", { ...held, bubbles: true, cancelable: true }));
 }
 
 /** Everybody who gets the mail. Other letters stay as the address has them (`%0A`):
@@ -379,7 +414,10 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
             const [loaded, setLoaded] = createSignal(false);
             let shown: HTMLIFrameElement | undefined;
             const onMessage = (event: MessageEvent) => {
-              if (shown) pressPage(event, shown);
+              if (shown) {
+                pressPage(event, shown);
+                keyFromPage(event, shown);
+              }
               askToOpenLink(event, url);
             };
             window.addEventListener("message", onMessage);

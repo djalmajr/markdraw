@@ -1,12 +1,13 @@
 // MRK-372 and MRK-385, on a real Mac: with a drawing in one pane and a web page in the
 // other, a real click makes a pane the active one, and the page scrolls and follows its
 // links. A click that a script makes in the page of the app never gets into those frames.
+// MRK-393: after a click in the page, the real keyboard still runs commands of the app.
 //
 //   bun tests/e2e/mac/panes.ts <program>
 //
-// <program> is the same debug build as for system-quit.ts. It moves the real mouse, so
-// it is for the GitHub runner only. It starts and ends only the app it is given. It
-// empties the storage of `app.markdraw-e2e`.
+// <program> is the same debug build as for system-quit.ts. It uses the real mouse and
+// keyboard, so it is for the GitHub runner only. It starts and ends only the app it is
+// given. It empties the storage of `app.markdraw-e2e`.
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,16 +15,30 @@ import { App, until } from "../session-end/app.ts";
 
 type Point = { x: number; y: number };
 
+/** Runs a script of the system, which has `post` to send an event as the computer does. */
+async function system(script: string): Promise<void> {
+  const post = 'ObjC.import("CoreGraphics"); const post = (event) => { $.CGEventPost($.kCGHIDEventTap, event); delay(0.05); };';
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", post + script], { stdout: "ignore", stderr: "pipe" });
+  const error = await new Response(child.stderr).text();
+  if (await child.exited !== 0) throw new Error(`the system did not do it: ${error}`);
+}
+
+/** Codes of the keys of a Mac. */
+const KEY = { p: 35, one: 18, escape: 53 };
+
+/** The keyboard of the system: a key, with ⌘ or alone. */
+const keyboard = (key: number, command = true) =>
+  system(`for (const down of [true, false]) {
+    const event = $.CGEventCreateKeyboardEvent(null, ${key}, down);
+    $.CGEventSetFlags(event, ${command ? "$.kCGEventFlagMaskCommand" : "0"}); post(event);
+  }`);
+
 /** The mouse of the system: a click, or a turn of the wheel at `point`. */
 async function mouse(point: Point, turns = 0): Promise<void> {
-  const script = `ObjC.import("CoreGraphics"); const at = $.CGPointMake(${point.x}, ${point.y});
-    const post = (event) => { $.CGEventPost($.kCGHIDEventTap, event); delay(0.05); };
+  await system(`const at = $.CGPointMake(${point.x}, ${point.y});
     post($.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, at, 0)); delay(0.2);
     if (${turns}) for (let i = 0; i < Math.abs(${turns}); i++) post($.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 1, ${Math.sign(turns) * 5}));
-    else { post($.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, at, 0)); post($.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, at, 0)); }`;
-  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "ignore", stderr: "pipe" });
-  const error = await new Response(child.stderr).text();
-  if (await child.exited !== 0) throw new Error(`the mouse did not move: ${error}`);
+    else { post($.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, at, 0)); post($.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, at, 0)); }`);
 }
 
 const PRESS = `const seen = (el) => el.getClientRects().length > 0;
@@ -92,7 +107,19 @@ async function panes(app: App): Promise<string> {
   await until("the page at its start", 5_000, async () => JSON.parse(String(await said(app))).at(-1).y === 0);
   await mouse(await inFrame(app, 1, 0.3, 0.1));
   await until("the second page", 10_000, async () => String(await said(app)).includes('"second"'));
-  return "each click made its pane the active one; the page scrolled and went to the second one";
+
+  const palette = () => app.read(`return [...document.querySelectorAll('[role="combobox"]')].some((el) => el.getClientRects().length > 0);`);
+  await mouse(page);
+  await becomesActive(app, 1, "a click in the second page");
+  await keyboard(KEY.p);
+  await until("Quick Open after ⌘P in the page", 5_000, palette);
+  await keyboard(KEY.escape, false);
+  await until("Quick Open to close", 5_000, async () => !(await palette()));
+  await mouse(page);
+  await becomesActive(app, 1, "one more click in the second page");
+  await keyboard(KEY.one);
+  await becomesActive(app, 0, "⌘1 in the page");
+  return "each click made its pane the active one; the page scrolled and went to the second one; ⌘P and ⌘1 worked from it";
 }
 
 const program = resolve(process.argv[2] ?? "");
