@@ -99,6 +99,8 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod memory_back;
 // The rule of a page that ends, one for the three systems.
 mod page_rule;
 // Loads the page again when its process ends, on each system.
@@ -2505,9 +2507,11 @@ pub fn run() {
         std::env::set_var("GDK_BACKEND", "wayland,x11");
     }
 
-    // After the variables, for it makes threads.
+    // After the variables, for they make threads.
     #[cfg(target_os = "linux")]
     linux_quit::prepare();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    memory_back::watch();
 
     #[allow(unused_mut)]
     let mut builder = page_access::guard(tauri::Builder::default());
