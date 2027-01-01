@@ -57,9 +57,6 @@ struct Operation {
     stage: Stage,
     /// Every name of what it touches, as asked and as found on the disk.
     names: HashSet<PathBuf>,
-    /// The names of the first path: what a rename, a move or a delete takes
-    /// away. Its destination is not its own.
-    takes: HashSet<PathBuf>,
     /// The ones of `names` that a copy only reads: its source.
     read: HashSet<PathBuf>,
     kind: Kind,
@@ -187,13 +184,11 @@ impl List {
     }
 
     /// The records of the removals that ended while it was in the list, over the
-    /// files it works on. Of a rename, a move or a delete, only what it takes counts.
-    fn taken(&self, id: u64) -> Vec<Taken> {
+    /// files it works on. Of a rename, a move or a delete, only what it `takes` counts:
+    /// its destination is not its own.
+    fn taken(&self, id: u64, takes: Option<HashSet<PathBuf>>) -> Vec<Taken> {
         let own = &self.operations[self.position(id)];
-        let names = match own.kind {
-            Kind::Removal => &own.takes,
-            _ => &own.names,
-        };
+        let names = takes.as_ref().unwrap_or(&own.names);
         self.removals
             .iter()
             .filter(|removal| id < removal.before)
@@ -293,7 +288,6 @@ impl Queue {
             arrived: Instant::now(),
             stage: Stage::Waiting,
             names: paths.iter().cloned().collect(),
-            takes: HashSet::new(),
             read: match kind {
                 Kind::Copy => paths.first().cloned().into_iter().collect(),
                 _ => HashSet::new(),
@@ -419,28 +413,30 @@ impl Place {
         let mut names = self.paths.iter().map(|path| found(path));
         let first = names.next().unwrap_or_default();
         let others: Vec<_> = names.flatten().collect();
-        let taken = {
+        {
             let mut list = self.queue.list();
             let position = list.position(self.id);
             let own = &mut list.operations[position];
             if self.kind == Kind::Copy {
                 own.read.extend(first.iter().cloned());
             }
-            own.names.extend(first.iter().cloned().chain(others));
-            own.takes.extend(first);
+            own.names.extend(first.into_iter().chain(others));
             own.known = true;
             let free = matches!(list.look(self.id), Look::Free);
             if free {
                 list.operations[position].stage = Stage::Running;
             }
-            let taken = list.taken(self.id);
             drop(list);
             self.queue.changed.send_replace(());
             if !free {
                 return Step::Wait(self, work);
             }
-            taken
-        };
+        }
+        // The names of now, when nothing else touches the file: Windows names an open
+        // file, so one learned during a rename can be a name that it only had then.
+        let takes = (self.kind == Kind::Removal)
+            .then(|| self.paths.iter().take(1).flat_map(|path| found(path)).collect());
+        let taken = self.queue.list().taken(self.id, takes);
         // Without the lock: a disk that does not answer would hold the window too.
         let gone = taken.iter().any(|taken| match self.kind {
             Kind::Removal => !still_there(&taken.name, taken.was),
@@ -1066,6 +1062,35 @@ mod tests {
         third.get().unwrap();
         assert_eq!(read(&dir.path().join("c.md")), "one");
         assert!(!a.exists());
+    }
+
+    /// The same, when the third learned the name `b` for `a`: Windows answers so
+    /// while the file is being renamed.
+    #[test]
+    fn a_name_that_the_file_had_for_a_moment_does_not_refuse_a_rename() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a.md");
+        fs::write(&a, "one").unwrap();
+        let held = hold(&a);
+        let first = page.rename(dir.path(), "a.md", "b.md");
+        let second = page.rename(dir.path(), "b.md", "a.md");
+        let third = page.rename(dir.path(), "a.md", "c.md");
+        all_known(dir.path());
+        QUEUE
+            .list()
+            .operations
+            .iter_mut()
+            .filter(|o| o.names.iter().any(|name| within(name, dir.path())))
+            .max_by_key(|o| o.id)
+            .unwrap()
+            .names
+            .insert(real(dir.path(), 40).join("b.md"));
+        drop(held);
+        first.get().unwrap();
+        second.get().unwrap();
+        third.get().unwrap();
+        assert_eq!(read(&dir.path().join("c.md")), "one");
     }
 
     #[test]
