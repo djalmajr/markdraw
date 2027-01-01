@@ -53,10 +53,9 @@ thread_local! {
     );
 }
 
-/// Loads the page of `window` again, without the tabs.
-pub fn open_safe<R: Runtime>(window: &WebviewWindow<R>) {
+pub fn load_again<R: Runtime>(window: &WebviewWindow<R>, safe: bool) {
     let opened = window.url().and_then(|address| {
-        window.with_webview(move |platform| open(&platform.inner(), &address, true))
+        window.with_webview(move |platform| open(&platform.inner(), &address, safe))
     });
     if let Err(error) = opened {
         crate::warning::warn(format!("The page did not come back: {error}"));

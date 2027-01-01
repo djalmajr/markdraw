@@ -56,13 +56,14 @@ pub fn safe_url(address: &Url, safe: bool) -> Url {
     address
 }
 
-/// Loads the page again after its process ended (Windows and macOS). The address is the
-/// one of this moment: when the window is made, WebView2 still says `about:blank`.
+/// Loads the page again after its process ended (Windows and macOS).
 #[cfg(not(target_os = "linux"))]
 pub fn load_again<R: tauri::Runtime>(webview: &tauri::Webview<R>, safe: bool) {
-    let loaded = match webview.url() {
-        Ok(address) => webview.navigate(safe_url(&address, safe)),
-        Err(_) => webview.reload(),
+    use tauri::Manager;
+    let loaded = match webview.state::<PageEnds>().address() {
+        Some(address) => webview.navigate(safe_url(&address, safe)),
+        // It ended before it asked for anything.
+        None => webview.reload(),
     };
     if let Err(error) = loaded {
         crate::warning::warn(format!("The page did not come back: {error}"));
@@ -239,6 +240,8 @@ impl Rule {
 #[derive(Default)]
 struct State {
     rule: Rule,
+    /// Where the page is. WKWebView has no address from the moment its process ends.
+    address: Option<Url>,
     /// The page ended, and no page has asked since.
     dead: bool,
     /// When a close brought the page back, with no page since.
@@ -279,9 +282,18 @@ impl PageEnds {
         load
     }
 
-    /// A page asked: the window has a page again.
-    pub fn page_back(&self) -> bool {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn address(&self) -> Option<Url> {
+        self.state().address.clone()
+    }
+
+    /// A page asked, from this address: the window has a page again.
+    pub fn page_back(&self, address: Option<Url>) -> bool {
         let mut state = self.state();
+        // The first one: that of a page without the tabs can still have the mark.
+        if state.address.is_none() {
+            state.address = address;
+        }
         state.dead = false;
         state.brought_back = None;
         std::mem::take(&mut state.rule.came_back)
@@ -374,14 +386,11 @@ pub fn load_for_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if !app.state::<PageEnds>().opens_safe() {
-        let _ = window.reload();
-        return;
-    }
+    let safe = app.state::<PageEnds>().opens_safe();
     #[cfg(target_os = "linux")]
-    crate::page_ends::open_safe(&window);
+    crate::page_ends::load_again(&window, safe);
     #[cfg(not(target_os = "linux"))]
-    load_again(window.as_ref(), true);
+    load_again(window.as_ref(), safe);
 }
 
 struct Texts {
@@ -541,12 +550,12 @@ mod tests {
     #[test]
     fn only_the_page_after_an_end_is_told_that_it_came_back() {
         let ends = PageEnds::default();
-        assert!(!ends.page_back());
+        assert!(!ends.page_back(None));
         assert_eq!(ends.ended(true, Instant::now()), None);
-        assert!(!ends.page_back());
+        assert!(!ends.page_back(None));
         assert!(ends.ended(false, Instant::now()).is_some());
-        assert!(ends.page_back());
-        assert!(!ends.page_back());
+        assert!(ends.page_back(None));
+        assert!(!ends.page_back(None));
     }
 
     /// A close in the wait brought the page back: the load of the wait must not take away
@@ -568,10 +577,10 @@ mod tests {
         // A close brings the page back at once.
         ends.close_decision(true, Instant::now());
         assert!(!ends.wants_load(second));
-        ends.page_back();
+        ends.page_back(None);
         let third = end();
         assert!(ends.wants_load(third));
-        ends.page_back();
+        ends.page_back(None);
         assert!(!ends.wants_load(third));
     }
 
@@ -681,10 +690,22 @@ mod tests {
         assert_eq!(ends.close_decision(true, at(10)), CloseDecision::Ask);
         assert_eq!(ends.close_decision(true, at(11)), CloseDecision::Wait);
         // The page came back, and ended again: one more chance.
-        assert!(ends.page_back());
+        assert!(ends.page_back(None));
         assert!(!ends.is_dead());
         assert!(ends.ended(false, at(11)).is_some());
         assert_eq!(ends.close_decision(true, at(11)), CloseDecision::BringBack);
+    }
+
+    #[test]
+    fn the_address_is_the_one_of_the_first_page() {
+        let ends = PageEnds::default();
+        assert_eq!(ends.address(), None);
+        let first: Url = "tauri://localhost/".parse().unwrap();
+        ends.page_back(Some(first.clone()));
+        // A page without the tabs asks before it takes the mark out of its address.
+        ends.page_back(Some(safe_url(&first, true)));
+        ends.page_back(None);
+        assert_eq!(ends.address(), Some(first));
     }
 
     #[test]
@@ -701,7 +722,7 @@ mod tests {
                 CloseDecision::BringBack
             );
             assert_eq!(ends.opens_safe(), safe, "{second} s, after the close");
-            ends.page_back();
+            ends.page_back(None);
         }
     }
 
@@ -743,7 +764,7 @@ mod tests {
         for end in [true, false] {
             let start = Instant::now();
             let ends = with_the_question(start);
-            assert!(ends.page_back());
+            assert!(ends.page_back(None));
             let turn = ends.turn();
             assert_eq!(ends.answered(end, start + COMING_BACK), CloseDecision::Wait);
             assert_eq!(ends.turn(), turn);

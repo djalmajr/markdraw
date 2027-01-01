@@ -2069,8 +2069,10 @@ fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
 /// The unsaved text of the page before this one. Every system brings a page
 /// back (`page_rule.rs`), so the page sends its list on every one.
 #[tauri::command]
-fn unsaved_text_read(app: tauri::AppHandle) -> Kept {
-    let came_back = app.state::<page_rule::PageEnds>().page_back();
+fn unsaved_text_read(app: tauri::AppHandle, webview: tauri::Webview) -> Kept {
+    let came_back = app
+        .state::<page_rule::PageEnds>()
+        .page_back(webview.url().ok());
     app.state::<UnsavedText>().read(came_back)
 }
 
