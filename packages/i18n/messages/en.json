@@ -1039,7 +1039,7 @@
   "guide_media_zoom_caption": "Image viewer with zoom and pan.",
   "guide_media_inline_h3": "Inline images in documents",
   "guide_media_inline_p": "Click an image inside a Markdown or AsciiDoc preview to set its size — small, fit, full width, or original — or to open it full-screen and zoom in.",
-  "guide_media_names_p": "The address of an image works as in a browser: a space is written <code>%20</code>, as in <code>my%20map.png</code>, and a <code>#</code> in the name is written <code>%23</code>. Accents can be typed as they are.",
+  "guide_media_names_p": "The address of an image works as in a browser: a space is written <code>%20</code>, as in <code>my%20map.png</code>, and a <code>#</code> in the name is written <code>%23</code>. Accents can be typed as they are. On Windows, the folders can be separated by <code>/</code> or by <code>&#92;</code>. On Linux and macOS, an image with a <code>&#92;</code> in its name does not show in Markdown.",
   "guide_media_play_h3": "Audio and video in documents",
   "guide_media_play_p": "An audio or a video beside a Markdown or AsciiDoc document plays in the preview: <code>video::clip.webm[]</code>, <code>audio::tone.mp3[]</code>, or <code>!&#91;&#93;(clip.mp4)</code>. It keeps playing while you type. A file that cannot play says so and can be opened in the program of the system. In a PDF, the cover of the video or the name of the file takes its place.",
   "guide_media_play_linux_p": "On Linux, press the button with the name of the file to load it, up to 100 MB. The AppImage plays WebM, MP3, FLAC, Ogg, and WAV. The other packages use the GStreamer plugins of the system: “good” for those formats, and “libav” for MP4 and M4A. Media inside an <code>.html</code> page does not play on Linux.",
