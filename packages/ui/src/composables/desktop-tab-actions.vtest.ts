@@ -11,7 +11,7 @@ import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import { createOwnWrites, type OwnWrites } from "../../../../apps/desktop/src/lib/external-reload.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
-import { SCRATCH_ROOT_ID, isScratchPath } from "../../../../apps/desktop/src/lib/scratch.ts";
+import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry } from "../../../../apps/desktop/src/lib/scratch.ts";
 import { setLocale } from "@markdraw/i18n/runtime";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
@@ -5168,10 +5168,11 @@ describe("desktop document transitions in Solid 2", () => {
     actions.moveTab(id, 0);
     flush();
 
-    expect(target.tabs.getActiveTab()).toMatchObject({ filePath: "alpha.md", editorContent: "Source Alpha" });
-    expect(target.tabs.activeTabId()).not.toBe(targetSiblingId);
-    expect(target.tabs.getTab(targetSiblingId)?.editorContent).toBe("Other Alpha live");
-    expect(target.editorContent()).toBe("Source Alpha");
+    // The pane that held the file keeps its own edit, in the one tab of it (MRK-330).
+    expect(target.tabs.tabs()).toHaveLength(1);
+    expect(target.tabs.activeTabId()).toBe(targetSiblingId);
+    expect(target.editorContent()).toBe("Other Alpha live");
+    expect(target.savedContent()).toBe("Other Alpha");
     expect(target.selectedFile()).toEqual(alpha);
     expect(source.tabs.activeTabId()).toBe(siblingId);
     expect(source.editorContent()).toBe("Source Beta");
@@ -7182,5 +7183,291 @@ describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (brows
     // E de novo: a faixa continua com uma aba, nenhuma pinada.
     expect(pane.tabs.tabs().map((tab) => tab.filePath)).toEqual(["README.md"]);
     expect(pane.tabs.tabs().every((tab) => !tab.isPinned)).toBe(true);
+  });
+});
+
+describe("a tab goes to the pane that has the file, a draft, or a closed folder", () => {
+  it("moves a draft of text to the other pane: one tab, the text, the mode, still no file (MRK-373)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const entry = makeScratchEntry("markdown");
+    const id = source.tabs.openTab(entry, SCRATCH_ROOT_ID);
+    source.setSelectedFile(entry);
+    source.setSelectedRootId(SCRATCH_ROOT_ID);
+    source.setEditorContent("");
+    source.setSavedContent("");
+    source.setEditorMode("edit");
+    flush();
+    source.setEditorContent("Draft text");
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(paneManager.activePane()).toBe(target);
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([id]);
+    expect(target.tabs.getActiveTab()).toMatchObject({
+      rootId: SCRATCH_ROOT_ID, filePath: entry.path, fileName: entry.name, savedContent: "",
+    });
+    expect(target.editorContent()).toBe("Draft text");
+    expect(target.editorMode()).toBe("edit");
+    expect(target.selectedFile()).toEqual({ path: entry.path, name: entry.name, kind: "file" });
+    expect(target.selectedRootId()).toBe(SCRATCH_ROOT_ID);
+    // A move is not a close, and a draft stays in memory.
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+    expect(calls("write_file")).toEqual([]);
+    expect(calls("read_file")).toEqual([]);
+  });
+
+  it("a draft moved with one pane on the screen opens the second pane with it (MRK-373)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const entry = makeScratchEntry("markdown");
+    const id = source.tabs.openTab(entry, SCRATCH_ROOT_ID);
+    source.setSelectedFile(entry);
+    source.setSelectedRootId(SCRATCH_ROOT_ID);
+    source.setEditorContent("Only draft");
+    source.setSavedContent("");
+    source.setEditorMode("edit");
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    const target = paneManager.panes()[1]!;
+    expect(paneManager.activePane()).toBe(target);
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([id]);
+    expect(target.editorContent()).toBe("Only draft");
+    expect(calls("write_file")).toEqual([]);
+  });
+
+  it("moves a draft of a drawing: one tab, nothing written, nothing asked of the disk (MRK-373)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const entry = makeScratchEntry("excalidraw");
+    const id = source.tabs.openTab(entry, SCRATCH_ROOT_ID);
+    source.setSelectedFile(entry);
+    source.setSelectedRootId(SCRATCH_ROOT_ID);
+    source.setEditorContent("");
+    source.setSavedContent("");
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([id]);
+    expect(target.tabs.getActiveTab()?.fileName).toBe(entry.name);
+    // The canvas holds the drawing: no second copy opens, nothing is written
+    // and the disk is not asked, so the drawing can be neither written nor
+    // asked about twice.
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+    expect(calls("write_file")).toEqual([]);
+    expect(calls("read_file")).toEqual([]);
+  });
+
+  it("the file the other pane has with equal texts: one tab stays, with the keyboard (MRK-330)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Same text");
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const stayedId = openDocument(target, alpha, "Same text");
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([stayedId]);
+    expect(target.tabs.activeTabId()).toBe(stayedId);
+    expect(target.editorContent()).toBe("Same text");
+    expect(target.selectedFile()).toEqual(alpha);
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("the file the other pane has clean: its tab takes the moving text and stays on the screen (MRK-330)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Saved");
+    source.setEditorContent("Typed more");
+    flush();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const stayedId = openDocument(target, alpha, "Saved");
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([stayedId]);
+    expect(target.editorContent()).toBe("Typed more");
+    expect(target.savedContent()).toBe("Saved");
+    expect(target.tabs.getTab(stayedId)).toMatchObject({ editorContent: "Typed more", savedContent: "Saved" });
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("both panes carrying different unsaved texts: both tabs stay, the moved one on the screen (MRK-330)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Base");
+    source.setEditorContent("Left edit");
+    flush();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const stayedId = openDocument(target, alpha, "Base");
+    target.setEditorContent("Right edit");
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    const tabs = target.tabs.tabs();
+    expect(tabs).toHaveLength(2);
+    const movedTab = tabs.find((tab) => tab.editorContent === "Left edit");
+    expect(movedTab).toBeDefined();
+    expect(target.tabs.activeTabId()).toBe(movedTab!.id);
+    expect(target.editorContent()).toBe("Left edit");
+    // The pane's own version keeps its edit, in the background.
+    expect(tabs.find((tab) => tab.id === stayedId)).toMatchObject({ editorContent: "Right edit", savedContent: "Base" });
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("a held tab moving onto its equal copy: the question of the disk goes to the tab that stays (MRK-330)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Same text");
+    source.tabs.updateTabContent(id, { held: true, diskChange: Symbol() });
+    flush();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const stayedId = openDocument(target, alpha, "Same text");
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([stayedId]);
+    expect(target.tabs.getTab(stayedId)?.held).toBe(true);
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("the pending disk question of the moving tab travels to the tab that stays (MRK-330)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    expect(await folder.openFolderPath(workspace)).toBe(true);
+    const mark = Symbol();
+    const source = paneManager.activePane();
+    const id = openDocument(source, alpha, "Saved");
+    source.tabs.updateTabContent(id, { diskChange: mark, held: true });
+    source.setEditorContent("Typed more");
+    flush();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    const stayedId = openDocument(target, alpha, "Saved");
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(target.tabs.tabs()).toHaveLength(1);
+    expect(target.tabs.getTab(stayedId)).toMatchObject({ editorContent: "Typed more", held: true });
+    expect(target.tabs.getTab(stayedId)?.diskChange).toBe(mark);
+  });
+
+  it("a file of a closed folder moves with its text and name (MRK-278)", async () => {
+    const { actions, folder, paneManager } = fixture();
+    const docs = `${workspace}/docs`;
+    const guide: FSEntry = { ...alpha, path: "docs/alpha.md" };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_dir") return args.path === docs ? [alpha] : [{ kind: "directory", name: "docs", path: "docs", children: [guide] }];
+      if (command === "read_file") return "Saved";
+      if (command === "plugin:event|listen") return 1;
+    });
+    await folder.openFolderPath(workspace);
+    await folder.openFolderPath(docs);
+    const source = paneManager.activePane();
+    const id = source.tabs.openTab(alpha, docs);
+    source.setSavedContent("Saved");
+    source.setEditorContent("Unsaved");
+    source.setEditorMode("edit");
+    source.setSelectedFile(alpha);
+    source.setSelectedRootId(docs);
+    flush();
+    expect(await folder.handleCloseRoot(docs, undefined, true)).toBe(true);
+    flush();
+    const target = paneManager.splitFromActive()!;
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+    invoke.mockClear();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(target.tabs.tabs().map((tab) => tab.id)).toEqual([id]);
+    expect(target.editorContent()).toBe("Unsaved");
+    expect(target.savedContent()).toBe("Saved");
+    expect(target.editorMode()).toBe("edit");
+    expect(target.selectedFile()).toEqual({ path: "alpha.md", name: "alpha.md", kind: "file" });
+    expect(target.selectedRootId()).toBe(docs);
+    expect(source.tabs.tabs()).toEqual([]);
+    expect(source.tabs.reopenClosedTab()).toBeUndefined();
+    // The closed folder is not asked of: the text is here and travels with the tab.
+    expect(calls("read_file")).toEqual([]);
+    expect(calls("write_file")).toEqual([]);
+  });
+
+  it("a tab of a closed folder that was not read yet waits for its folder", async () => {
+    const { actions, folder, paneManager } = fixture();
+    const docs = `${workspace}/docs`;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_dir") return args.path === docs ? [alpha] : [{ kind: "directory", name: "docs", path: "docs", children: [alpha] }];
+      if (command === "plugin:event|listen") return 1;
+    });
+    await folder.openFolderPath(workspace);
+    await folder.openFolderPath(docs);
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(alpha, docs);
+    pane.setSavedContent("Saved");
+    pane.setEditorContent("Unsaved");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId(docs);
+    flush();
+    expect(await folder.handleCloseRoot(docs, undefined, true)).toBe(true);
+    flush();
+    pane.tabs.markTabNeedsLoad(id);
+    flush();
+
+    actions.moveTab(id, 0);
+    flush();
+
+    expect(pane.tabs.tabs().map((tab) => tab.id)).toEqual([id]);
+    expect(pane.tabs.getTab(id)?.needsLoad).toBe(true);
+    expect(paneManager.panes()).toHaveLength(1);
   });
 });

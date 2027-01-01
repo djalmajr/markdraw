@@ -49,6 +49,12 @@ export interface PaneManager {
    *  survivor's is clean, appended as a separate tab when both carry
    *  different unsaved edits. No confirmation dialog. */
   collapseRightPane: () => void;
+  /** One tab moved to `target`, the other pane of a move, which holds the
+   *  file already: the same nothing-is-lost rule as the collapse decides
+   *  the one tab that keeps the text (MRK-330). The caller closes the
+   *  moved tab in `source`. Gives back the id of the tab that holds the
+   *  text now; `setTabMergeHandler` carries what travels with it. */
+  mergeTabInto: (target: PaneStore, source: PaneStore, tab: TabState) => TabId;
   /** Called for every tab whose text the collapse moves, while the closing
    *  pane still holds it: what the app keeps beside the pane signals (undo
    *  steps, a preview conversion in flight, the include reader) moves with it. */
@@ -194,6 +200,8 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     setSplitRatio,
     splitFromActive,
     collapseRightPane,
+    mergeTabInto: (target, source, tab) =>
+      mergeOneTab(target, source, tab, new Map(), (merge) => onTabMerged?.(merge)),
     setTabMergeHandler: (handler) => { onTabMerged = handler; },
   };
 }
@@ -254,86 +262,108 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
   // browser build stages signal writes until flush, so the pane does not have
   // them yet. `findTabByFile` below sees the staged tabs too, and the placed
   // record wins over it.
-  const placed = new Map<string, { id: string; editorContent: string; savedContent: string; needsLoad: boolean; active: boolean }>();
-  const keyOf = (rootId: string, filePath: string) => `${rootId}\u0000${filePath}`;
-
+  const placed = new Map<string, PlacedTab>();
   for (const tab of source.tabs.tabs()) {
     // The empty "+" placeholder is not a file; the survivor's own
     // passthrough behaviour recreates one when needed.
     if (!tab.filePath) continue;
-    const buffer = liveTabBuffer(source, tab);
-    const key = keyOf(tab.rootId, tab.filePath);
-    const listed = target.tabs.findTabByFile(tab.filePath, tab.rootId);
-    const survivor = placed.get(key) ?? (listed
-      ? { id: listed.id, ...liveTabBuffer(target, listed), needsLoad: listed.needsLoad, active: listed.id === target.tabs.activeTabId() }
-      : null);
-
-    if (!survivor) {
-      // File the survivor does not hold: append in the background with
-      // the live buffer.
-      const id = openMergedTab(source, target, tab, buffer);
-      onMerged({ source, target, tab, targetId: id });
-      placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, needsLoad: tab.needsLoad, active: false });
-      continue;
-    }
-
-    const closingClean = tab.needsLoad || buffer.editorContent === buffer.savedContent;
-    const sameBuffer = !survivor.needsLoad
-      && buffer.editorContent === survivor.editorContent
-      && buffer.savedContent === survivor.savedContent;
-    // The tab that stays has the text that must not replace the one of the disk.
-    if (sameBuffer && tab.held) target.tabs.updateTabContent(survivor.id, { held: true });
-    if (closingClean || sameBuffer) continue;
-
-    if (survivor.needsLoad || survivor.editorContent === survivor.savedContent) {
-      // Survivor clean or not read yet: move the closing buffer into its tab
-      // (the dirty state travels with it). `needsLoad: false` also tells a
-      // read still running for that tab to give up (file-loader.ts). The disk
-      // mark of an unread tab is about a text it never had, so the mark of the
-      // text that moves in replaces it. A survivor that already read the new
-      // version also takes the closing tab's mark: undoing the edit returns
-      // to the old saved text, and the tab must read the disk again instead
-      // of showing that text as if it was saved (MRK-195).
-      target.tabs.updateTabContent(survivor.id, {
-        ...buffer,
-        includePaths: tab.includePaths,
-        needsLoad: false,
-        ...(tab.held ? { held: true } : {}),
-        cameBack: tab.cameBack,
-        ...(survivor.needsLoad || tab.diskChange ? { diskChange: tab.diskChange } : {}),
-      });
-      // A clean survivor may be the pane's preview tab (single-click open):
-      // pin it, or the next single-click would recycle the slot and drop
-      // the moved unsaved edits. No-op when it is already pinned.
-      target.tabs.pinTab(survivor.id);
-      if (survivor.active) {
-        // The survivor tab is the survivor pane's live buffer: write the
-        // signals too, or the next snapshot would overwrite the moved
-        // buffer with the stale working copy.
-        target.setEditorContent(buffer.editorContent);
-        target.setSavedContent(buffer.savedContent);
-        target.setHtml(buffer.html);
-        target.setFrontmatter(buffer.frontmatter);
-        target.setEditorMode(buffer.editorMode);
-        // Its text is here: whatever read was running no longer matters.
-        target.setLoading(false);
-      }
-      onMerged({ source, target, tab, targetId: survivor.id });
-      placed.set(key, {
-        id: survivor.id,
-        editorContent: buffer.editorContent,
-        savedContent: buffer.savedContent,
-        needsLoad: false,
-        active: survivor.active,
-      });
-      continue;
-    }
-
-    // Both dirty and different: append the closing tab as a separate tab
-    // (`openTab` gives it a `#n` id) so both versions stay visible. The
-    // local record keeps pointing at the first version.
-    onMerged({ source, target, tab, targetId: openMergedTab(source, target, tab, buffer) });
+    mergeOneTab(target, source, tab, placed, onMerged);
   }
+}
+
+interface PlacedTab {
+  id: TabId;
+  editorContent: string;
+  savedContent: string;
+  needsLoad: boolean;
+  active: boolean;
+}
+
+const mergedKey = (rootId: string, filePath: string) => `${rootId}\u0000${filePath}`;
+
+/** One closing tab against the survivor's copy of its file, with the rule
+ *  described on `mergeTabsInto`. Gives back the id of the tab that holds
+ *  its text now — the survivor's when the closing text was clean or equal
+ *  and only a `held` mark travelled. Shared with a tab moved to the other
+ *  pane (MRK-330), which starts from an empty `placed`. */
+function mergeOneTab(
+  target: PaneStore, source: PaneStore, tab: TabState,
+  placed: Map<string, PlacedTab>, onMerged: TabMergeHandler,
+): TabId {
+  const buffer = liveTabBuffer(source, tab);
+  const key = mergedKey(tab.rootId, tab.filePath);
+  const listed = target.tabs.findTabByFile(tab.filePath, tab.rootId);
+  const survivor: PlacedTab | undefined = placed.get(key) ?? (listed
+    ? { id: listed.id, ...liveTabBuffer(target, listed), needsLoad: listed.needsLoad, active: listed.id === target.tabs.activeTabId() }
+    : undefined);
+
+  if (!survivor) {
+    // File the survivor does not hold: append in the background with
+    // the live buffer.
+    const id = openMergedTab(source, target, tab, buffer);
+    onMerged({ source, target, tab, targetId: id });
+    placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, needsLoad: tab.needsLoad, active: false });
+    return id;
+  }
+
+  const closingClean = tab.needsLoad || buffer.editorContent === buffer.savedContent;
+  const sameBuffer = !survivor.needsLoad
+    && buffer.editorContent === survivor.editorContent
+    && buffer.savedContent === survivor.savedContent;
+  // The tab that stays has the text that must not replace the one of the disk.
+  if (sameBuffer && tab.held) target.tabs.updateTabContent(survivor.id, { held: true });
+  if (closingClean || sameBuffer) return survivor.id;
+
+  if (survivor.needsLoad || survivor.editorContent === survivor.savedContent) {
+    // Survivor clean or not read yet: move the closing buffer into its tab
+    // (the dirty state travels with it). `needsLoad: false` also tells a
+    // read still running for that tab to give up (file-loader.ts). The disk
+    // mark of an unread tab is about a text it never had, so the mark of the
+    // text that moves in replaces it. A survivor that already read the new
+    // version also takes the closing tab's mark: undoing the edit returns
+    // to the old saved text, and the tab must read the disk again instead
+    // of showing that text as if it was saved (MRK-195).
+    target.tabs.updateTabContent(survivor.id, {
+      ...buffer,
+      includePaths: tab.includePaths,
+      needsLoad: false,
+      ...(tab.held ? { held: true } : {}),
+      cameBack: tab.cameBack,
+      ...(survivor.needsLoad || tab.diskChange ? { diskChange: tab.diskChange } : {}),
+    });
+    // A clean survivor may be the pane's preview tab (single-click open):
+    // pin it, or the next single-click would recycle the slot and drop
+    // the moved unsaved edits. No-op when it is already pinned.
+    target.tabs.pinTab(survivor.id);
+    if (survivor.active) {
+      // The survivor tab is the survivor pane's live buffer: write the
+      // signals too, or the next snapshot would overwrite the moved
+      // buffer with the stale working copy.
+      target.setEditorContent(buffer.editorContent);
+      target.setSavedContent(buffer.savedContent);
+      target.setHtml(buffer.html);
+      target.setFrontmatter(buffer.frontmatter);
+      target.setEditorMode(buffer.editorMode);
+      // Its text is here: whatever read was running no longer matters.
+      target.setLoading(false);
+    }
+    onMerged({ source, target, tab, targetId: survivor.id });
+    placed.set(key, {
+      id: survivor.id,
+      editorContent: buffer.editorContent,
+      savedContent: buffer.savedContent,
+      needsLoad: false,
+      active: survivor.active,
+    });
+    return survivor.id;
+  }
+
+  // Both dirty and different: append the closing tab as a separate tab
+  // (`openTab` gives it a `#n` id) so both versions stay visible. The
+  // local record keeps pointing at the first version.
+  const id = openMergedTab(source, target, tab, buffer);
+  onMerged({ source, target, tab, targetId: id });
+  return id;
 }
 
 /** The saved tabs that the closing pane keeps closed go after the survivor's, as

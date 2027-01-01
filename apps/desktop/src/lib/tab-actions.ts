@@ -450,6 +450,12 @@ export function createTabActions({
     const source = panes[fromPaneIndex];
     const tab = source?.tabs.getTab(tabId);
     if (!source || !tab) return;
+    if (tab.rootId === SCRATCH_ROOT_ID) {
+      // A draft has no tree and no folder: it moves with the name it shows,
+      // still a draft that is not saved.
+      moveTabOf(fromPaneIndex, tab, { kind: "file", name: tab.fileName, path: tab.filePath });
+      return;
+    }
     const listed = state.findEntryByPath(tab.filePath, tab.rootId);
     const rootPath = rootPaths().get(tab.rootId);
     if (!listed && tab.filePath && rootPath) {
@@ -464,7 +470,14 @@ export function createTabActions({
       });
       return;
     }
-    if (listed?.kind === "file") moveTabOf(fromPaneIndex, tab, listed);
+    if (listed?.kind === "file") {
+      moveTabOf(fromPaneIndex, tab, listed);
+    } else if (!listed && !rootPath && !tab.needsLoad && tab.filePath) {
+      // The folder closed and the text is still here (MRK-278): it moves as
+      // it is, under the name the tab shows. One without text waits for its
+      // folder, as its selection does.
+      moveTabOf(fromPaneIndex, tab, { kind: "file", name: tab.fileName, path: tab.filePath });
+    }
   }
 
   function moveTabOf(fromPaneIndex: number, tab: NonNullable<ReturnType<PaneStore["tabs"]["getTab"]>>, entry: FSEntry) {
@@ -506,6 +519,25 @@ export function createTabActions({
     const kept = source.keptClosed();
     if (kept) source.keepClosed({ ...kept, tabs: kept.tabs.filter((each) => each.rootId !== tab.rootId || each.filePath !== tab.filePath) });
     if (existingTarget) manager.setActivePane(targetIndex);
+
+    // The other pane holds this file: one tab stays, by the same rule that
+    // keeps a collapse from losing a text (MRK-330). The merge handler
+    // (create-app-state.ts) moves the undo history, the reader and a pending
+    // edit with the text that does travel.
+    const existingTargetTab = target.tabs.findTabByFile(tab.filePath, tab.rootId);
+    if (existingTargetTab) {
+      const staying = manager.mergeTabInto(target, source, tab);
+      // A move is not a close: the tab goes into the other pane, not into
+      // the reopen history of this one (MRK-165).
+      source.tabs.closeTabsWithoutReopen([tabId]);
+      // The tab that stays is the one on the screen, with the keyboard.
+      target.tabs.activateTab(staying);
+      void selectTab(target, staying === existingTargetTab.id
+        ? target.tabs.findTabByFile(tab.filePath, tab.rootId) ?? existingTargetTab
+        : { ...tab, id: staying }, true);
+      return;
+    }
+
     const targetId = target.tabs.openTab(entry, tab.rootId);
     target.tabs.updateTabContent(targetId, moved);
     target.setEditorContent(moved.editorContent);
