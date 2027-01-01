@@ -4101,9 +4101,17 @@ export function App() {
         && tab.rootId !== SCRATCH_ROOT_ID && !isScratchPath(entry.path);
       // What was typed shows there too: it is saved first, as when its tab is left. A
       // file that cannot be saved opens with the text of the disk, and its pane says so.
-      const saved = openable && source.editorContent() !== source.savedContent()
-        ? autosave({ pane: source, tabId: tab!.id }).catch(() => {})
-        : Promise.resolve();
+      // What is typed while the disk answers is saved as well; a text that was
+      // refused is not tried again.
+      const saveTyped = async () => {
+        let tried: string | undefined;
+        while (source.tabs.activeTabId() === tab!.id && source.editorContent() !== source.savedContent()
+          && source.editorContent() !== tried) {
+          tried = source.editorContent();
+          await autosave({ pane: source, tabId: tab!.id }).catch(() => {});
+        }
+      };
+      const saved = openable ? saveTyped() : Promise.resolve();
       const pane = state.paneManager.splitFromActive();
       if (openable && pane) {
         const mode = source.editorMode();

@@ -108,7 +108,8 @@ describe("bugbash F10 split editor", () => {
   test(
     "with no file open, the split leaves the new pane on the Select a file prompt",
     { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, tauri }) => {
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
       // Nothing open: the split has no document to carry over.
       await screen.getByRole("button", /split editor/i).tap();
       await expect

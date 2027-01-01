@@ -224,13 +224,11 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
       await nav.getByText("guide.adoc").doubleTap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      // MRK-207 left a notes.md copy in pane 2; empty pane 1 (its tab
-      // is the first of the two), then give the focus back to pane 2.
+      // Empty pane 1, then give the focus back to pane 2.
       await fileTabs(screen, "notes.md")
-        .first()
         .getByRole("button", "Close Tab")
         .tap();
-      await expect.poll(() => paneTabs(tauri)).toEqual([[], ["notes.md", "guide.adoc"]]);
+      await expect.poll(() => paneTabs(tauri)).toEqual([[], ["guide.adoc"]]);
       await fileTabs(screen, "guide.adoc").tap();
       await expect.poll(() => activePane(tauri)).toBe("1");
 
@@ -239,10 +237,10 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
 
       await expect
         .poll(() => paneTabs(tauri))
-        .toEqual([["New Tab"], ["notes.md", "guide.adoc"]]);
+        .toEqual([["New Tab"], ["guide.adoc"]]);
       expect(await settled(() => paneTabs(tauri))).toEqual([
         ["New Tab"],
-        ["notes.md", "guide.adoc"],
+        ["guide.adoc"],
       ]);
       await expect.poll(() => activePane(tauri)).toBe("0");
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();

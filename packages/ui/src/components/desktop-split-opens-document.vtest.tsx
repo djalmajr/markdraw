@@ -8,7 +8,7 @@
 //
 // The real `App`, mounted: only the system (the disk, the dialogs, the window,
 // the markdown worker) is simulated. happy-dom has no layout: the place of
-// reading is kept on the record here and seen in the app (the tauri e2e).
+// reading is checked in the app (tests/e2e/tauri/split-keeps-the-place.e2e.ts).
 import { createComponent, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
@@ -256,6 +256,21 @@ describe("the split opens the document of the pane in use (MRK-207)", () => {
     expect(disk.get(`${A}/docs/page.md`)).toBe("page of one typed now from two");
     expect(textIn(1)).toBe("page of one typed now from two");
     expect(textIn(0)).toBe("page of one typed now");
+  }, TIMEOUT);
+
+  it("with a slow disk, what is typed in the first pane meanwhile shows in the second one too", async () => {
+    await mount({ path: "docs/page.md" });
+    await editMode();
+    type(0, " typed now");
+    let answer = () => {};
+    slowDisk = new Promise((done) => { answer = done; });
+    await click(splitButton());
+    type(0, " and while it saves");
+    answer();
+    slowDisk = undefined;
+    await settle(400);
+    expect([textIn(0), textIn(1)]).toEqual(Array(2).fill("page of one typed now and while it saves"));
+    expect(disk.get(`${A}/docs/page.md`)).toBe("page of one typed now and while it saves");
   }, TIMEOUT);
 
   it("with a slow disk, the file chosen meanwhile stays in the second pane, and a closed pane stays closed", async () => {
