@@ -174,7 +174,8 @@ function fixture(platform = "Linux x86_64") {
         listeners.delete(listener);
       };
     },
-    onLocaleChange(listener) {
+    onLocale(listener) {
+      listener();
       localeListeners.add(listener);
       const key = `locale-${localeListeners.size}-${localeUnsubs.length}`;
       return () => {
@@ -437,6 +438,26 @@ describe("menu do tray no idioma do app (MRK-194)", () => {
       expect(tray.itemTexts.get("tray-open-folder")?.set).toEqual(["Abrir pasta…"]);
       expect(tray.itemTexts.get("tray-quit")?.set).toEqual(["Sair"]);
       expect(tray.count("plugin:tray|new")).toBe(iconsBefore);
+    } finally {
+      setLocale("en");
+    }
+  });
+
+  it("fica no idioma novo quando ele muda enquanto o menu é criado", async () => {
+    const tray = fixture();
+    const create = tray.runtime.createItem;
+    tray.runtime.createItem = async (options) => {
+      const item = await create(options);
+      if (options.id === "tray-show-hide") setLocale("pt-BR");
+      return item;
+    };
+    try {
+      await tray.sync.sync(true);
+      const shown = ["tray-show-hide", "tray-open-folder", "tray-quit"].map((id) => {
+        const texts = tray.itemTexts.get(id)!;
+        return texts.set.at(-1) ?? texts.created;
+      });
+      expect(shown).toEqual(["Mostrar/Ocultar", "Abrir pasta…", "Sair"]);
     } finally {
       setLocale("en");
     }

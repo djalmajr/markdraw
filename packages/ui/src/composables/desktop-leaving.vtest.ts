@@ -21,6 +21,7 @@ import { createPaneManager } from "./create-pane-manager.ts";
 import type { PaneStore } from "./create-pane-store.ts";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import { confirm } from "../components/confirm-dialog.tsx";
+import { switchLocale } from "@markdraw/i18n/solid";
 
 // Partial mock: the pane tests render without a drag provider, but the mounted
 // app needs the real `DragDropProvider` and the rest of the module.
@@ -2928,6 +2929,17 @@ describe("the mounted app, its drawings and its exit", () => {
         expect([allDialogs(), log]).toEqual([0, ["show", "focus", "exit 0"]]);
       }, APP_TIMEOUT);
     });
+
+    it("the menu of the tray follows the language of the app", async () => {
+      await mount();
+      const rid = (id: string) => items.findIndex((item) => item.id === id) + 1;
+      onTestFinished(() => { switchLocale("en"); flush(); });
+      switchLocale("pt-BR");
+      await settleApp();
+      const texts = new Map(calls("plugin:menu|set_text").map((args) => [args.rid, args.text]));
+      expect(["tray-show-hide", "tray-open-folder", "tray-quit"].map((id) => texts.get(rid(id))))
+        .toEqual(["Mostrar/Ocultar", "Abrir pasta…", "Sair"]);
+    }, APP_TIMEOUT);
 
     describe("by the restart of an update", () => {
       const OFFER = "Update available";

@@ -8,6 +8,7 @@ import type {
 import type { TrayIcon, TrayIconOptions } from "@tauri-apps/api/tray";
 import type { getCurrentWindow } from "@tauri-apps/api/window";
 import * as m from "@markdraw/i18n";
+import { getLocale } from "@markdraw/i18n/runtime";
 import type { invoke } from "./chaos-invoke.ts";
 import {
   themeFollower,
@@ -52,8 +53,8 @@ export interface TraySetupRuntime<Item, Menu, Image> extends TrayWindowRuntime {
   runtimeDir: () => Promise<string>;
   appCacheDir: () => Promise<string>;
   listenForTheme: (listener: (theme: TrayTheme) => void) => Promise<() => void | Promise<void>>;
-  /** Calls `listener` when the language of the app changes; returns what stops it. */
-  onLocaleChange: (listener: () => void) => () => void;
+  /** Calls `listener` with the language of the app, now and on each change; returns what stops it. */
+  onLocale: (listener: () => void) => () => void;
 }
 
 /** The texts of the menu of the tray, in the language of the app. */
@@ -188,6 +189,7 @@ export async function setupTrayWithRuntime<
       // the rest of the setup.
     });
 
+    let locale = getLocale();
     const texts = trayMenuTexts();
 
     const showHide = keep(await runtime.createItem({
@@ -214,8 +216,9 @@ export async function setupTrayWithRuntime<
       action: deps.onQuit,
     }));
 
-    unlistenLocale = runtime.onLocaleChange(() => {
-      if (disposed) return;
+    unlistenLocale = runtime.onLocale(() => {
+      if (disposed || getLocale() === locale) return;
+      locale = getLocale();
       const next = trayMenuTexts();
       void showHide.setText(next.showHide).catch(() => {});
       void openFolder.setText(next.openFolder).catch(() => {});

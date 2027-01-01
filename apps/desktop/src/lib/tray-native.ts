@@ -52,14 +52,9 @@ export async function setupTray(deps: TrayDeps): Promise<TrayHandle> {
     runtimeDir,
     appCacheDir,
     listenForTheme: (listener) => listen<TrayTheme>("system-theme-changed", ({ payload }) => listener(payload)),
-    // The first run of the effect is no change of the language.
-    onLocaleChange: (listener) =>
+    onLocale: (listener) =>
       createRoot((dispose) => {
-        let first = true;
-        createEffect(useLocale, () => {
-          if (first) first = false;
-          else listener();
-        });
+        createEffect(useLocale, listener);
         return dispose;
       }),
   });
