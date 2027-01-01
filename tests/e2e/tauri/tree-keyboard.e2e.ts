@@ -44,7 +44,7 @@ const test = base.extend<{ folder: string }>({
 /** The current row, whether the tree has the focus, and the open name fields. */
 const tree = async (tauri: Tauri) =>
   JSON.parse(String(await tauri.evalJs(
-    `(() => { const nav = document.querySelector('nav.file-tree'); return JSON.stringify({ current: nav.querySelector('.tree-item.focused')?.dataset.path ?? null, focus: document.activeElement === nav || !!document.activeElement?.matches('nav.file-tree .tree-item'), fields: nav.querySelectorAll('.tree-create-input, .tree-name-editing').length }); })()`,
+    `(() => { const nav = document.querySelector('nav.file-tree'); return JSON.stringify({ current: nav.querySelector('.tree-item.focused, .workspace-root-header.focused')?.dataset.path ?? null, focus: document.activeElement === nav || !!document.activeElement?.matches('nav.file-tree .tree-item'), fields: nav.querySelectorAll('.tree-create-input, .tree-name-editing').length }); })()`,
   ))) as { current: string | null; focus: boolean; fields: number };
 const on = (current: string) => ({ current, focus: true, fields: 0 });
 
