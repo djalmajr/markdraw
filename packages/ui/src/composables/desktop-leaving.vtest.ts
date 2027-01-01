@@ -823,6 +823,7 @@ describe("the mounted app, its drawings and its exit", () => {
     /** The server has a newer version. */
     let offered: boolean;
     /** Holds a command until the test lets it go. */
+    let whileTrayIsMade = () => {};
     let held: Map<string, Promise<unknown>>;
     let download: PromiseWithResolvers<number>;
     let install: PromiseWithResolvers<void>;
@@ -890,6 +891,7 @@ describe("the mounted app, its drawings and its exit", () => {
           });
         case "plugin:menu|new":
           items.push({ ...arg.options, handler: arg.handler.id });
+          if (arg.options?.id === "tray-show-hide") whileTrayIsMade();
           return run(() => [items.length, arg.options?.id ?? `item-${items.length}`]);
         case "plugin:image|new":
         case "plugin:image|from_bytes": return run(() => 1);
@@ -2930,11 +2932,13 @@ describe("the mounted app, its drawings and its exit", () => {
       }, APP_TIMEOUT);
     });
 
-    it("the menu of the tray follows the language of the app", async () => {
+    it.each(["after the app opened", "while the tray is made"])("the menu of the tray follows the language of the app: %s", async (when) => {
+      const change = () => switchLocale("pt-BR");
+      onTestFinished(() => { whileTrayIsMade = () => {}; switchLocale("en"); flush(); });
+      if (when === "while the tray is made") whileTrayIsMade = change;
       await mount();
       const rid = (id: string) => items.findIndex((item) => item.id === id) + 1;
-      onTestFinished(() => { switchLocale("en"); flush(); });
-      switchLocale("pt-BR");
+      if (when === "after the app opened") change();
       await settleApp();
       const texts = new Map(calls("plugin:menu|set_text").map((args) => [args.rid, args.text]));
       expect(["tray-show-hide", "tray-open-folder", "tray-quit"].map((id) => texts.get(rid(id))))
