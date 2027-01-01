@@ -191,23 +191,23 @@ describe("a drawing with no file is in one pane at a time", () => {
   }
   const shapes = (pane: number) => guestOf(pane)!.drawingData!.elements.map(({ id }) => id);
 
-  it("\"Open in Split Pane\" and \"Move to Other Pane\" leave it where it is, with its strokes", async () => {
+  it("\"Open in Split Pane\" and \"Move to Other Pane\" take it to the other pane, with the last stroke", async () => {
     await mount(["alpha.md"]);
     await draw(0);
-    const canvas = guestOf(0);
-    const items = async (item: string) => {
-      await tabMenu(0, DRAFT, item);
-      expectOneDraft(0);
-      expect(guestOf(0)).toBe(canvas);
+    const move = async (from: number, item: string, strokes: string[]) => {
+      // Drawn just before the menu.
+      await guestOf(from)!.save({ elements: strokes.map((id) => ({ id })) });
+      await tabMenu(from, DRAFT, item);
+      expectOneDraft(1 - from);
+      expect(shapes(1 - from)).toEqual(strokes);
+      expect(guestOf(from)).toBeNull();
     };
-    await items("Open in Split Pane");
-    if (paneCount() === 1) await key("\\");
+    await move(0, "Open in Split Pane", ["box", "line"]);
     expect(paneCount()).toBe(2);
-    await items("Move to Other Pane");
-    expect(guestOf(1)).toBeNull();
-    // The control: the same menu moves a file.
-    await tabMenu(0, "alpha.md", "Move to Other Pane");
-    expect([tabNames(0).some((name) => name.includes("alpha")), tabNames(1).some((name) => name.includes("alpha"))]).toEqual([false, true]);
+    await move(1, "Move to Other Pane", ["box", "line", "arrow"]);
+    await move(0, "Move to Other Pane", ["box", "line", "arrow", "text"]);
+    await key("t", { shiftKey: true });
+    expectOneDraft(1);
   }, TIMEOUT);
 
   it("\"Go back\", \"Go forward\" and Ctrl+Shift+T in the other pane do not bring it there", async () => {
