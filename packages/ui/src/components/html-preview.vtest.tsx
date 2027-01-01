@@ -426,41 +426,40 @@ describe("HtmlPreview", () => {
       const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
       const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
 
-      /** Runs the script of the page and answers with its keydown listener. */
+      /** Runs the script of the page on a window of its own. `listen` is the page that
+       *  adds a listener to it after the script. */
       function pageScript() {
         const sent: unknown[] = [];
-        const heard: { type: string; capture: unknown }[] = [];
-        let keyHears!: (event: never) => void;
-        const doc = {
-          currentScript: { remove() {} },
-          addEventListener: (type: string, _listener: unknown) => { heard.push({ type, capture: undefined }); },
-          querySelector: () => null,
-        };
+        type Listener = (event: PageKey) => void;
+        const heard: { listener: Listener; capture: boolean }[] = [];
         const win = {
           top: { postMessage: (data: unknown) => sent.push(data) },
-          addEventListener: (type: string, listener: (event: never) => void, capture?: unknown) => {
-            heard.push({ type, capture });
-            if (type === "keydown") keyHears = listener;
+          addEventListener: (type: string, listener: Listener, capture = false) => {
+            if (type === "keydown" && !heard.some((each) => each.listener === listener && each.capture === capture)) heard.push({ listener, capture });
+          },
+          removeEventListener: (_type: string, listener: Listener, capture = false) => {
+            const at = heard.findIndex((each) => each.listener === listener && each.capture === capture);
+            if (at >= 0) heard.splice(at, 1);
           },
         };
+        const doc = { currentScript: { remove() {} }, addEventListener() {}, querySelector: () => null };
         new Function("window", "document", "location", script)(win, doc, { origin: AT });
-        /** `later`: what a listener of the page that came after the script does. */
-        const press = async (over: object = {}, later?: (event: { preventDefault(): void }) => void) => {
-          const event = {
-            isTrusted: true, defaultPrevented: false, key: "", code: "",
-            ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
-            preventDefault() { event.defaultPrevented = true; },
-            ...over,
-          };
+        class PageKey {
+          isTrusted = true; defaultPrevented = false; key = ""; code = "";
+          ctrlKey = false; metaKey = false; shiftKey = false; altKey = false;
+          set returnValue(value: boolean) { if (!value) this.defaultPrevented = true; }
+          preventDefault() { this.defaultPrevented = true; }
+        }
+        // As the browser does: first who captures, then the others, in their order.
+        const press = (over: object = {}) => {
+          const event = Object.assign(new PageKey(), over);
           sent.length = 0;
-          keyHears(event as never);
-          later?.(event);
-          await tick(0);
+          for (const phase of [true, false]) {
+            for (const { listener } of heard.filter(({ capture }) => capture === phase)) listener(event);
+          }
           return { sent: [...sent], prevented: event.defaultPrevented };
         };
-        // On the window, in the bubble phase: the listeners of the page run before.
-        expect(heard.find((h) => h.type === "keydown")).toEqual({ type: "keydown", capture: undefined });
-        return { press };
+        return { listen: (listener: Listener) => win.addEventListener("keydown", listener), press, PageKey };
       }
 
       const KEY_MSG = (over: object = {}) => ({
@@ -468,45 +467,58 @@ describe("HtmlPreview", () => {
         ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, ...over,
       });
 
-      it("tells a real key of the page, and only what the page left alone (P1)", async () => {
+      it("tells a real key of the page, and only what the page left alone (P1)", () => {
         const { press } = pageScript();
         // What the app hears of Ctrl+P: the letter, the physical key, the modifiers. Nothing else.
-        expect(await press({ key: "p", code: "KeyP", ctrlKey: true })).toEqual({
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true })).toEqual({
           sent: [{ type: "markdraw-key", key: "p", code: "KeyP", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }],
           prevented: true,
         });
-        expect(await press({ key: "P", code: "KeyP", metaKey: true })).toEqual({
+        expect(press({ key: "P", code: "KeyP", metaKey: true })).toEqual({
           sent: [{ type: "markdraw-key", key: "P", code: "KeyP", ctrlKey: false, metaKey: true, shiftKey: false, altKey: false }],
           prevented: true,
         });
-        expect((await press({ key: "P", code: "KeyP", ctrlKey: true, shiftKey: true })).sent).toHaveLength(1);
+        expect(press({ key: "P", code: "KeyP", ctrlKey: true, shiftKey: true }).sent).toHaveLength(1);
         // A key without Ctrl or ⌘ is never told: it stays with the page.
-        expect(await press({ key: "a", code: "KeyA" })).toEqual({ sent: [], prevented: false });
+        expect(press({ key: "a", code: "KeyA" })).toEqual({ sent: [], prevented: false });
         // A modifier alone says nothing: it is the start of a combination.
-        expect(await press({ key: "Control", code: "ControlLeft", ctrlKey: true })).toEqual({ sent: [], prevented: false });
-        expect(await press({ key: "Meta", code: "MetaLeft", metaKey: true })).toEqual({ sent: [], prevented: false });
+        expect(press({ key: "Control", code: "ControlLeft", ctrlKey: true })).toEqual({ sent: [], prevented: false });
+        expect(press({ key: "Meta", code: "MetaLeft", metaKey: true })).toEqual({ sent: [], prevented: false });
         // A key another listener of the page took, and a key the page invented: not told.
-        expect(await press({ key: "p", code: "KeyP", ctrlKey: true, defaultPrevented: true })).toEqual({ sent: [], prevented: true });
-        expect(await press({ key: "p", code: "KeyP", ctrlKey: true, isTrusted: false })).toEqual({ sent: [], prevented: false });
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, defaultPrevented: true })).toEqual({ sent: [], prevented: true });
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, isTrusted: false })).toEqual({ sent: [], prevented: false });
       });
 
-      it("says nothing of a key that the page uses in a listener that came after the script", async () => {
-        const { press } = pageScript();
-        expect((await press({ key: "1", code: "Digit1", ctrlKey: true })).sent).toHaveLength(1);
-        expect((await press({ key: "1", code: "Digit1", ctrlKey: true }, (event) => event.preventDefault())).sent).toEqual([]);
-        // Ctrl+P, which the script prevents by itself.
-        expect(await press({ key: "p", code: "KeyP", ctrlKey: true }, (event) => event.preventDefault())).toEqual({ sent: [], prevented: true });
+      it("says nothing of a key that the page uses, whenever its listener came and however it does it", () => {
+        const print = { key: "p", code: "KeyP", ctrlKey: true };
+        const one = { key: "1", code: "Digit1", ctrlKey: true };
+        const { PageKey } = pageScript();
+        const ways: [string, (event: InstanceType<typeof PageKey>) => void][] = [
+          ["preventDefault", (event) => event.preventDefault()],
+          ["returnValue", (event) => { event.returnValue = false; }],
+          ["the method of the prototype", (event) => PageKey.prototype.preventDefault.call(event)],
+        ];
+        for (const [way, use] of ways) {
+          const { listen, press } = pageScript();
+          // The page adds its listener after the first press too.
+          expect([press(print).sent.length, press(one).sent.length], way).toEqual([1, 1]);
+          listen((event) => use(event as never));
+          expect([press(print), press(one)], way).toEqual([{ sent: [], prevented: true }, { sent: [], prevented: true }]);
+        }
+        const { listen, press } = pageScript();
+        listen(() => {});
+        expect([press(print).sent.length, press(one).sent.length]).toEqual([1, 1]);
       });
 
-      it("takes only the print key, and leaves copy, paste, select-all and undo to the page (P2)", async () => {
+      it("takes only the print key, and leaves copy, paste, select-all and undo to the page (P2)", () => {
         const { press } = pageScript();
         for (const [key, code] of [["c", "KeyC"], ["v", "KeyV"], ["a", "KeyA"], ["z", "KeyZ"]] as const) {
-          expect((await press({ key, code, ctrlKey: true })).prevented).toBe(false);
+          expect(press({ key, code, ctrlKey: true }).prevented).toBe(false);
         }
         // The print key, whatever comes with it: the window of the engine never opens.
-        expect((await press({ key: "p", code: "KeyP", ctrlKey: true, altKey: true })).prevented).toBe(true);
+        expect(press({ key: "p", code: "KeyP", ctrlKey: true, altKey: true }).prevented).toBe(true);
         // A key of the page that is not the print key, nor told: the page keeps it whole.
-        expect(await press({ key: "Enter", code: "Enter", ctrlKey: true })).toEqual({ sent: [{ ...KEY_MSG({ key: "Enter", code: "Enter" }) }], prevented: false });
+        expect(press({ key: "Enter", code: "Enter", ctrlKey: true })).toEqual({ sent: [{ ...KEY_MSG({ key: "Enter", code: "Enter" }) }], prevented: false });
       });
 
       // ── the app's side: HtmlPreview, mounted, with the message of the page ──
