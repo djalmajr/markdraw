@@ -108,7 +108,7 @@ const DropdownMenuItem = (props: {
   render?: (props: Record<string, any>, state: any) => JSX.Element
   [key: string]: any
 }) => {
-  const others = omit(props, "class", "as", "render")
+  const others = omit(props, "class", "as", "render", "onSelect")
   return (
     <MenuItem
       class={cn(
@@ -117,6 +117,8 @@ const DropdownMenuItem = (props: {
       )}
       render={asRender(props.as, props.render)}
       {...others}
+      // Nothing returned: a promise would keep the menu open until it settles.
+      onSelect={(event) => { props.onSelect?.(event) }}
     />
   )
 }

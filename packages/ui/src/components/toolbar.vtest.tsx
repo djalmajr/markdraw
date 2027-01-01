@@ -356,3 +356,78 @@ describe("Toolbar — Save (MRK-73)", () => {
     ).toBe(false);
   });
 });
+
+describe("Toolbar — the menu closes on the item, whatever the handler returns (MRK-333)", () => {
+  const never = () => new Promise<void>(() => {});
+
+  async function openMenu(baseElement: HTMLElement): Promise<void> {
+    fireEvent.click(baseElement.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!);
+    flush();
+    await vi.waitFor(() => expect(baseElement.querySelector('[role="menu"]')).not.toBeNull());
+  }
+
+  async function itemOf(baseElement: HTMLElement, text: string): Promise<HTMLElement> {
+    return vi.waitFor(() => {
+      const found = [...baseElement.querySelectorAll('[role="menuitem"]')].find(
+        (b) => (b.textContent ?? "").trim().startsWith(text),
+      );
+      expect(found, `the menu has a ${text} item`).toBeTruthy();
+      return found as HTMLElement;
+    });
+  }
+
+  async function menuIsClosed(baseElement: HTMLElement): Promise<void> {
+    await vi.waitFor(() => expect(baseElement.querySelector('[role="menu"]')).toBeNull());
+  }
+
+  it("Open Folder closes the menu while the dialog is still out", async () => {
+    const onOpenFolder = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onOpenFolder={onOpenFolder} />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Open Folder"));
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("Check for Updates closes the menu while the check runs", async () => {
+    const onCheckForUpdates = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onCheckForUpdates={onCheckForUpdates} />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Check for Updates"));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("Save closes the menu while the write runs", async () => {
+    const onSave = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} onSave={onSave} canSave />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Save"));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+
+  it("a recent folder closes the whole menu while it opens", async () => {
+    const onOpenRecentFolder = vi.fn(never);
+    const { baseElement } = render(() => (
+      <Toolbar
+        {...BASE_PROPS}
+        showRecentHistory
+        recentFolders={[{ name: "notes", path: "/work/notes" }]}
+        onOpenRecentFolder={onOpenRecentFolder}
+      />
+    ));
+    await openMenu(baseElement);
+    fireEvent.click(await itemOf(baseElement, "Open Recent"));
+    flush();
+    fireEvent.click(await itemOf(baseElement, "notes"));
+    expect(onOpenRecentFolder).toHaveBeenCalledTimes(1);
+    await menuIsClosed(baseElement);
+  });
+});
