@@ -300,7 +300,8 @@ await check("darwin", "mac-quit", {
     await ask(app, async () => app.endWebContent());
     return `ended after ${await app.ends()} ms`;
   },
-  // With kept text, that "Quit" brings the page back with it, and the next one asks.
+  // With kept text, that "Quit" brings the page back with it, and the next one asks. The
+  // page opens without the tabs, as the one that waited: one may be what ends it.
   async "page-dies-waits-quit-keeps"(app) {
     await app.open();
     await app.openDraft();
@@ -309,6 +310,8 @@ await check("darwin", "mac-quit", {
     await ask(app, async () => app.endWebContent());
     await pageBack(app);
     if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
+    await until("the page without its tabs", 10_000, () => app.read(`return document.querySelector("[data-tab-id]") === null
+      && [...document.querySelectorAll("button")].some((el) => el.textContent.trim() === "Open the unsaved text");`));
     await app.draftIsBack();
     await ask(app);
     await app.staysWithOneQuestion("draft");
