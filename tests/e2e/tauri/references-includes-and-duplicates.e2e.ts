@@ -1,4 +1,4 @@
-// MRK-378, MRK-365: References follows the includes the preview follows
+// MRK-378, MRK-365, MRK-409: References follows the includes the preview follows
 // (an attribute of the document, a table cell, a one-line condition, and
 // the Markdown comment form only), and two rows with the same name show
 // the folder they are in. Written, not run by the slice: the orchestrator
@@ -103,6 +103,32 @@ describe("outline-and-references-panel: includes the preview follows", () => {
       await clickRow(tauri, top, "notes.md");
       await tauri.evalJs(`(() => { const link = document.querySelector('.toc-panel-pane[data-pane="backlinks"] .backlinks-link[title="source.md"]'); if (!link) throw new Error('no source.md row'); link.click(); return 'clicked'; })()`);
       await expect(screen.getByRole("heading", "Root source")).toBeVisible();
+    },
+  );
+
+  test(
+    "outline-and-references-panel: two open folders of the same name are told apart by the folder above them",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, top }) => {
+      const target = join(top, "target");
+      mkdirSync(target);
+      writeFileSync(join(target, "notes.md"), "# Notes\n");
+      await openFolder(tauri, target);
+      for (const above of ["east", "west"]) {
+        const folder = join(top, above, "one");
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "source.md"), `# From ${above}\n\n[n](notes.md)\n`);
+        await openFolder(tauri, folder);
+      }
+
+      await clickRow(tauri, target, "notes.md");
+      await expect(screen.getByRole("heading", "Notes")).toBeVisible();
+      await openReferences(tauri);
+      await screen.getByRole("menuitem", /references/i).tap();
+      await expect.poll(async () => (await references(tauri))?.toSorted(), { timeout: 10_000 })
+        .toEqual(["east/one/source.md", "west/one/source.md"]);
+      await tauri.evalJs(`document.querySelector('.toc-panel-pane[data-pane="backlinks"] .backlinks-link[title="west/one/source.md"]').click(); 'clicked'`);
+      await expect(screen.getByRole("heading", "From west")).toBeVisible();
     },
   );
 });

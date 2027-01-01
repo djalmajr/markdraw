@@ -233,6 +233,7 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
+import { askCloseAllWorkspaces, focusAfterClosing } from "@markdraw/ui/components/file-tree.tsx";
 import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
@@ -3565,6 +3566,12 @@ export function App() {
     await handleOpenInNewTab(entry, file.rootId);
   }
 
+  async function closeAllWorkspaces(count: number): Promise<void> {
+    if (!(await askCloseAllWorkspaces(count))) return;
+    await folder.requestCloseAllRoots();
+    focusAfterClosing();
+  }
+
   // Command palette catalog. Built reactively so `when()` predicates can
   // see live signals (hasFile, hasRoot, …). Each command's `run` calls
   // straight into the host's existing handlers — no new logic, just
@@ -3573,7 +3580,13 @@ export function App() {
     // Track the locale signal so the memo recomputes — and the palette
     // re-renders — whenever the user switches language.
     useLocale();
-    const hasRoot = rootPaths().size > 0;
+    const openFolders = Array.from(rootPaths());
+    const hasRoot = openFolders.length > 0;
+    /** The name of a folder or, when another one has it too, its path. */
+    const folderLabel = (path: string): string => {
+      const name = folder.getPathName(path);
+      return openFolders.filter(([, other]) => folder.getPathName(other) === name).length > 1 ? path : name;
+    };
     const hasFile = !!state.selectedFile();
     return [
       {
@@ -3685,6 +3698,19 @@ export function App() {
           // The tree says nothing about a text that changed in a file it already has.
           indices.changedOnDisk([...rootPaths().values()]);
         },
+      },
+      ...openFolders.map(([rootId, path]): Command => ({
+        id: `workspace.close:${rootId}`,
+        group: "Workspace",
+        title: `${m.tree_close_workspace()}: ${folderLabel(path)}`,
+        run: () => void folder.requestCloseRoot(rootId).then(focusAfterClosing),
+      })),
+      {
+        id: "workspace.closeAll",
+        group: "Workspace",
+        title: m.tree_close_all_workspaces(),
+        when: () => hasRoot,
+        run: () => void closeAllWorkspaces(openFolders.length),
       },
       {
         id: "nav.goToSymbol",

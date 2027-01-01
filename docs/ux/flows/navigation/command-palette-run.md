@@ -32,6 +32,7 @@ Fazer qualquer coisa sem achar o menu correspondente.
 3. **Pressionar Enter** → o tema escuro é aplicado e a paleta fecha.
 4. Variação: a paleta também expõe abrir pasta, novo arquivo ou pasta, salvar, exportar PDF (salvar uma cópia, com um PDF aberto), dividir editor, alternar a barra lateral, configurações e idioma; consulta desconhecida mostra o estado vazio e **Esc cancela**; comandos recentes aparecem primeiro ao reabrir.
 5. Variação: com o app em português, **digitar o nome do grupo que a linha mostra** ("arquivo", "visualização" ou "visualizacao") → a lista mostra os comandos do grupo; o nome em inglês ("file", "view") também os encontra.
+6. Variação: com duas pastas abertas, **digitar `close`** → a lista mostra "Close Workspace: nome" para cada pasta e "Close All Workspaces", que pergunta antes; "Close All Workspaces" está também no menu "Workspace actions" de cada pasta.
 
 ## Resultado esperado
 O comando escolhido é executado e a paleta fecha.
