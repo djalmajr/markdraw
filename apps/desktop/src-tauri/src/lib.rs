@@ -2240,6 +2240,19 @@ pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
     context
 }
 
+/// The settings that the app starts with.
+fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut context = tauri_context();
+    #[cfg(target_os = "linux")]
+    {
+        disable_main_window_native_drag_drop(context.config_mut());
+        // Before GTK starts: the windows take it as their class.
+        gtk::glib::set_prgname(Some(program_name(&context.config().identifier)));
+    }
+    context
+}
+
 /// The opener plugin. In the AppImage, links go through `child_env`, so that
 /// the browser does not get the variables of the package: the plugin starts it
 /// with the whole environment of the app and has no option for that. Folders
@@ -2718,16 +2731,7 @@ pub fn run() {
             find_crash_recoveries,
             recover_crashed_save,
         ]))
-        .build({
-            let mut context = tauri_context();
-            #[cfg(target_os = "linux")]
-            {
-                disable_main_window_native_drag_drop(context.config_mut());
-                // Before GTK starts: the windows take it as their class.
-                gtk::glib::set_prgname(Some(program_name(&context.config().identifier)));
-            }
-            context
-        })
+        .build(app_context())
         .expect("error while building tauri application");
 
     #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -2872,6 +2876,10 @@ mod tests {
         assert_eq!(name_in(include_str!("../tauri.conf.json")), env!("CARGO_PKG_NAME"));
         assert_eq!(name_in(include_str!("../tauri.dev.conf.json")), "markdraw-dev");
         assert_eq!(name_in(include_str!("../tauri.e2e.conf.json")), "markdraw-e2e");
+
+        let context: tauri::Context<tauri::test::MockRuntime> = super::app_context();
+        let given = gtk::glib::prgname().unwrap();
+        assert_eq!(given, super::program_name(&context.config().identifier));
     }
 
     // Linux only: so is the switch (`disable_main_window_native_drag_drop`).
