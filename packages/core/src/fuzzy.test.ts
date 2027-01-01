@@ -148,3 +148,110 @@ describe("fuzzy", () => {
     }
   });
 });
+
+describe("fuzzy prepared ranking (MRK-412)", () => {
+  // Each `it` names the fast-path mechanism it locks in; the wrong versions
+  // listed here were run as mutations and died on exactly these tests.
+
+  it("two lists with the same length and different contents each answer from their own data", () => {
+    // Mutation captured: the once-per-list prepared state reused across lists
+    // (or keyed by something that collides, like length): the second list
+    // would answer with the first list's files.
+    const listA = [f("r1", "alpha.md"), f("r1", "beta.md")];
+    const listB = [f("r2", "gamma.md"), f("r2", "delta.md")];
+    expect(fuzzyFilter("alp", listA).map((r) => r.file.path)).toEqual(["alpha.md"]);
+    expect(fuzzyFilter("gam", listB).map((r) => r.file.path)).toEqual(["gamma.md"]);
+    expect(fuzzyFilter("alp", listB)).toEqual([]);
+    expect(fuzzyFilter("gam", listA)).toEqual([]);
+    // Repeat queries on the same list reuse the prepared state unchanged.
+    expect(fuzzyFilter("bet", listA).map((r) => r.file.path)).toEqual(["beta.md"]);
+    expect(fuzzyFilter("alp", listA).map((r) => r.file.path)).toEqual(["alpha.md"]);
+  });
+
+  it("the recent boost follows the set passed to the current call", () => {
+    // Mutation captured: the prepared state keeping the FIRST non-empty
+    // recents set forever (a `prep.recent === undefined` guard): changing
+    // the set between calls on one list leaves the old file boosted.
+    const files = [f("r1", "alpha.md"), f("r1", "beta.md")];
+    const rank = (recents: Set<string>) => fuzzyFilter("a", files, { recents }).map((r) => r.file.path);
+    expect(rank(new Set(["r1::beta.md"]))).toEqual(["beta.md", "alpha.md"]);
+    expect(rank(new Set(["r1::alpha.md"]))).toEqual(["alpha.md", "beta.md"]);
+  });
+
+  it("a query with astral or non-foldable runes is scored whole by fzf", () => {
+    // Mutation captured: routing chosen without the plain-query check: the
+    // ASCII scorer runs on the astral query with the emoji dropped, and the
+    // plain "a.md" match that fzf's whole-query term forbids reappears.
+    const files = [f("r1", "a.md"), f("r1", "\u{1F600}a.md")];
+    expect(fuzzyFilter("\u{1F600}a", files).map((r) => r.file.path)).toEqual(["\u{1F600}a.md"]);
+  });
+
+  it("the rune-set fast rejection rejects only true non-matches", () => {
+    // Mutations captured: a bitmap over UNFOLDED runes ("cafe"/"resume" stop
+    // matching "café.md"/"resumé.md" whose é folds to e); a wrong mask word
+    // (letters stop matching); rejecting non-ASCII query runes outright
+    // (the emoji query returns nothing).
+    expect(fuzzyFilter("cafe", [f("r1", "caf\u00e9.md")])).toHaveLength(1);
+    expect(fuzzyFilter("café", [f("r1", "cafe.md")])).toHaveLength(1); // folded query over ASCII text
+    expect(fuzzyFilter("resume", [f("r1", "resume\u0301.md")])).toHaveLength(1); // NFC → "resumé.md"
+    const digits = fuzzyFilter("report-12", [f("r1", "invoce-2.md"), f("r1", "report-12-1.md")]);
+    expect(digits.map((r) => r.file.path)).toEqual(["report-12-1.md"]);
+    const emoji = fuzzyFilter("\u{1F600}", [f("r1", "\u{1F600}\u{1F600}.md")]);
+    expect(emoji).toHaveLength(1);
+    // fzf 0.5.2 splits astral chars into two UTF-16 runes, so the query is
+    // two runes long and both surrogates of the first char are highlighted.
+    expect(emoji[0]?.namePositions).toEqual([0, 1]);
+    expect(emoji[0]!.score).toBeGreaterThan(100);
+    // All runes present but out of order: rejected by the scan, not the bitmap.
+    expect(fuzzyFilter("daer", [f("r1", "read.md")])).toEqual([]);
+  });
+
+  it("a full result set of tied scores returns the first `limit` files in input order", () => {
+    // Mutations captured: inverting the tie-break of the bounded pick list
+    // (input order or raw-score order), or sorting matches in an order that
+    // is not stable in the pass ordering.
+    const many = Array.from({ length: 60 }, (_, i) => f(`r${i}`, `tie/zz-${i}.md`));
+    const rows = fuzzyFilter("zz", many, { limit: 50 });
+    expect(rows).toHaveLength(50);
+    expect(rows.map((r) => r.file.rootId)).toEqual(many.slice(0, 50).map((x) => x.rootId));
+  });
+
+  it("a recent path-only match can enter the top when name matches fill the limit", () => {
+    // Mutation captured: the path-pass score ceiling omitting the recent
+    // boost skips the pass even though the boosted path pick beats the
+    // weakest name pick, losing the top row.
+    const names = Array.from({ length: 5 }, (_, i) => f(`n${i}`, `a${i}b.md`));
+    const pathHit = f("p0", "dir/ab/file.md");
+    const rows = fuzzyFilter("ab", [...names, pathHit], {
+      recents: new Set(["p0::dir/ab/file.md"]),
+      limit: 5,
+    });
+    expect(rows[0]?.file.path).toBe("dir/ab/file.md");
+    expect(rows[0]!.namePositions).toEqual([]);
+    expect(rows[0]!.pathPositions.length).toBeGreaterThan(0);
+  });
+
+  it("an overlong path is scored by fzf itself and matches the fzf score exactly", async () => {
+    // The V1 fallback past fzf's scoring slab: entries whose path × pattern
+    // exceeds 100*1024 runes are delegated to fzf. Oracle: fzf's own score,
+    // not anything derived from fuzzy.ts.
+    const { Fzf } = await import("fzf");
+    const path = `d/${"a".repeat(15_000)}/target.md`;
+    const file: IndexedFile = {
+      rootId: "r1", rootName: "r1", path, name: "target.md",
+      parentDir: `d/${"a".repeat(15_000)}`,
+    };
+    const rows = fuzzyFilter("d/target", [file]);
+    expect(rows).toHaveLength(1);
+    const probe = new Fzf([file], {
+      selector: (f) => f.path,
+      fuzzy: "v2",
+      casing: "case-insensitive",
+      normalize: true,
+    });
+    const expected = probe.find("d/target");
+    expect(expected).toHaveLength(1);
+    expect(rows[0]?.score).toBe(expected[0]!.score);
+    expect(rows[0]?.pathPositions).toEqual([...expected[0]!.positions].sort((a, b) => a - b));
+  });
+});
