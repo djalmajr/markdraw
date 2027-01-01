@@ -93,12 +93,31 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     let identity_at = |path: &Path| {
         // Before opening: opening a pipe waits for its other end.
         let regular = fs::metadata(path).is_ok_and(|m| m.is_file());
-        regular.then(|| File::open(path).and_then(|file| identity(&file)).ok())?
+        let found = regular.then(|| File::open(path).and_then(|file| identity(&file)).ok())??;
+        Some((found.volume, found.file))
     };
-    match (identity_at(a), identity_at(b)) {
-        (Some(a), Some(b)) => (a.volume, a.file) == (b.volume, b.file),
-        _ => false,
+    is_one_identity(|| identity_at(a), || identity_at(b))
+}
+
+/// A save puts a new file in the place of the old one. Between the two looks that makes
+/// one file seem two, so `a` must still be what it was when `b` was looked at.
+fn is_one_identity<T: PartialEq>(
+    mut a: impl FnMut() -> Option<T>,
+    mut b: impl FnMut() -> Option<T>,
+) -> bool {
+    let mut first = a();
+    for _ in 0..ATTEMPTS {
+        let second = b();
+        if first.is_some() && first == second {
+            return true;
+        }
+        let again = a();
+        if again == first {
+            return false;
+        }
+        first = again;
     }
+    false
 }
 
 /// Which file or folder `path` names now, or `None` when there is none. Two
@@ -1017,6 +1036,54 @@ mod tests {
         let mut seen = String::new();
         io::Read::read_to_string(&mut held, &mut seen).unwrap();
         seen == before
+    }
+
+    #[test]
+    fn a_save_between_the_two_looks_does_not_make_one_file_two() {
+        use std::cell::Cell;
+        for count in [0, 1, 2] {
+            let (file, saves) = (Cell::new(1), Cell::new(count));
+            let look = || Some(file.get());
+            let look_after_save = || {
+                if saves.get() > 0 {
+                    saves.set(saves.get() - 1);
+                    file.set(file.get() + 1);
+                }
+                look()
+            };
+            assert!(is_one_identity(look, look_after_save), "{count} saves");
+        }
+        // Two files, of which one is saved meanwhile; and a name with no file.
+        let file = Cell::new(1);
+        let saved = || {
+            file.set(file.get() + 1);
+            Some(file.get())
+        };
+        assert!(!is_one_identity(saved, || Some(0)));
+        assert!(!is_one_identity(|| None::<u64>, || None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_stay_one_file_while_it_is_saved() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, doc) = folder_with_doc();
+        let other_name = dir.path().join("other-name");
+        std::os::unix::fs::symlink(&doc, &other_name).unwrap();
+        for round in 0..300 {
+            let saved = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let next = dir.path().join("next");
+                    fs::write(&next, "next").unwrap();
+                    fs::rename(&next, &doc).unwrap();
+                    saved.store(true, Ordering::Release);
+                });
+                while !saved.load(Ordering::Acquire) {
+                    assert!(is_same_file(&doc, &other_name), "round {round}");
+                }
+            });
+        }
     }
 
     #[test]

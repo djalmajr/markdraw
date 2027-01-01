@@ -529,6 +529,13 @@ async fn read_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
+/// Do the two paths the page names point at one file, whatever their capitals?
+/// `false` when one of them is not a file that is there.
+#[tauri::command]
+async fn are_one_file(a: String, b: String) -> bool {
+    safe_write::is_same_file(Path::new(&a), Path::new(&b))
+}
+
 /// Bytes of a media file (image/PDF) under an OPEN root, for paths the asset
 /// protocol refuses (dot components). The webview-supplied `root` is only
 /// honoured if it is, string for string, a root `mcp_set_roots` holds
@@ -2636,6 +2643,7 @@ pub fn run() {
             save_file_copy,
             read_dir,
             read_file,
+            are_one_file,
             read_file_relative,
             read_files_relative,
             read_file_bytes_confined,
@@ -7314,6 +7322,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_one_file_command_knows_two_names_of_one_file() {
+        let dir = tempdir().unwrap();
+        let name = |path: &Path| path.to_string_lossy().into_owned();
+        let upper = dir.path().join("Plan");
+        write_file(&upper, "a");
+        // One file behind two names: so it is on Windows and macOS. On Linux a hard link
+        // stands for the disk that does not tell capitals apart.
+        let lower = dir.path().join("plan");
+        if !lower.exists() {
+            fs::hard_link(&upper, &lower).unwrap();
+        }
+        assert!(
+            super::are_one_file(name(&upper), name(&lower)).await,
+            "two names of one file"
+        );
+        let gone = dir.path().join("gone");
+        assert!(
+            !super::are_one_file(name(&upper), name(&gone)).await,
+            "a name that is not there"
+        );
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(
+            !super::are_one_file(name(&upper), name(&folder)).await,
+            "a folder is not one file"
+        );
+        let other = dir.path().join("other");
+        write_file(&other, "b");
+        assert!(
+            !super::are_one_file(name(&upper), name(&other)).await,
+            "two files that only share a folder"
+        );
+    }
+
+    #[tokio::test]
     async fn rename_file_command_actually_moves_file() {
         let dir = tempdir().unwrap();
         let root = dir.path();
@@ -7832,6 +7875,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         fs::write(root.join("ok/sub/a.md"), "# ok\n").unwrap();
         assert!(saw_event(&events, "ok/sub/a.md", Duration::from_secs(5)), "other folders stopped watching");
+        runtime_stop_dirs(&app);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tree_watch_a_folder_made_later_beside_the_refused_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        // `locked` is made first, so a walk that stopped at the folder it cannot
+        // read never reaches `ok/sub` — and loses `later` with it.
+        fs::create_dir_all(root.join("locked")).unwrap();
+        fs::create_dir_all(root.join("ok/sub")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let events = tree_events(&app, "fs-tree-change");
+        let refused = watch_dirs_sync(&app, &tree_req(vec![shown(&root)])).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(refused, vec![shown(&root.join("locked"))], "only the refused folder");
+        std::thread::sleep(Duration::from_millis(200));
+        let later = root.join("ok/sub/later");
+        fs::create_dir(&later).unwrap();
+        fs::write(later.join("a.md"), "# later\n").unwrap();
+        assert!(
+            saw_event(&events, "ok/sub/later/a.md", Duration::from_secs(5)),
+            "a folder made later beside the refused one was not watched"
+        );
         runtime_stop_dirs(&app);
     }
 

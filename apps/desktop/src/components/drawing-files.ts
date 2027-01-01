@@ -454,6 +454,8 @@ export function createDrawingFiles(disk: {
   real?: (path: string) => Promise<string | null>;
   /** Names that differ only by capitals are one file: Windows and macOS. */
   caseInsensitive?: boolean;
+  /** Do the two real paths name one file on this disk, whatever their capitals? */
+  sameFile?: (a: string, b: string) => Promise<boolean>;
 }) {
   const changes = new Map<string, Change>();
   const open = new Set<OpenDrawing>();
@@ -536,7 +538,13 @@ export function createDrawingFiles(disk: {
     const [one, two] = isTold ? real : [a, b].map((path) => path.slice(path.lastIndexOf("/") + 1));
     // On a case-sensitive disk (Linux) names that differ only by capitals are
     // two files; on Windows and macOS they are one.
-    return disk.caseInsensitive ? one!.toLowerCase() !== two!.toLowerCase() : one !== two;
+    const apart = disk.caseInsensitive ? one!.toLowerCase() !== two!.toLowerCase() : one !== two;
+    // On Linux, an exFAT or SMB folder has one file behind such a pair: ask the disk,
+    // and there only. What it does not answer keeps the two files of today.
+    if (!apart || !isTold || !disk.sameFile || one!.toLowerCase() !== two!.toLowerCase()) return apart;
+    let oneFile = false;
+    await endsInTime(disk.sameFile(one!, two!).then((found) => { oneFile = found; }, () => {}));
+    return !oneFile;
   }
 
   /** `read` gives the text of `path`, and `writer` is about to write over it. While
@@ -1466,6 +1474,7 @@ export const drawingFiles = createDrawingFiles({
     const found = await invoke<{ path: string; looked: boolean } | null | undefined>("reply_link_destination", { roots: [path], base: 0, links: [path], approved: [] });
     return found?.looked ? found.path : null;
   },
+  sameFile: (a, b) => invoke<boolean>("are_one_file", { a, b }),
   caseInsensitive: typeof navigator !== "undefined" && (navigator.platform.startsWith("Win") || navigator.platform.startsWith("Mac")),
 });
 
