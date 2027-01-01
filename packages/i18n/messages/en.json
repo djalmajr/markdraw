@@ -1118,5 +1118,6 @@
   "crash_recovery_message": "\"{name}\" lost its name in a crash during a save. Both versions are still here.",
   "crash_recovery_recover": "Recover",
   "crash_recovery_not_now": "Not now",
-  "crash_recovery_failed": "Couldn't recover “{name}”: {error}"
+  "crash_recovery_failed": "Couldn't recover “{name}”: {error}",
+  "window_controls": "Window"
 }

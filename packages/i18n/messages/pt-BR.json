@@ -1118,5 +1118,6 @@
   "crash_recovery_message": "\"{name}\" perdeu o nome num encerramento inesperado durante uma gravação. As duas versões ainda estão aqui.",
   "crash_recovery_recover": "Recuperar",
   "crash_recovery_not_now": "Agora não",
-  "crash_recovery_failed": "Não foi possível recuperar “{name}”: {error}"
+  "crash_recovery_failed": "Não foi possível recuperar “{name}”: {error}",
+  "window_controls": "Janela"
 }

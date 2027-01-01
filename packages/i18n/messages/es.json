@@ -1118,5 +1118,6 @@
   "crash_recovery_message": "\"{name}\" perdió su nombre en un cierre inesperado durante un guardado. Las dos versiones siguen aquí.",
   "crash_recovery_recover": "Recuperar",
   "crash_recovery_not_now": "Ahora no",
-  "crash_recovery_failed": "No se pudo recuperar “{name}”: {error}"
+  "crash_recovery_failed": "No se pudo recuperar “{name}”: {error}",
+  "window_controls": "Ventana"
 }

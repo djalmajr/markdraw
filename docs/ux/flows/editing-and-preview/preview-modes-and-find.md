@@ -34,8 +34,11 @@ coverage:
   - `packages/ui/src/components/preview-include-notice.vtest.tsx`
   - `tests/e2e/tauri/include-stays-in-the-folder.e2e.ts`
   - `tests/e2e/tauri/rare-links-and-images.e2e.ts`
+  - `packages/ui/src/components/toolbar-mode-while-reading.vtest.tsx`
+  - `packages/ui/src/components/pane-view-reading-no-editor.vtest.tsx`
 files:
   - packages/ui/src/components/toolbar.tsx
+  - packages/ui/src/composables/create-app-state.ts
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
   - packages/ui/src/components/preview.tsx
@@ -78,6 +81,7 @@ Ler com conforto e localizar um trecho num documento longo.
 16. Variação: **abrir um documento que tem estilo próprio** (`style`, SVG, `<dialog open>`) → o estilo vale, mas nada do documento aparece nem recebe um clique fora da área de leitura, e nada do sumário que ele escreve aparece fora da caixa do sumário. O painel de propriedades, as abas, a árvore e os botões da janela continuam livres. Uma classe escrita no documento só vale se é de um documento: avisos, tabelas, blocos do AsciiDoc, código, fórmulas, notas de rodapé e diagramas. As outras não têm efeito. Um papel de texto do AsciiDoc que só muda as letras (`[.uppercase]#texto#`, `[.italic]#texto#`, `[.font-mono]#texto#`) também vale. As classes de um diagrama do Mermaid levam um prefixo próprio no SVG e na folha dele, para que nomes como `hidden` ou `fixed` não recebam o estilo do aplicativo na tela, no papel nem na vista ampliada. No papel não há corte: o documento sai inteiro.
 17. Variação: **clicar no sumário num título chamado "Root"**, ou com o mesmo documento nos dois painéis → a prévia do painel em uso vai para o título, que tem a mesma aparência dos outros. Um campo com uma lista de sugestões mostra a lista do próprio painel. Um título com "%" no nome escrito à mão (`[id=50%-off]`) também é alcançado, pelo sumário e por um link do texto.
 18. Variação: **abrir um documento com algo mais largo que o texto** → o que não cabe rola para o lado na sua própria caixa, e o resto do documento fica parado. Um desenho do Kroki, um SVG escrito no documento e uma fórmula longa numa linha mantêm o tamanho. Uma caixa de largura fixa fica com a largura do texto, e o que ainda não couber nela rola. O Mermaid diminui até caber. Ao abrir o sumário ou mudar a largura da janela, vale a largura nova. O que cabe não muda, e o papel também não.
+19. Variação: **abrir um arquivo cujo texto ainda está sendo lido** (a sessão voltou com a aba, ou o disco ainda não respondeu) → o botão do modo na barra mostra o modo em que o painel foi aberto, sem passar por "Preview" enquanto o texto não chega; o painel não monta um editor sobre um texto que ainda não existe — a área da prévia é que está na tela, e é nela que aparece o erro de um arquivo que não abriu. **Clicar em "Preview" durante a leitura** → o clique chega ao painel e vale: quando o texto chega, o documento abre em "Preview". A regra dos arquivos que só se leem vale para a barra também: imagem, vídeo, PDF e diagrama sem edição mostram "Preview" escolhido, com os outros modos desligados, lidos ou não.
 
 ## Resultado esperado
 Os modos alternam sem perder conteúdo nem posição; a busca destaca os termos nos dois painéis.
