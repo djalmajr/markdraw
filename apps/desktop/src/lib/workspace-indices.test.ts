@@ -50,7 +50,7 @@ mock.module("@tauri-apps/api/event", () => ({
   listen: async () => () => {}, once: async () => () => {}, emit: nothing, emitTo: nothing, TauriEvent: {},
 }));
 
-const { createWorkspaceIndices } = await import("./workspace-indices.ts");
+const { createWorkspaceIndices, supportedFilesOf } = await import("./workspace-indices.ts");
 const { createFolder } = await import("./folder.ts");
 
 const entry = (path: string): FSEntry => ({ kind: "file", name: path.split("/").pop()!, path });
@@ -290,6 +290,10 @@ describe("a link from one open folder to another", () => {
     const app = setup();
     await app.open(root(top, "top.md"), root(sub, "a.md"));
     expect(app.references("top.md", top)).toEqual([`${sub}: a.md`]);
+    // When it lists the document too, the link is told once.
+    disk.set(`${top}/sub/a.md`, "[t](../top.md)");
+    await app.open(root(top, "sub/a.md", "top.md"), root(sub, "a.md"));
+    expect(app.references("top.md", top)).toEqual(["sub/a.md"]);
   });
 
   it("a link to a heading stays in the folder of the document", async () => {
@@ -739,5 +743,89 @@ describe("every save of the app tells the indices", () => {
       console.error = log;
     }
     expect([disk.get("/w/a.md"), app.references("notes.md")]).toEqual(["old", []]);
+  });
+});
+
+// MRK-412: what the trees list is answered by the trees themselves, not by a
+// copy kept here. A change of the list that touches no document still moves
+// the links, and the same list again still publishes nothing.
+describe("what the trees list", () => {
+  const dir = (path: string, ...children: FSEntry[]): FSEntry =>
+    ({ kind: "directory", name: path.split("/").pop()!, path, children });
+
+  it("a file that is no document moves the links when it moves", async () => {
+    disk = new Map([["/one/a.md", "[i](photo.png)"], ["/two/photo.png", ""], ["/three/photo.png", ""]]);
+    const app = setup();
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"), root("/three", "photo.png"));
+    expect(app.references("photo.png", "/two")).toEqual(["/one: a.md"]);
+    // /two loses the photo, and no document of any list changed with it.
+    await app.open(root("/one", "a.md"), root("/two"), root("/three", "photo.png"));
+    expect([app.references("photo.png", "/two"), app.references("photo.png", "/three")]).toEqual([[], ["/one: a.md"]]);
+    expect(reads).toEqual(["/one/a.md"]);
+  });
+
+  it("a document with many links goes through a folder with many files once, and not for each link", async () => {
+    let reads = 0;
+    const counted = (path: string): FSEntry => Object.defineProperty(entry(path), "path", { get: () => { reads += 1; return path; } });
+    const names = Array.from({ length: 1_000 }, (_, i) => `photo-${i}.png`);
+    disk = new Map([["/w/a.md", names.map((name) => `[x](sub/${name})`).join(" ")], ["/w/sub/b.md", names.map((name) => `[x](../sub/${name})`).join(" ")]]);
+    const app = setup();
+    const sub = dir("sub", entry("sub/b.md"), ...names.map((name) => counted(`sub/${name}`)));
+    await app.open({ id: "/w", name: "w", collapsed: false, entries: [entry("a.md"), sub] } as WorkspaceRoot);
+    expect(app.references("sub/photo-999.png")).toEqual(["a.md", "sub/b.md"]);
+    // Ten times for each file is more than it takes; a walk for each link is a thousand.
+    expect(reads).toBeLessThan(10 * names.length);
+  });
+
+  it("the same list again publishes nothing, also of files that are no documents", async () => {
+    disk = new Map([["/one/a.md", "[i](photo.png)"], ["/two/photo.png", ""]]);
+    const app = setup();
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"));
+    const before = app.publications();
+    reads = [];
+    await app.open(root("/one", "a.md"), root("/two", "photo.png"));
+    expect([app.publications(), reads]).toEqual([before, []]);
+  });
+
+  it("the directories of a read folder answer what its parent's tree lists", async () => {
+    // The folder and its parent, with the directories a read folder really
+    // has: the place of the source is answered from the tree of the other.
+    disk = new Map([["/w/sub/a.md", "[t](../top.md)"], ["/w/top.md", "[a](sub/a.md)"]]);
+    const app = setup();
+    const outer = { id: "/w", name: "w", collapsed: false, entries: [entry("top.md"), dir("sub", entry("sub/a.md"))] } as WorkspaceRoot;
+    await app.open(outer, root("/w/sub", "a.md"));
+    expect([app.references("top.md"), app.references("a.md", "/w/sub")]).toEqual([["sub/a.md"], []]);
+  });
+
+  it("a link that reaches another folder points at the folder that has the file, not the first", async () => {
+    // /one is the first folder and does not list the photo: the folder that
+    // lists the path answers, and the source's own folder is only the
+    // fallback for a file no folder lists — it can be hidden.
+    disk = new Map([["/one/sub/a.md", "[p](photo.png)"], ["/three/sub/photo.png", ""]]);
+    const app = setup();
+    const outer = { id: "/one", name: "one", collapsed: false, entries: [dir("sub", entry("sub/a.md"))] } as WorkspaceRoot;
+    const three = { id: "/three", name: "three", collapsed: false, entries: [dir("sub", entry("sub/photo.png"))] } as WorkspaceRoot;
+    await app.open(outer, root("/two"), three);
+    expect([app.references("sub/photo.png", "/three"), app.references("sub/photo.png", "/one")])
+      .toEqual([["/one: sub/a.md"], []]);
+  });
+});
+
+// MRK-412: the workspace index enumerates one folder, not the list of all of
+// them.
+describe("the supported files of one folder", () => {
+  it("are the documents of that folder, in its order", () => {
+    const a = root("/one", "b.md", "img.png", "a.adoc");
+    const b = root("/two", "c.md");
+    expect(supportedFilesOf([a, b], "/one")).toEqual([{ path: "b.md", mtime: 0 }, { path: "a.adoc", mtime: 0 }]);
+  });
+
+  it("of a folder that is not open are none, and no other folder is walked", () => {
+    let walked = 0;
+    const other = { id: "/two", name: "two", collapsed: false } as WorkspaceRoot;
+    Object.defineProperty(other, "entries", { get: () => { walked += 1; return []; } });
+    expect(supportedFilesOf([root("/one", "b.md"), other], "/nope")).toEqual([]);
+    expect(supportedFilesOf([root("/one", "b.md"), other], "/one")).toEqual([{ path: "b.md", mtime: 0 }]);
+    expect(walked).toBe(0);
   });
 });

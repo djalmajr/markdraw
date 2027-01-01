@@ -122,7 +122,7 @@ function app({ held = false } = {}) {
         sentContextItems={state.sentContextItems}
         contextLimit={1000}
         inlineReferenceHost={state.aiInlineReferenceHost}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onMention={(file) => attach(file)}
         onRemoveContext={state.removeAiContext}
         onReorderContext={state.reorderAiContext}

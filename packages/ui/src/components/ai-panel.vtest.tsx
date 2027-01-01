@@ -536,7 +536,7 @@ describe("AiPanel", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[
+        mentionFiles={() => [
           { label: "alpha.md", path: "a/alpha.md", rootId: "r" },
           { label: "beta.md", path: "b/beta.md", rootId: "r" },
         ]}
@@ -563,7 +563,7 @@ describe("AiPanel", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[
+        mentionFiles={() => [
           { label: "alpha.md", path: "docs/alpha.md", rootId: "r" },
           { label: "beta.png", path: "media/beta.png", rootId: "r" },
           { kind: "dir", label: "media/", path: "media", rootId: "r" },
@@ -594,7 +594,7 @@ describe("AiPanel", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[
+        mentionFiles={() => [
           { label: "alpha.md", path: "a/alpha.md", rootId: "r" },
           { kind: "dir", label: "notes/", path: "notes", rootId: "r" },
           // The workspace root itself: path "" attaches the whole-root listing.
@@ -1306,7 +1306,7 @@ describe("AiPanel", () => {
 describe("AiPanel — @-mention workspace roots", () => {
   const ROOT: AiMentionEntry = { kind: "dir", label: "wksp/", path: "", rootId: "r1" };
 
-  /** N files plus the root — appended LAST, mirroring app-shell's memo, so
+  /** N files plus the root — appended LAST, mirroring app-shell's list, so
    *  these tests prove the popover reorders roots to the top. */
   function mentionEntries(fileCount: number): AiMentionEntry[] {
     const files: AiMentionEntry[] = Array.from({ length: fileCount }, (_, n) => ({
@@ -1329,7 +1329,7 @@ describe("AiPanel — @-mention workspace roots", () => {
   it("pins the root above the files on '@' even when files fill the 8-entry cap", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={mentionEntries(12)} />
+      <AiPanel store={store} mentionFiles={() => mentionEntries(12)} />
     ));
     typeMention(baseElement, "@");
     const items = baseElement.querySelectorAll(".ai-mention-item");
@@ -1345,7 +1345,7 @@ describe("AiPanel — @-mention workspace roots", () => {
   it("hides roots that don't match a file-only query", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={mentionEntries(3)} />
+      <AiPanel store={store} mentionFiles={() => mentionEntries(3)} />
     ));
     typeMention(baseElement, "@file-1");
     const items = baseElement.querySelectorAll(".ai-mention-item");
@@ -1359,7 +1359,7 @@ describe("AiPanel — @-mention workspace roots", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[
+        mentionFiles={() => [
           { kind: "file", label: "alpha.md", path: "a/alpha.md", rootId: "r1", rootLabel: "wksp" },
           ROOT,
         ]}
@@ -1378,7 +1378,7 @@ describe("AiPanel — @-mention workspace roots", () => {
     const store = readyStore();
     const onMention = vi.fn();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={mentionEntries(12)} onMention={onMention} />
+      <AiPanel store={store} mentionFiles={() => mentionEntries(12)} onMention={onMention} />
     ));
     const ta = typeMention(baseElement, "@");
     fire.keyDown(ta, { key: "Enter" });
@@ -1492,7 +1492,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     const store = readyStore();
     const onMention = vi.fn();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={FILES} onMention={onMention} />
+      <AiPanel store={store} mentionFiles={() => FILES} onMention={onMention} />
     ));
     const ta = typeText(baseElement, "@al");
     pickMention(baseElement);
@@ -1509,7 +1509,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={[ALPHA_ITEM]}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={onRemoveContext}
       />
     ));
@@ -1528,7 +1528,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={remove}
       />
     ));
@@ -1549,7 +1549,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
   it("the chips bar hides a tokened item but keeps a tree-added one showing", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} contextItems={[ALPHA_ITEM, BETA_ITEM]} mentionFiles={FILES} />
+      <AiPanel store={store} contextItems={[ALPHA_ITEM, BETA_ITEM]} mentionFiles={() => FILES} />
     ));
     // Both arrived without tokens (file-tree "Add to chat") — both show.
     expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(2);
@@ -1579,7 +1579,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store()}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onMention={onMention}
         onRemoveContext={remove}
       />
@@ -1614,7 +1614,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={[ALPHA_ITEM, BETA_ITEM]}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={onRemoveContext}
         onReorderContext={onReorderContext}
       />
@@ -1659,7 +1659,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store()}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={remove}
       />
     ));
@@ -1690,7 +1690,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       { label: "notes.md", path: "a/notes.md", rootId: "r1", rootLabel: "wksp" },
       { label: "notes.md", path: "b/notes.md", rootId: "r2", rootLabel: "docs" },
     ];
-    const { baseElement } = render(() => <AiPanel store={store} mentionFiles={twins} />);
+    const { baseElement } = render(() => <AiPanel store={store} mentionFiles={() => twins} />);
     typeText(baseElement, "@notes");
     pickMention(baseElement, 0);
     typeText(baseElement, "@notes.md @notes");
@@ -1728,7 +1728,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onMention={() => land(BETA_ITEM)}
         onRemoveContext={remove}
       />
@@ -1763,7 +1763,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={TWIN_FILES}
+        mentionFiles={() => TWIN_FILES}
         onRemoveContext={onRemoveContext}
       />
     ));
@@ -1792,7 +1792,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={[TWIN_R1_ITEM, TWIN_R2_ITEM]}
-        mentionFiles={TWIN_FILES}
+        mentionFiles={() => TWIN_FILES}
         onRemoveContext={onRemoveContext}
       />
     ));
@@ -1813,7 +1813,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={TWIN_FILES}
+        mentionFiles={() => TWIN_FILES}
         onRemoveContext={remove}
       />
     ));
@@ -2095,7 +2095,7 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       <AiPanel
         contextItems={[ALPHA_ITEM, SEL_ITEM]}
         inlineReferenceHost={state.aiInlineReferenceHost}
-        mentionFiles={[ALPHA_FILE]}
+        mentionFiles={() => [ALPHA_FILE]}
         store={store}
         onRemoveContext={onRemoveContext}
         onReorderContext={onReorderContext}
@@ -2218,7 +2218,7 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       <AiPanel
         contextItems={[SEL_ITEM]}
         inlineReferenceHost={state.aiInlineReferenceHost}
-        mentionFiles={[ALPHA_FILE]}
+        mentionFiles={() => [ALPHA_FILE]}
         store={store}
         onMention={onMention}
       />
@@ -2556,7 +2556,7 @@ describe("AiPanel — slash commands (omp#1)", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[{ label: "alpha.md", path: "a/alpha.md", rootId: "r" }]}
+        mentionFiles={() => [{ label: "alpha.md", path: "a/alpha.md", rootId: "r" }]}
         slashCommands={SLASH_COMMANDS}
       />
     ));
@@ -2621,7 +2621,7 @@ describe("AiPanel — slash commands (omp#1)", () => {
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
-        mentionFiles={[{ label: "alpha.md", path: "a/alpha.md", rootId: "r" }]}
+        mentionFiles={() => [{ label: "alpha.md", path: "a/alpha.md", rootId: "r" }]}
         slashCommands={SLASH_COMMANDS}
         onMention={onMention}
       />
@@ -2714,9 +2714,9 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
 });
 
 describe("AiPanel — context-aware suggestions (MRK-105)", () => {
-  // The workspace signal the panel already has: every open root contributes
-  // an entry to mentionFiles (app-shell.tsx), so a non-empty list means a
-  // workspace is open.
+  // The workspace signal: the host only passes the mention list with a folder
+  // open (app-shell.tsx), so the function being there means a workspace is
+  // open — every open root contributes an entry to its list.
   const WORKSPACE: AiMentionEntry[] = [
     { kind: "dir", label: "ws/", path: "", rootId: "r" },
   ];
@@ -2739,7 +2739,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
   it("shows only the workspace TODO suggestion when no document is open", () => {
     const store = readyStore();
     render(() => (
-      <AiPanel store={store} mentionFiles={WORKSPACE} providerLabel="Mock" />
+      <AiPanel store={store} mentionFiles={() => WORKSPACE} providerLabel="Mock" />
     ));
     const names = suggestionButtons();
     expect(names).not.toContain("Summarize this document");
@@ -2762,7 +2762,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={store}
         contextItems={[DOC]}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -2779,7 +2779,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={store}
         contextItems={[DOC, { ...DOC, id: "f2", label: "other.md", path: "other.md" }]}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -2831,7 +2831,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
         activeFileContext={state.activeFileContext()}
         sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
-        mentionFiles={[
+        mentionFiles={() => [
           ...WORKSPACE,
           { kind: "file", label: "other.md", path: "other.md", rootId: "r" },
         ]}
@@ -2872,7 +2872,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
         activeFileContext={state.activeFileContext()}
         sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
-        mentionFiles={[DOC_MENTION]}
+        mentionFiles={() => [DOC_MENTION]}
         providerLabel="Mock"
       />
     ));
@@ -2908,7 +2908,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
         activeFileContext={state.activeFileContext()}
         sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -2934,7 +2934,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
         activeFileContext={state.activeFileContext()}
         sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -2963,7 +2963,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         contextItems={state.aiContextItems()}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -2988,7 +2988,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         contextItems={state.aiContextItems()}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -3014,7 +3014,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
         sentContextItems={() => [
           { id: "active:spec.pdf", kind: "file", label: "spec.pdf", path: "spec.pdf", content: "pdf" },
         ]}
-        mentionFiles={WORKSPACE}
+        mentionFiles={() => WORKSPACE}
         providerLabel="Mock"
       />
     ));
@@ -3113,7 +3113,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
       <AiPanel
         store={state.aiSessions.activeStore()}
         contextItems={state.aiContextItems()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={state.removeAiContext}
         onMention={mentionHost(state)}
       />
@@ -3190,7 +3190,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={remove}
       />
     ));
@@ -3209,7 +3209,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
       <AiPanel
         store={store}
         contextItems={items()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={remove}
       />
     ));
@@ -3265,7 +3265,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
       <AiPanel
         store={state.aiSessions.activeStore()}
         contextItems={state.aiContextItems()}
-        mentionFiles={FILES}
+        mentionFiles={() => FILES}
         onRemoveContext={state.removeAiContext}
         onMention={mentionHost(state)}
       />
@@ -3290,5 +3290,71 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
     expect(taBack.value).toContain("remember me @alpha.md");
     expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
     expect(state.aiContextItems()).toEqual([ALPHA_ITEM]);
+  });
+});
+
+describe("AiPanel — the mention list is made per mention (MRK-412)", () => {
+  const ROOT: AiMentionEntry = { kind: "dir", label: "ws/", path: "", rootId: "r" };
+  const ALPHA: AiMentionEntry = { kind: "file", label: "alpha.md", path: "a/alpha.md", rootId: "r" };
+
+  function typeInto(baseElement: HTMLElement, value: string): void {
+    const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    ta.value = value;
+    ta.setSelectionRange(value.length, value.length);
+    fire.input(ta);
+  }
+
+  it("makes none with the chat on the screen and the tree changing, once for a mention of several letters", () => {
+    const store = readyStore();
+    const [files, setFiles] = createSignal<AiMentionEntry[]>([ROOT, ALPHA]);
+    let made = 0;
+    const mentionFiles = (): AiMentionEntry[] => {
+      made += 1;
+      return files();
+    };
+    const { baseElement } = render(() => <AiPanel store={store} mentionFiles={mentionFiles} />);
+    // The chat is on the screen: the list was not made for that.
+    expect(made).toBe(0);
+    // The tree changes underneath it: still nothing to make.
+    setFiles((list) => [...list, { kind: "file", label: "beta.md", path: "beta.md", rootId: "r" }]);
+    flush();
+    expect(made).toBe(0);
+    // The mention starts: the list is made — once, not for each key.
+    typeInto(baseElement, "@a");
+    expect(made).toBe(1);
+    typeInto(baseElement, "@al");
+    typeInto(baseElement, "@alp");
+    expect(made).toBe(1);
+    expect(baseElement.querySelectorAll(".ai-mention-item").length).toBeGreaterThan(0);
+    // The mention ends and the list is let go: the tree changing again makes
+    // nothing, and the next mention makes it anew.
+    typeInto(baseElement, "@alp done");
+    expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(0);
+    setFiles((list) => [...list, { kind: "file", label: "gamma.md", path: "gamma.md", rootId: "r" }]);
+    flush();
+    expect(made).toBe(1);
+    typeInto(baseElement, "@g");
+    expect(made).toBe(2);
+    const rows = Array.from(baseElement.querySelectorAll(".ai-mention-item")).map(
+      (row) => row.textContent ?? "",
+    );
+    expect(rows.some((row) => row.includes("gamma.md"))).toBe(true);
+  });
+
+  it("a file that appears while the mention is open is found, as before", () => {
+    const store = readyStore();
+    const [files, setFiles] = createSignal<AiMentionEntry[]>([ROOT]);
+    const { baseElement } = render(() => <AiPanel store={store} mentionFiles={() => files()} />);
+    typeInto(baseElement, "@ne");
+    // Nothing of the workspace answers "ne": no row is shown.
+    expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(0);
+    // The watcher brings the file the person is typing for, mid-mention.
+    setFiles((list) => [...list, { kind: "file", label: "new.md", path: "new.md", rootId: "r" }]);
+    flush();
+    const rows = Array.from(baseElement.querySelectorAll(".ai-mention-item")).map(
+      (row) => row.textContent ?? "",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain("new.md");
   });
 });

@@ -183,9 +183,8 @@ import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { createExternalOpenToastReporter } from "./lib/external-open-toast.ts";
 import type { ExternalOpenResult } from "./lib/external-open.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
-import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
-import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
+import { createWorkspaceIndices, supportedFilesOf } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, readTree, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
@@ -3105,11 +3104,7 @@ export function App() {
     getRoots: () => Array.from(rootPaths().values()),
     listSupportedFiles: async (rootAbs) => {
       const entry = [...rootPaths().entries()].find(([, abs]) => abs === rootAbs);
-      if (!entry) return [];
-      const rootId = entry[0];
-      return flattenWorkspace(state.rootsList())
-        .filter((f) => f.rootId === rootId && isSupportedFile(f.path))
-        .map((f) => ({ path: f.path, mtime: 0 }));
+      return entry ? supportedFilesOf(state.rootsList(), entry[0]) : [];
     },
     readFile: (rootAbs, path) => readFileContent(`${rootAbs}/${path}`),
     computeSha,
