@@ -190,8 +190,8 @@ describe("bugbash MRK-130 #3 word count follows edits", () => {
         .toBe(EDITED_TEXT);
       await expectSettledEleven(Date.now());
 
-      // Split creates an empty active pane. Opening count.md there puts the
-      // same document in both panes; Edit makes both editor texts readable.
+      // MRK-207: the split opens count.md in the new pane too, with its
+      // unsaved text saved first; Edit makes both editor texts readable.
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("count.md").tap();
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled({

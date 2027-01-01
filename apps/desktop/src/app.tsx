@@ -4082,15 +4082,42 @@ export function App() {
     },
   );
 
-  /** The button, the key and the command: opens the second pane, or closes it. The
-   *  document it was showing comes to pane 1 when that one shows none (MRK-277).
-   *  False when there is nothing to do. */
+  /** The button, the key and the command: opens the second pane with the document of
+   *  the pane in use (MRK-207), or closes it. The document it was showing comes to
+   *  pane 1 when that one shows none (MRK-277). False when there is nothing to do. */
   function toggleSplit(): boolean {
     const [left, right] = state.paneManager.panes();
     const isOpen = (rootId: string) => rootPaths().has(rootId);
     if (!right) {
       if (rootPaths().size === 0) return false;
-      state.paneManager.splitFromActive();
+      const source = state.paneManager.activePane();
+      const tab = source.tabs.getActiveTab();
+      const entry = source.selectedFile();
+      const rootId = source.selectedRootId();
+      // A draft has no file, an empty tab has nothing to show, and a tab that was not
+      // read yet has no place of its own: with those the new pane stays empty.
+      const openable = tab !== undefined && entry?.kind === "file" && !!rootId
+        && !tab.needsLoad && tab.filePath === entry.path
+        && tab.rootId !== SCRATCH_ROOT_ID && !isScratchPath(entry.path);
+      // What was typed shows there too: it is saved first, as when its tab is left. A
+      // file that cannot be saved opens with the text of the disk, and its pane says so.
+      const saved = openable && source.editorContent() !== source.savedContent()
+        ? autosave({ pane: source, tabId: tab!.id }).catch(() => {})
+        : Promise.resolve();
+      const pane = state.paneManager.splitFromActive();
+      if (openable && pane) {
+        const mode = source.editorMode();
+        const place = source.tabs.placeOf(tab!.id);
+        void saved.then(async () => {
+          // A disk can be slow: meanwhile the person closed the pane, or chose a file for it.
+          if (!state.paneManager.panes().includes(pane) || pane.tabs.getActiveTab()) return;
+          await tabActions.openFile(entry!, rootId!, false, true, pane);
+          const copy = pane.tabs.getActiveTab();
+          if (copy?.filePath !== entry!.path || copy.rootId !== rootId) return;
+          pane.setEditorMode(mode);
+          pane.tabs.updateTabContent(copy.id, place);
+        });
+      }
       return true;
     }
     // With no folder, only a second pane with a document is on the screen (MRK-276).
@@ -4196,7 +4223,7 @@ export function App() {
       // check covers the stale-pane close of the capture-before-await code
       // (a layout change during the prompt closes nothing). The reopen
       // history keeps the closed tab, as closeTabs does today.
-      runUnsavedTabsClose(pane, [tabId], true);
+      runUnsavedTabsClose(pane, [tabId]);
       return;
     }
 
@@ -4247,9 +4274,9 @@ export function App() {
    *  ids are unique only within a pane, so a same-id tab in another pane is
    *  never touched — and a layout change during the gesture (split, collapse,
    *  merge) closes nothing: after the prompt every tab stays as it is, after
-   *  a write the files already written stay written. Close All
-   *  (reopenHistory false) keeps the baseline no-reopen semantics. */
-  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[], reopenHistory: boolean): void {
+   *  a write the files already written stay written. Every bulk close feeds
+   *  the reopen history (MRK-208). */
+  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[]): void {
     void runPaneTabsCloseGesture({
       panes: () => state.paneManager.panes(),
       originPane: pane,
@@ -4263,7 +4290,6 @@ export function App() {
       scratchHasContent: paneScratchHasContent,
       extraUnsaved: scratchSceneHasContent,
       onScratchClosed: (tab) => { forgetDraft(tab.filePath); },
-      reopenHistory,
       disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
       reportSaveFailure: (error, tab) => {
@@ -4278,11 +4304,9 @@ export function App() {
   function handleTabBarCloseOthers(tabId: string, paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    // Close Others keeps the baseline reopen history for what it closes.
     runUnsavedTabsClose(
       pane,
       pane.tabs.tabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id),
-      true,
     );
   }
 
@@ -4292,16 +4316,13 @@ export function App() {
     const tabs = pane.tabs.tabs();
     const index = tabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
-    // Close to the Right keeps the baseline reopen history, too.
-    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id), true);
+    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id));
   }
 
   function handleTabBarCloseAll(paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    // Close All keeps its baseline semantics: the closed tabs do not enter
-    // the reopen history (create-tab-store.ts closeAllTabs at 99d9807).
-    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id), false);
+    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id));
   }
 
   // Keyboard shortcuts for tabs

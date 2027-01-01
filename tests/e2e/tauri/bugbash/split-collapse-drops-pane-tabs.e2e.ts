@@ -78,7 +78,8 @@ describe("bugbash Close-11/Split-3 split collapse", () => {
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       await screen.getByRole("button", /split editor/i).tap();
-      // The new empty pane is active, so the tree click lands there.
+      // MRK-207: the new pane opens with notes.md and is active, so
+      // the tree click lands there.
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 

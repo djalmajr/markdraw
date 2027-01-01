@@ -74,11 +74,8 @@ export interface TabStore {
    *  the store does not guess from the state of the tab. */
   closeTabs(tabIds: readonly TabId[], opts?: { discard?: boolean }): TabState | null | undefined;
   /** MRK-131 F3: like `closeTabs`, but the closed tabs do NOT enter the
-   *  reopen history — the Close All bulk gesture keeps the baseline
-   *  `closeAllTabs` semantics (its tabs never come back through the reopen
-   *  shortcut), while activation, selection and session persistence match
-   *  `closeTabs`. Close Others / Close to the Right keep `closeTabs`'s
-   *  history, as at baseline. */
+   *  reopen history: it is for the tabs that the person did not close, as when
+   *  a folder goes away. */
   closeTabsWithoutReopen(tabIds: readonly TabId[]): TabState | null | undefined;
   closeOtherTabs(tabId: TabId): void;
   closeAllTabs(): void;
@@ -193,7 +190,8 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   let scrollCapture: ((tabId: TabId) => TabScrollPositions) | null = null;
   let tabCounter = 0;
   const closedTabsStack: TabState[] = [];
-  const MAX_CLOSED_TABS = 20;
+  // "Close All" can close many at once, and each one must come back (MRK-208).
+  const MAX_CLOSED_TABS = 50;
 
   // A write is only published at the flush, and one event can make several calls:
   // what a call decides (is the file open, which tab takes its place, what stays
@@ -510,7 +508,8 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       const index = remaining.findIndex((tab) => tab.id === id);
       if (index < 0) continue;
       const [closed] = remaining.splice(index, 1);
-      if (keepHistory) {
+      // The empty "+" tab has nothing to come back with.
+      if (keepHistory && closed!.filePath) {
         // Opened again it reads the file: it is a new tab, with nothing to hold.
         // Discard drops the unsaved text of a file tab, so reopening it shows
         // the disk and never brings the discarded text back as a draft. A tab

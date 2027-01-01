@@ -103,8 +103,9 @@ describe("bugbash MRK-137 middle-click closes in its own pane", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
-      // Pane 1 holds notes.md; pane 2 (active after the split) holds
-      // README.md and the same notes.md. Double taps pin the tabs.
+      // Pane 1 holds notes.md; the split (MRK-207) opens the same
+      // notes.md in pane 2, which is active, and a double tap there
+      // adds README.md. Double taps pin the tabs.
       await nav.getByText("notes.md").doubleTap();
       await expect
         .poll(() => summary(tauri), { timeout: 10_000 })
@@ -116,10 +117,10 @@ describe("bugbash MRK-137 middle-click closes in its own pane", () => {
         .poll(() => summary(tauri), { timeout: 10_000 })
         .toEqual([
           { active: false, tabs: ["notes.md"] },
-          { active: true, tabs: ["README.md", "notes.md"] },
+          { active: true, tabs: ["notes.md", "README.md"] },
         ]);
       const [left, right] = await readPanes(tauri);
-      expect(right!.tabs[1]!.id).toBe(left!.tabs[0]!.id);
+      expect(right!.tabs[0]!.id).toBe(left!.tabs[0]!.id);
 
       // Pane 1 is inactive: its only tab closes, the split stays, and the
       // clicked pane becomes the active one.
@@ -128,7 +129,7 @@ describe("bugbash MRK-137 middle-click closes in its own pane", () => {
         .poll(() => summary(tauri), { timeout: 10_000 })
         .toEqual([
           { active: true, tabs: [] },
-          { active: false, tabs: ["README.md", "notes.md"] },
+          { active: false, tabs: ["notes.md", "README.md"] },
         ]);
 
       // The other way round: notes.md again in pane 1, then the twin in the
@@ -138,10 +139,10 @@ describe("bugbash MRK-137 middle-click closes in its own pane", () => {
         .poll(() => summary(tauri), { timeout: 10_000 })
         .toEqual([
           { active: true, tabs: ["notes.md"] },
-          { active: false, tabs: ["README.md", "notes.md"] },
+          { active: false, tabs: ["notes.md", "README.md"] },
         ]);
       const [reopened, twin] = await readPanes(tauri);
-      expect(reopened!.tabs[0]!.id).toBe(twin!.tabs[1]!.id);
+      expect(reopened!.tabs[0]!.id).toBe(twin!.tabs[0]!.id);
       await middleClickTab(tauri, 1, "notes.md");
       await expect
         .poll(() => summary(tauri), { timeout: 10_000 })

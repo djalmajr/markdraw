@@ -104,7 +104,8 @@ async function focusCloseOf(tauri: TauriFixtures["tauri"], name: string) {
 
 const TEXT = "mrk151 draft of pane two";
 
-/** `notes.md` in pane 1, which is active, and pane 2 with a draft. */
+/** `notes.md` in pane 1, which is active; the split (MRK-207) copies it
+ *  to pane 2, which then gets a draft. */
 async function openDraftInPaneTwo(screen: Screen, tauri: TauriFixtures["tauri"]): Promise<string> {
   const nav = screen.getByRole("navigation");
   await nav.getByText("notes.md").doubleTap();
@@ -117,12 +118,12 @@ async function openDraftInPaneTwo(screen: Screen, tauri: TauriFixtures["tauri"])
   await palette.fill("New Scratch: Markdown");
   await screen.getByRole("option", { name: /New Scratch: Markdown/ }).tap();
   await expect(palette).toBeHidden();
-  await expect.poll(async () => (await readPanes(tauri))[1]?.tabs.length).toBe(1);
-  // The first textbox is the sidebar filter.
+  await expect.poll(async () => (await readPanes(tauri))[1]?.tabs.length).toBe(2);
+  // The first textbox is the sidebar filter; the two notes.md tabs are in Preview.
   await screen.getByRole("textbox").nth(1).pressSequentially(TEXT);
   await screen.getByRole("heading", "Sample notes").tap();
   await expect.poll(async () => (await readPanes(tauri)).map((pane) => pane.active)).toEqual([true, false]);
-  return (await readPanes(tauri))[1]!.tabs[0]!;
+  return (await readPanes(tauri))[1]!.tabs[1]!;
 }
 
 describe("split-panes: the keyboard in the pane that is not active (MRK-151)", () => {
@@ -143,14 +144,16 @@ describe("split-panes: the keyboard in the pane that is not active (MRK-151)", (
         .poll(() => readPanes(tauri), { timeout: 15_000 })
         .toEqual([
           { active: false, tabs: ["notes.md"], shown: "notes.md" },
-          { active: true, tabs: ["saved-draft.md"], shown: "saved-draft.md" },
+          { active: true, tabs: ["notes.md", "saved-draft.md"], shown: "saved-draft.md" },
         ]);
-      expect(await settled(async () => (await readPanes(tauri)).map((pane) => pane.tabs))).toEqual([["notes.md"], ["saved-draft.md"]]);
+      expect(await settled(async () => (await readPanes(tauri)).map((pane) => pane.tabs))).toEqual([["notes.md"], ["notes.md", "saved-draft.md"]]);
       expect(readFileSync(path, "utf8")).toBe(TEXT);
 
-      // A fixed tab: the next click in the tree leaves it.
+      // A fixed tab: the next click in the tree leaves it. The notes.md
+      // copy of the split is the pane's preview slot, so README takes
+      // its place, and the saved draft stays where it is.
       await screen.getByRole("navigation").getByText("README.md").tap();
-      await expect.poll(async () => (await readPanes(tauri))[1]?.tabs).toEqual(["saved-draft.md", "README.md"]);
+      await expect.poll(async () => (await readPanes(tauri))[1]?.tabs).toEqual(["README.md", "saved-draft.md"]);
     },
   );
 
@@ -165,7 +168,7 @@ describe("split-panes: the keyboard in the pane that is not active (MRK-151)", (
         .poll(() => readPanes(tauri), { timeout: 10_000 })
         .toEqual([
           { active: false, tabs: ["notes.md"], shown: "notes.md" },
-          { active: true, tabs: [draft, "New Tab"], shown: "New Tab" },
+          { active: true, tabs: ["notes.md", draft, "New Tab"], shown: "New Tab" },
         ]);
     },
   );

@@ -736,7 +736,6 @@ function paneGestureHarness(
   opts2: {
     scenes?: Map<string, number>;
     extraUnsaved?: (tab: TabState) => boolean;
-    reopenHistory?: boolean;
   } = {},
 ) {
   const promptCalls: Array<readonly UnsavedTab[]> = [];
@@ -761,7 +760,6 @@ function paneGestureHarness(
     },
     extraUnsaved: opts2.extraUnsaved,
     onScratchClosed: (tab) => { scratchClosed.push(tab); },
-    reopenHistory: opts2.reopenHistory ?? true,
     confirm: async (tabs) => {
       promptCalls.push(tabs);
       return gate.promise;
@@ -1189,21 +1187,21 @@ describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", ()
   });
 });
 
-describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => {
-  it("after a clean Close All, reopen-closed-tab reopens nothing", async () => {
+describe("MRK-131 round 1 F3 / MRK-208 — Close All feeds the reopen list", () => {
+  it("after a clean Close All, reopen-closed-tab brings the tabs back one per press, last first", async () => {
     const paneManager = setupPaneManager();
     const pane = paneManager.activePane();
     const a = cleanTab(pane, alpha);
     const b = cleanTab(pane, beta);
-    const h = paneGestureHarness(paneManager, pane, [a, b], { reopenHistory: false });
+    const h = paneGestureHarness(paneManager, pane, [a, b]);
 
     flush();
     await runPaneTabsCloseGesture(h.opts);
 
     expect(h.promptCalls).toEqual([]);
     expect(pane.tabs.tabs()).toHaveLength(0);
-    // The baseline closeAllTabs never fed the reopen stack; neither does the
-    // gesture — a discarded draft or a clean tab cannot come back.
+    expect(pane.tabs.reopenClosedTab()?.id).toBe(b);
+    expect(pane.tabs.reopenClosedTab()?.id).toBe(a);
     expect(pane.tabs.reopenClosedTab()).toBeUndefined();
   });
 
@@ -1234,12 +1232,12 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     const baselineReopened = baselinePane.tabs.reopenClosedTab();
     expect(baselineReopened?.id).toBe(baselineClosed);
 
-    // The gesture with reopenHistory (Close Others / Close to the Right).
+    // The gesture (Close Others / Close to the Right): the same store call.
     const paneManager = setupPaneManager();
     const pane = paneManager.activePane();
     const anchor = cleanTab(pane, alpha);
     const closed = cleanTab(pane, beta);
-    const h = paneGestureHarness(paneManager, pane, [closed], { reopenHistory: true });
+    const h = paneGestureHarness(paneManager, pane, [closed]);
 
     flush();
     await runPaneTabsCloseGesture(h.opts);
@@ -1249,6 +1247,46 @@ describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => 
     expect(reopened?.id).toBe(closed);
     expect(reopened?.fileName).toBe(baselineReopened?.fileName);
     expect(reopened?.needsLoad).toBe(baselineReopened?.needsLoad);
+  });
+
+  it("Close All of 25 tabs: all come back, pressed once for each, from the last to the first", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const ids: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      ids.push(cleanTab(pane, { kind: "file", name: `f${i}.md`, path: `f${i}.md` }));
+    }
+    const h = paneGestureHarness(paneManager, pane, ids);
+
+    flush();
+    await runPaneTabsCloseGesture(h.opts);
+
+    expect(pane.tabs.tabs()).toHaveLength(0);
+    for (const expected of [...ids].reverse()) {
+      expect(pane.tabs.reopenClosedTab()?.id).toBe(expected);
+    }
+    expect(pane.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("drafts come back with their text, also the one that was discarded, as after Close Others", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const file = cleanTab(pane, alpha);
+    const draft = pane.tabs.openTab(scratchEntry, SCRATCH_ROOT_ID, { background: true });
+    pane.tabs.updateTabContent(draft, { editorContent: "a draft", savedContent: "" });
+    const empty = pane.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, "", { background: true });
+    flush();
+    const h = paneGestureHarness(paneManager, pane, [file, draft, empty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("deny");
+    await running;
+    flush();
+
+    expect(pane.tabs.reopenClosedTab()).toMatchObject({ id: draft, editorContent: "a draft" });
+    expect(pane.tabs.reopenClosedTab()?.id).toBe(file);
+    expect(pane.tabs.reopenClosedTab()).toBeUndefined();
   });
 });
 

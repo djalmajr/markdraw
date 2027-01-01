@@ -152,13 +152,14 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       await nav.getByText("notes.md").doubleTap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
-      // Pane 2, active after the split: a new draft from the command palette.
+      // Pane 2, active after the split (it opens with notes.md too,
+      // MRK-207): a new draft from the command palette.
       await screen.getByRole("button", /split editor/i).tap();
       await expect
         .poll(() => readPanes(tauri), { timeout: 10_000 })
         .toEqual([
           { active: false, tabs: ["notes.md"], editor: null },
-          { active: true, tabs: [], editor: null },
+          { active: true, tabs: ["notes.md"], editor: null },
         ]);
       await nav.press("Control+Shift+p");
       const palette = screen.getByPlaceholder("Type a command…");
@@ -173,18 +174,19 @@ describe("quit with an unsaved draft (MRK-150)", () => {
           timeout: 10_000,
         })
         .toBe("");
-      const draftName = (await readPanes(tauri))[1]!.tabs[0]!;
+      const draftName = (await readPanes(tauri))[1]!.tabs[1]!;
       expect(draftName).toMatch(/^Untitled-\d+\.md$/);
 
-      // The first textbox is the sidebar filter and pane 1's editor is hidden, so
-      // the second one is the draft's; the read by pane below proves it.
+      // The first textbox is the sidebar filter and the two notes.md tabs are
+      // in Preview (their editors are hidden), so the second one is the
+      // draft's; the read by pane below proves it.
       await screen.getByRole("textbox").nth(1).pressSequentially(DRAFT_TEXT);
 
       // Click inside pane 1: the draft is now in the inactive pane.
       await screen.getByRole("heading", "Sample notes").tap();
       const beforeClose: PaneState[] = [
         { active: true, tabs: ["notes.md"], editor: null },
-        { active: false, tabs: [draftName], editor: DRAFT_TEXT },
+        { active: false, tabs: ["notes.md", draftName], editor: DRAFT_TEXT },
       ];
       await expect
         .poll(() => readPanes(tauri), { timeout: 10_000 })

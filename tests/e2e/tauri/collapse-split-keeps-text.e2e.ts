@@ -84,7 +84,7 @@ const TYPED = "mrk161";
 const PANE_ONE = { tabs: ["notes.md"], editor: null };
 
 /** Pane 1 shows a saved file in Preview (its editor is hidden); pane 2 is
- *  open, empty and active. */
+ *  open with the same document (MRK-207), also in Preview, and active. */
 async function openSplit(
   screen: TauriTestFixtures["screen"],
   tauri: TauriFixtures["tauri"],
@@ -96,7 +96,7 @@ async function openSplit(
     .poll(() => readPanes(tauri), { timeout: 10_000 })
     .toEqual([
       { active: false, ...PANE_ONE },
-      { active: true, tabs: [], editor: null },
+      { active: true, ...PANE_ONE },
     ]);
 }
 
@@ -171,7 +171,7 @@ describe("collapse the split with unsaved text (MRK-161)", () => {
           timeout: 10_000,
         })
         .toBe("");
-      const draftName = (await readPanes(tauri))[1]!.tabs[0]!;
+      const draftName = (await readPanes(tauri))[1]!.tabs[1]!;
       expect(draftName).toMatch(/^Untitled-\d+\.md$/);
       await editor(screen).pressSequentially(TYPED);
       await expect
