@@ -301,6 +301,23 @@ describe("AiPanel", () => {
     expect(store.messages().map((m) => m.content)).toEqual(["q1 edited", "reply"]);
   });
 
+  it("leaves the Enter and Escape of an input method to the word, and sends on the next Enter (MRK-245)", async () => {
+    const store = readyStore("hello there");
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    fire.input(textarea, { target: { value: "かきかけの質問" } });
+    // The Enter that closes a composed word must not send half a text, and
+    // the Escape of a candidate window must not take the draft away.
+    fire.keyDown(textarea, { key: "Enter", isComposing: true });
+    fire.keyDown(textarea, { key: "Process", keyCode: 229 });
+    fire.keyDown(textarea, { key: "Escape", isComposing: true });
+    flush();
+    expect(store.messages()).toHaveLength(0);
+    expect(textarea.value).toBe("かきかけの質問");
+    fire.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(store.messages()[0]?.content).toBe("かきかけの質問"));
+  });
+
   it("fills the composer from an empty-state suggestion without sending", () => {
     const store = readyStore();
     // MRK-105: one document in context, so the document suggestions render.

@@ -13,6 +13,7 @@ import {
   type SearchState,
 } from "../composables/create-search-state.ts";
 import { findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 export type { SearchOptions } from "../composables/create-search-state.ts";
 
@@ -416,7 +417,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
 
   function handleKeyDown(e: KeyboardEvent) {
     // The key belongs to the text being composed, or a layer on top took it.
-    if (e.isComposing || e.defaultPrevented) return;
+    if (isInputMethodKey(e) || e.defaultPrevented) return;
     if (e.key === "Escape") {
       // "Add to chat", an enlarged image or a diagram is over the bar: it is its key.
       if (findInApp(document, '.selection-popover, [aria-modal="true"]')) return;

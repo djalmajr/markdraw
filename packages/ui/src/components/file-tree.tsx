@@ -1,5 +1,6 @@
 import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, onSettled, untrack, flush } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import {
@@ -1441,7 +1442,7 @@ export function FileTree(props: FileTreeProps) {
   /** From the filter to the list (MRK-423): ArrowDown goes to the first row
    *  found, and Enter opens it when it is a file. */
   function onFilterKeys(e: KeyboardEvent): void {
-    if (e.isComposing || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    if (isInputMethodKey(e) || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     const opens = e.key === "Enter" && isFiltering();
     if (e.key !== "ArrowDown" && !opens) return;
     const row = firstFoundRow();
@@ -1682,7 +1683,7 @@ export function FileTree(props: FileTreeProps) {
             ref={filterRef}
             onInput={(e) => setFilterText(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
+              if (e.key === "Escape" && !isInputMethodKey(e)) {
                 setFilterText("");
                 e.currentTarget.blur();
               }

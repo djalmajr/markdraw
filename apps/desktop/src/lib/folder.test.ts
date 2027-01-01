@@ -3493,7 +3493,7 @@ describe("MRK-170 — Save only writes text the person edited", () => {
           return "confirm";
         },
       });
-      return { actions, folder, loader, pane: paneManager.activePane() };
+      return { actions, folder, loader, pane: paneManager.activePane(), state };
     });
     await app.folder.openFolderPath("/a");
     await settle();
@@ -3565,6 +3565,34 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     read.resolve();
     await settle();
     expect(app.pane.editorContent()).toBe("plain text");
+  });
+
+  it("MRK-245 — a name that only changes its capitals keeps the dirty tab and one line in the tree", async () => {
+    const app = await openApp();
+    const rows: string[][] = [];
+    (app.state as unknown as {
+      updateRootEntries: (rootId: string, entries: FSEntry[]) => void;
+    }).updateRootEntries = (_rootId, entries) => {
+      rows.push(entries.map((entry) => entry.name));
+    };
+    await open(app, "notes.md");
+    type(app, "text of the notes, still being written");
+    expect(app.pane.savedContent()).toBe("text of the notes");
+
+    await rename(app, "notes.md", "Notes.md");
+
+    // The tab follows the new name and keeps what was typed: the rename does
+    // not reload the file over the words of the person, and the tab stays dirty.
+    expect(app.pane.selectedFile()?.path).toBe("Notes.md");
+    expect(app.pane.editorContent()).toBe("text of the notes, still being written");
+    expect(app.pane.savedContent()).toBe("text of the notes");
+    // One note on the disk, one line for it in the tree: the old name left.
+    expect(disk.has("/a/notes.md")).toBe(false);
+    expect(disk.get("/a/Notes.md")).toBe("text of the notes");
+    expect(fileMoves).toEqual([["/a/notes.md", "/a/Notes.md"]]);
+    const last = rows.at(-1);
+    expect(last).toContain("Notes.md");
+    expect(last).not.toContain("notes.md");
   });
 
   for (const error of ["stream did not contain valid UTF-8", "Permission denied (os error 13)"]) {
@@ -3693,7 +3721,7 @@ it("the MRK-170 rules hold with the build of Solid the app runs", () => {
   const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
   if (result.exitCode !== 0) console.log(output);
   expect(result.exitCode).toBe(0);
-  expect(output).toContain(" 24 pass");
+  expect(output).toContain(" 25 pass");
   expect(output).toContain(" 0 fail");
 }, 60_000);
 

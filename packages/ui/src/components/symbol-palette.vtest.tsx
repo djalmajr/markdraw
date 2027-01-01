@@ -69,6 +69,29 @@ describe("SymbolPalette", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("leaves the keys of an input method to the word being written, and takes the next ones (MRK-245)", () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(() => (
+      <SymbolPalette open headings={HEADINGS} onSelect={onSelect} onClose={onClose} />
+    ));
+    const input = screen.getByPlaceholderText(/Type a heading/i) as HTMLInputElement;
+    // Enter, ArrowDown and Escape mid composition, and WebKit's last key after
+    // it (isComposing already false, keyCode 229): none may move the palette.
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // The next Enter is the person's, and the list never moved under the word.
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0]![0]).toEqual(HEADINGS[0]);
+  });
+
   it("each row indents by level (visual hierarchy)", () => {
     // Level 1 → 0px, level 2 → 16px, level 3 → 32px. The palette uses
     // inline `padding-left` on the name span — read it back.

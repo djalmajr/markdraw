@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { createPaletteFocus, keepTabInside, panelTabStops } from "./palette-focus.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -128,6 +129,7 @@ export function Palette<T>(props: PaletteProps<T>) {
   );
 
   function handleKeyDown(event: KeyboardEvent) {
+    if (isInputMethodKey(event)) return;
     const length = filtered().length;
     switch (event.key) {
       case "Escape":

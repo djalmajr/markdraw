@@ -168,6 +168,25 @@ describe("PromptInput", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves the Enter of an input method to the word being composed (MRK-245)", () => {
+    const onSubmit = vi.fn();
+    const screen = render(() => (
+      <div class="style-mira">
+        <PromptInput onSubmit={onSubmit} />
+      </div>
+    ));
+    const area = screen.getByPlaceholderText("Ask the agent to change your code...");
+    fireEvent.input(area, { target: { value: "かきかけ" } });
+    flush();
+    fireEvent.keyDown(area, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(area, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.keyDown(area, { key: "Enter", shiftKey: false });
+    flush();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("reports selected files through onFilesSelected (mutant: call removed)", () => {
     const onFilesSelected = vi.fn();
     const screen = render(() => (

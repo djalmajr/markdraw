@@ -531,6 +531,18 @@ describe("Escape closes the bar of the preview from anywhere in the pane (MRK-77
     expect([composed("Escape", true), composed("Enter", true)]).toEqual([false, false]);
     expect([isOpen(view), view.state.editorSearchOpen()]).toEqual([true, true]);
     expect([counter("preview"), counter("editor")]).toEqual(["1/3", "1/3"]);
+    // WebKit sends the last key after the composition ended: isComposing is
+    // false there, and only keyCode 229 says whose key it is (MRK-245).
+    const ended = (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      Object.defineProperty(event, "keyCode", { value: 229 });
+      target().dispatchEvent(event);
+      flush();
+      return event.defaultPrevented;
+    };
+    expect([ended("Escape"), ended("Enter")]).toEqual([false, false]);
+    expect([isOpen(view), view.state.editorSearchOpen()]).toEqual([true, true]);
+    expect([counter("preview"), counter("editor")]).toEqual(["1/3", "1/3"]);
     // The composition ended: the key is of the bar again.
     expect(composed("Escape", false)).toBe(true);
     expect([isOpen(view), view.state.editorSearchOpen()].filter(Boolean)).toHaveLength(1);

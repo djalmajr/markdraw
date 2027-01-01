@@ -25,6 +25,7 @@ import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
 import type { MenuController } from "@ui-sdk/solid/menu";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
@@ -716,6 +717,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     // Block bubbling so the parent FileTree keyboard handler doesn't
     // consume Arrow/Home/End/etc. while editing.
     e.stopPropagation();
+    if (isInputMethodKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       commitRename();

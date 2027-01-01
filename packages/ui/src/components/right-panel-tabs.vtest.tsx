@@ -377,6 +377,26 @@ describe("RightPanelTabs — inline rename", () => {
     flush();
     expect(onRenameChat).toHaveBeenCalledWith("s1", "Renamed");
   });
+
+  it("the Enter and Escape of an input method do not end the rename of a tab, the next Enter does (MRK-245)", () => {
+    const onRenameChat = vi.fn();
+    const { baseElement } = render(() => <RightPanelTabs {...baseProps({ onRenameChat })} />);
+    fireEvent.dblClick(baseElement.querySelector('[data-rp-tab="chat:s1"]')!);
+    flush();
+    const input = baseElement.querySelector(".rp-tab-rename") as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "名前" } });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(input, { key: "Process", keyCode: 229 });
+    flush();
+    expect(onRenameChat).not.toHaveBeenCalled();
+    // The rename is still open: the field holds the word being written.
+    expect(baseElement.querySelector(".rp-tab-rename")).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onRenameChat).toHaveBeenCalledWith("s1", "名前");
+  });
 });
 
 describe("RightPanelTabs — actions", () => {

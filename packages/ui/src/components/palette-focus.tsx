@@ -1,6 +1,7 @@
 import { createEffect, onCleanup } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
+import { isInputMethodKey } from "../lib/input-method.ts";
 
 /** The palettes and the help: what holds the keyboard over the page. */
 const PANEL = ".quick-open-backdrop, .shortcuts-help-backdrop";
@@ -147,7 +148,7 @@ export function keepTabInside(
   container: Element | null | undefined,
   stops?: HTMLElement[],
 ): void {
-  if (event.key !== "Tab" || !container || event.isComposing) return;
+  if (event.key !== "Tab" || !container || isInputMethodKey(event)) return;
   const active = document.activeElement;
   let ring: HTMLElement[];
   let at: number;
