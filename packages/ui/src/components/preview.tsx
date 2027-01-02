@@ -45,6 +45,15 @@ import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
 import { clickedLink, decoded, findInDocument, followLabel, isExternalLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { createMediaScope, type ResolveMedia } from "../lib/document-media.ts";
+import {
+  encodePreviewImageDrag,
+  IMAGE_DRAG_TYPE,
+  isAppAddress,
+  imageDocumentKind,
+  isDocumentAddress,
+  isWebAddress,
+  previewImageDragText,
+} from "../lib/image-drag.ts";
 import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import type { ImageSize, ImageSizes } from "../composables/create-pane-store.ts";
@@ -464,6 +473,11 @@ function setupMermaidBlocks(
   return { renderer, ready: renderer.whenInitialDone() };
 }
 
+/** The address of each image as the document has it, before
+ *  `rewriteImageSources` changes it to one the app can load. A drag
+ *  starts from this one, never from `asset:` or `blob:`. */
+const originalImageSrc = new WeakMap<HTMLImageElement, string>();
+
 /**
  * Walk all `<img>` elements in `container` and rewrite their `src` using the
  * provided `resolve` callback. Used to make relative image paths in the
@@ -483,10 +497,89 @@ function rewriteImageSources(
   for (const img of container.querySelectorAll("img")) {
     const src = img.getAttribute("src");
     if (!src) continue;
+    if (!isAppAddress(src)) originalImageSrc.set(img, src);
     const address = resolve(src);
     if (address instanceof Promise) address.then((ready) => show(img, ready), () => {});
     else show(img, address);
   }
+}
+
+function escapeDragAttribute(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+}
+
+const imageDragContainers = new WeakSet<HTMLElement>();
+
+/** One listener on the container, for every image it holds: a drag that
+ *  starts on the image, or on a link around it, carries the image as the
+ *  document has it, in every type — the editor's own type, and the text
+ *  the chat and other programs get. An address that only the app knows
+ *  (`asset:`, `blob:`, one that did not load) puts nothing in the drag.
+ *  A drag that starts on text selected with images in it keeps the other
+ *  types as the browser puts them, but its `text/html` gets the addresses
+ *  of the document, never the ones of the app. */
+function bindImageDrag(
+  container: HTMLElement,
+  source: () => { sourcePath: string | null; sourceRootId: string | null; sourceTabId: string | null },
+): void {
+  if (imageDragContainers.has(container)) return;
+  imageDragContainers.add(container);
+  container.addEventListener("dragstart", (event) => {
+    const dataTransfer = event.dataTransfer;
+    if (!dataTransfer) return;
+    const target = event.target as Element | null;
+    const img = target?.closest?.("img")
+      ?? (target?.tagName === "A" ? target.querySelector("img") : null);
+    if (img && container.contains(img)) {
+      const address = originalImageSrc.get(img as HTMLImageElement) ?? img.getAttribute("src") ?? "";
+      if (!isWebAddress(address) && !isDocumentAddress(address)) {
+        dataTransfer.setData(IMAGE_DRAG_TYPE, "");
+        dataTransfer.setData("text/plain", "");
+        dataTransfer.setData("text/uri-list", "");
+        dataTransfer.setData("text/html", "");
+        return;
+      }
+      const { sourcePath, sourceRootId, sourceTabId } = source();
+      const payload = {
+        address,
+        alt: img.alt ?? "",
+        sourcePath,
+        sourceRootId,
+        sourceTabId,
+        kind: imageDocumentKind(sourcePath),
+      };
+      dataTransfer.setData(IMAGE_DRAG_TYPE, encodePreviewImageDrag(payload));
+      dataTransfer.setData("text/plain", previewImageDragText(payload));
+      dataTransfer.setData("text/uri-list", isWebAddress(address) ? address : "");
+      dataTransfer.setData(
+        "text/html",
+        `<img src="${escapeDragAttribute(address)}" alt="${escapeDragAttribute(payload.alt)}">`,
+      );
+      return;
+    }
+    rewriteSelectionHtml(dataTransfer, container);
+  });
+}
+
+/** The HTML of a selection, where the images have the addresses of the document. What
+ *  has no other address than the one of the app (a sound, a video) has none. */
+function rewriteSelectionHtml(dataTransfer: DataTransfer, container: HTMLElement): void {
+  const selection = window.getSelection?.();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const copy = document.createElement("div");
+  copy.append(range.cloneContents());
+  const loaded = [...copy.querySelectorAll("[src], [poster]")];
+  if (loaded.length === 0) return;
+  const shown = [...container.querySelectorAll("img")].filter((img) => range.intersectsNode(img));
+  copy.querySelectorAll("img").forEach((img, i) => {
+    const original = shown[i] && originalImageSrc.get(shown[i]);
+    if (original) img.setAttribute("src", original);
+  });
+  for (const element of loaded) {
+    for (const name of ["src", "poster"]) if (isAppAddress(element.getAttribute(name) ?? "")) element.removeAttribute(name);
+  }
+  dataTransfer.setData("text/html", copy.innerHTML);
 }
 
 /** Which image of the document each one is, for `ImageSizes`. */
@@ -2080,6 +2173,11 @@ export function Preview(props: PreviewProps) {
     }
     giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
+    bindImageDrag(container, () => ({
+      sourcePath: untrack(() => props.currentFilePath),
+      sourceRootId: untrack(() => props.currentRootId) ?? null,
+      sourceTabId: untrack(() => props.currentTabId) ?? null,
+    }));
 
     if (isNewDocument) {
       // A detached buffer keeps unhighlighted code out of the first paint.

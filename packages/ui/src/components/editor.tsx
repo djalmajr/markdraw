@@ -23,6 +23,13 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
+import {
+  decodePreviewImageDrag,
+  formatImageText,
+  IMAGE_DRAG_TYPE,
+  imageAddressForDrop,
+  imageDocumentKind,
+} from "../lib/image-drag.ts";
 import { closestInApp } from "../lib/app-elements.ts";
 import { isInputMethodKey } from "../lib/input-method.ts";
 import { onEscapeLeft } from "./selection-popover.tsx";
@@ -143,6 +150,12 @@ interface EditorProps {
   onSelectionPopover?: (
     info: { from: number; to: number; text: string; left: number; bottom: number } | null,
   ) => void;
+  /** The document's path from its open folder, and that folder's id. A
+   *  drop of an image from another document is written as the relative
+   *  path only when both are given and the folder is the same open one;
+   *  without them, such a drop writes nothing. */
+  documentPath?: string | null;
+  documentRootId?: string | null;
 }
 
 /** Imperative editor handle for the AI surfaces (DJA-13/14). `replaceRange`
@@ -561,6 +574,49 @@ export function Editor(props: EditorProps) {
             });
           }
         }
+      }),
+      // An image dragged from the preview is written as the document has
+      // it, in the language of this document. Without the preview's type
+      // the drop is left to CodeMirror: text, links and files from outside.
+      EditorView.domEventHandlers({
+        dragover: (event) => {
+          if (!event.dataTransfer?.types.includes(IMAGE_DRAG_TYPE)) return false;
+          event.preventDefault();
+          return true;
+        },
+        drop: (event, view) => {
+          const dataTransfer = event.dataTransfer;
+          if (!dataTransfer?.types.includes(IMAGE_DRAG_TYPE)) return false;
+          event.preventDefault();
+          const payload = decodePreviewImageDrag(dataTransfer.getData(IMAGE_DRAG_TYPE));
+          if (!payload || view.state.readOnly) return true;
+          const kind = imageDocumentKind(props.fileName);
+          const address = imageAddressForDrop(payload, {
+            kind,
+            fileName: props.fileName,
+            documentPath: props.documentPath,
+            documentRootId: props.documentRootId,
+            documentKey: props.documentKey,
+            docText: view.state.doc.toString(),
+          });
+          if (address === null) return true;
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+            ?? view.state.selection.main.head;
+          const line = view.state.doc.lineAt(pos);
+          // In AsciiDoc the block form is only an image with nothing but empty lines
+          // around it; next to a text, or in it, the image is a part of the text.
+          const isEmpty = (n: number) => n < 1 || n > view.state.doc.lines || view.state.doc.line(n).length === 0;
+          const isAlone = [line.number - 1, line.number, line.number + 1].every(isEmpty);
+          const insert = formatImageText(kind, address, payload.alt, isAlone ? "block" : "inline");
+          // One change, one undo step, and the cursor after the image.
+          view.dispatch({
+            changes: { from: pos, to: pos, insert },
+            selection: { anchor: pos + insert.length },
+            userEvent: "input.drop",
+          });
+          view.focus();
+          return true;
+        },
       }),
     ];
   }
