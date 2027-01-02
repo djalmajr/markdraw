@@ -813,7 +813,7 @@ describe("AiPanel", () => {
         tools={[{ toolCallId: "t1", toolName: "app__read_active_doc", source: "app", status: "done" }]}
       />
     ));
-    expect(baseElement.textContent).toContain("Ran Active document");
+    expect(baseElement.textContent).toContain("Read the active document");
     expect(baseElement.textContent).not.toContain("app__");
     // The "· app" source suffix is hidden for a call without the mark of the app
     // (kept by an older version).
@@ -839,7 +839,7 @@ describe("AiPanel", () => {
     ));
 
     expect(baseElement.textContent).toContain(
-      "Running output/playwright/mermaid-example.md",
+      "Creating output/playwright/mermaid-example.md",
     );
   });
 
@@ -1310,7 +1310,7 @@ describe("AiPanel", () => {
         providerLabel="Mock"
       />
     ));
-    expect(baseElement.textContent).toContain("Ran File");
+    expect(baseElement.textContent).toContain("Read a file");
     const trigger = baseElement.querySelector(
       '[data-slot="trace-collapsible-trigger"]',
     ) as HTMLButtonElement;

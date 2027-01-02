@@ -1310,12 +1310,9 @@ export function App() {
   /** Apply an AI-proposed find→replace edit optimistically and overlay a
    *  Cursor-style inline diff the user can Keep/Undo. Resolves immediately to a
    *  short status the model sees (the review happens after, in the editor). */
-  function proposeAiEdit(edit: { find: string; replace: string }): Promise<string> {
+  async function proposeAiEdit(edit: { find: string; replace: string }) {
     const api = activeEditorApi();
-    if (!api) {
-      return Promise.resolve("No active editor is available to apply the edit.");
-    }
-    return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
+    return api ? state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)) : null;
   }
 
   // Two reads can answer in another order than they were asked: the last one is right.

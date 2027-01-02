@@ -58,8 +58,13 @@ const defaultLabels: ToolLabels = {
 export interface ToolProps {
   state: ToolState
   /** The tool's target as the caller wants it read after the verb, e.g. the
-   *  command (`git status --short`). The verb comes from `labels`. */
+   *  command (`git status --short`). The verb comes from `labels`, unless
+   *  `verb` is given. */
   title: string
+  /** The verb for this call, already chosen by the caller (e.g. "Read").
+   *  When given it replaces the `labels` verb for every state, so the line
+   *  reads the same as a step of a list for the same call. */
+  verb?: string
   output?: string
   errorText?: string
   /** Only for `approval-responded`: whether the person approved. */
@@ -97,6 +102,7 @@ export function Tool(props: ToolProps): JSX.Element {
     props.state === "output-available" || props.state === "output-error"
   const failed = (): boolean => props.state === "output-error"
   const lineTitle = (): string => {
+    if (props.verb !== undefined) return withTarget(props.verb, props.title)
     switch (props.state) {
       case "output-available":
         return withTarget(labels().ran, props.title)
