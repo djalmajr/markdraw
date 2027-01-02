@@ -3,7 +3,8 @@
 // to the disk, and only to it: the answer decides whether the writes wait for each other.
 // The queue here is the real one; the disk is in memory.
 import { describe, expect, test } from "bun:test";
-import { createDrawingFiles } from "./drawing-files.ts";
+import { createDrawingFiles, createSceneMarks } from "./drawing-files.ts";
+import { isSameScene, joinDrawings } from "./drawing-join.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 
 const UPPER = "/a/Plan.excalidraw";
@@ -902,5 +903,41 @@ describe("amendment E1 to E12: what to correct before the review", () => {
     await wait(700);
     expect([idsOf(MAIN)!.sort(), queue.isHeld(LINK)]).toEqual([["b", "host", "one"], false]);
     main.close(); link.close();
+  });
+});
+
+describe("the settings of a drawing (MRK-309)", () => {
+  const drawing = (appState: Record<string, unknown>, ...ids: string[]) =>
+    JSON.stringify({ type: "excalidraw", elements: ids.map((id) => ({ id })), appState, files: {} });
+  const told = { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false };
+
+  test("what the page fills in is no choice of the person: the grid of the other program stays", () => {
+    for (const before of [{}, { gridSize: null }, { gridSize: "20" }]) {
+      const theirs = drawing({ gridSize: 40, gridModeEnabled: true }, "a", "theirs");
+      const { scene } = joinDrawings(drawing(before, "a"), drawing(told, "a", "mine"), theirs);
+      expect(JSON.parse(scene).appState).toEqual({ ...told, gridSize: 40, gridModeEnabled: true });
+      const chosen = joinDrawings(drawing(before, "a"), drawing({ ...told, gridSize: 10 }, "a"), theirs);
+      expect(JSON.parse(chosen.scene).appState.gridSize).toBe(10);
+    }
+  });
+
+  test("a file with no grid, or one that no canvas can have, shows the same as the default one", () => {
+    for (const other of [{}, { gridSize: null }, { gridStep: "5" }, { gridModeEnabled: 1 }]) {
+      expect(isSameScene(drawing(told, "a"), drawing(other, "a"))).toBe(true);
+    }
+    for (const other of [{ gridSize: 40 }, { gridStep: 8 }, { gridModeEnabled: true }]) {
+      expect(isSameScene(drawing(told, "a"), drawing(other, "a"))).toBe(false);
+    }
+  });
+
+  test("a grid that the person chose before the page took the new scene is no repeat", () => {
+    const marks = createSceneMarks<string>();
+    const first = marks.give({ elements: [] }, "first").files;
+    const read = (appState: Record<string, unknown>) => marks.read({ elements: [], appState, files: first });
+    expect(read(told).of).toBe("last");
+    marks.give({ elements: [] }, "second");
+    expect(read(told).of).toBe("repeat");
+    expect(read({ ...told, gridModeEnabled: true })).toMatchObject({ of: "older", board: "first" });
+    expect(read({ ...told, gridModeEnabled: true }).of).toBe("repeat");
   });
 });

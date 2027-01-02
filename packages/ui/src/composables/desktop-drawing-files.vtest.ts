@@ -343,7 +343,7 @@ describe("a drawing with fields left empty opens and can be edited", () => {
 });
 
 /** One frame whose path and reload token the test changes. */
-function frame() {
+function frame(onEdit?: () => void) {
   const [path, setPath] = createSignal("/a/one.excalidraw");
   const [token, setToken] = createSignal(0);
   const [suppressed, setSuppressed] = createSignal(false);
@@ -353,6 +353,7 @@ function frame() {
     get filePath() { return path(); },
     get reloadToken() { return token(); },
     get suppressSave() { return suppressed(); },
+    onEdit,
     onFrameApi: (key, api) => { apis.set(key, api); },
   }), host);
   disposers.push(dispose);
@@ -522,6 +523,113 @@ describe("a read that ends late", () => {
     await tell(t.guest(), scene("generated", "drawn"));
     await written();
     expect(onDisk("/a/one.excalidraw")).toEqual(["generated", "drawn"]);
+  });
+});
+
+describe("who wrote a scene, and what a report takes", () => {
+  const fromOf = (t: ReturnType<typeof frame>) => (t.guest().drawingData as Scene | undefined)?.from;
+
+  it("opening is from the disk, and a reload token is from the assistant", async () => {
+    const t = frame();
+    await settle();
+    expect(fromOf(t)).toBe("disk");
+    disk.set("/a/one.excalidraw", text("generated"));
+    t.setToken(1);
+    await settle();
+    expect([t.shapes(), fromOf(t)]).toEqual([["generated"], "assistant"]);
+    disk.set("/a/one.excalidraw", text("theirs"));
+    t.setToken(2);
+    await settle();
+    expect(fromOf(t)).toBe("assistant");
+  });
+
+  it("a report is dropped while the file is being read, and while the canvas has the scene before it", async () => {
+    const late = gate();
+    before = (command, path) => (command === "read_file" && path === "/a/one.excalidraw" ? late.promise : undefined);
+    const t = frame();
+    await settle();
+    const { save } = t.guest();
+    expect(await save(scene("early"))).toEqual({ ok: true, dropped: true });
+    late.open();
+    before = () => {};
+    await settle();
+    const first = (t.guest().drawingData as Scene).files;
+    expect(await save({ ...scene("one", "mine"), files: first })).toEqual({ ok: true, dropped: false });
+
+    // The assistant writes, and the page tells more of the board that it still has: the
+    // new scene has none of it, and the same again is no more in it than before.
+    disk.set("/a/one.excalidraw", text("generated"));
+    t.setToken(1);
+    await settle();
+    const more = { ...scene("one", "mine", "more"), files: first };
+    expect(await save(more)).toEqual({ ok: true, dropped: true });
+    expect(await save(more)).toEqual({ ok: true, dropped: true });
+    const second = (t.guest().drawingData as Scene).files;
+    expect(await save({ ...scene("generated", "more"), files: second })).toEqual({ ok: true, dropped: false });
+  });
+
+  it("a report while the assistant writes the file is dropped", async () => {
+    const t = frame();
+    await settle();
+    t.setSuppressed(true);
+    await settle();
+    expect(await t.guest().save(scene("one", "held"))).toEqual({ ok: true, dropped: true });
+    t.setSuppressed(false);
+    await settle();
+    expect(await t.guest().save(scene("one", "held"))).toEqual({ ok: true, dropped: false });
+  });
+
+  it("a diagram told with `by` does not make the tab the person's, and a stroke in its window does", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    const guest = t.guest();
+    const gateDraw = gate();
+    Object.assign(guest, {
+      applyMermaid: async () => {
+        // The person draws while the assistant draws.
+        await gateDraw.promise;
+        await guest.save({ ...scene("one", "mine"), by: "person" });
+        await guest.save({ ...scene("one", "mine", "diagram"), by: "assistant" });
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    const work = t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await pass(5);
+    gateDraw.open();
+    await work;
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([1, ["one", "mine", "diagram"]]);
+  });
+
+  it("a diagram alone, told with `by`, does not make the tab the person's", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    Object.assign(t.guest(), {
+      applyMermaid: async () => {
+        await t.guest().save({ ...scene("one", "diagram"), by: "assistant" });
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    await t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([0, ["one", "diagram"]]);
+  });
+
+  it("with no `by` ever seen, a diagram still does not make the tab the person's", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    Object.assign(t.guest(), {
+      applyMermaid: async () => {
+        await t.guest().save(scene("one", "diagram"));
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    await t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([0, ["one", "diagram"]]);
   });
 });
 
@@ -1110,7 +1218,7 @@ describe("what stays as it was", () => {
     }), host));
     await settle();
     const guest = host.querySelector("z-frame") as unknown as Guest;
-    expect(guest.drawingData).toEqual({ ...scene("draft"), files: MARKED });
+    expect(guest.drawingData).toEqual({ ...scene("draft"), files: MARKED, from: "disk" });
     await guest.save(scene("draft", "drawn"));
     await written();
     expect(onScene.mock.calls).toEqual([[scene("draft", "drawn")]]);
@@ -1181,13 +1289,13 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         clearTimeout(timer);
         timer = setTimeout(page.tell, 80);
       },
-      /** Of the settings, it tells the background only, and always with the shapes. */
+      /** Of the settings, it tells them all, and always with the shapes. */
       tell() {
-        const { viewBackgroundColor } = page.appState;
+        const { viewBackgroundColor, gridSize, gridStep, gridModeEnabled } = page.appState;
         clearTimeout(timer);
         sent.push({ at: Date.now(), before: told });
         told = page.ids();
-        void save({ elements: page.canvas, appState: { viewBackgroundColor }, files: page.pictures });
+        void save({ elements: page.canvas, appState: { viewBackgroundColor, gridSize, gridStep, gridModeEnabled }, files: page.pictures });
       },
       /** The canvas takes a scene. What the person drew in the last 300 ms stays on top of
        *  it, and is told again (`applyWaiting` and `mergeScene` of the page). */
@@ -1506,11 +1614,11 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     }));
     await written();
     expect(page.given.map(({ appState }) => appState)).toEqual([settings]);
-    // A file with none of them does not turn the grid off. The next stroke writes the
-    // background of the board, which must not be the one of the older file.
+    // The next stroke writes the settings of the board: with none in the file, they must
+    // not be the ones of the older file.
     outside(text("plain"));
     await written();
-    expect(page.settings()).toEqual({ ...settings, viewBackgroundColor: "#ffffff" });
+    expect(page.settings()).toEqual({ viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false });
   });
 
   it("a background that the person chose, with no stroke, is an edit and gets to the file; the one of the file is not", async () => {
@@ -1529,7 +1637,50 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     page.appState.viewBackgroundColor = "#a5d8ff";
     page.tell();
     await written();
-    expect([onEdit.mock.calls.length, onDisk(PATH), (JSON.parse(disk.get(PATH)!) as Scene).appState]).toEqual([1, ["theirs"], { viewBackgroundColor: "#a5d8ff" }]);
+    expect([onEdit.mock.calls.length, onDisk(PATH), (JSON.parse(disk.get(PATH)!) as Scene).appState]).toEqual([1, ["theirs"], { viewBackgroundColor: "#a5d8ff", gridSize: 20, gridStep: 5, gridModeEnabled: false }]);
+  });
+
+  it("the grid alone, with nothing drawn, is an edit and gets to the file", async () => {
+    const onEdit = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    disposers.push(render(() => createComponent(ExcalidrawFrame, { filePath: PATH, onEdit }), host));
+    await settle();
+    const page = pageOf(host.querySelector("z-frame") as unknown as Guest);
+    page.appState.gridModeEnabled = true;
+    page.tell();
+    await written();
+    expect([onEdit.mock.calls.length, onDisk(PATH), (JSON.parse(disk.get(PATH)!) as Scene).appState]).toEqual([1, ["one"], { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: true }]);
+  });
+
+  it("the grid of another program", async () => {
+    const withGrid = (id: string, appState: Record<string, unknown>) => JSON.stringify({ ...scene(id), appState });
+    const { page } = await opened();
+    const grid = () => {
+      const { gridSize, gridStep, gridModeEnabled } = (JSON.parse(disk.get(PATH)!) as Scene).appState!;
+      return [gridSize, gridStep, gridModeEnabled];
+    };
+    // It goes on the canvas, and stays with the next stroke.
+    outside(withGrid("theirs", { gridSize: 40, gridModeEnabled: true }));
+    await written();
+    page.stroke("mine");
+    await written();
+    expect([onDisk(PATH), grid()]).toEqual([["theirs", "mine"], [40, 5, true]]);
+    // A file with none has the one of a new canvas, and not the one of before.
+    outside(withGrid("none", {}));
+    await written();
+    page.stroke("last");
+    await written();
+    expect([onDisk(PATH), grid()]).toEqual([["none", "last"], [20, 5, false]]);
+  });
+
+  it("a drawing that was only opened is never written, whatever its grid has", async () => {
+    for (const grid of [{ gridSize: null }, { gridSize: "40" }, { gridStep: "5" }, { gridModeEnabled: 1 }, {}] as const) {
+      const t = await app();
+      disk.set(PATH, JSON.stringify({ ...scene("one"), appState: grid }));
+      await t.open(one);
+      await written();
+      expect([disk.get(PATH), writes()]).toEqual([JSON.stringify({ ...scene("one"), appState: grid }), []]);
+    }
   });
 
   describe("a setting that the person chose, and that is not in the file, stays", () => {
@@ -1549,7 +1700,8 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         expect([page.ids(), page.appState.viewBackgroundColor]).toEqual([["again"], "#a5d8ff"]);
         page.stroke("mine");
         await written();
-        expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["again", "mine"], { ...theirs, viewBackgroundColor: "#a5d8ff" }, false]);
+        // The page tells the grid too: what the file did not have comes as the one of the canvas.
+        expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["again", "mine"], { viewBackgroundColor: "#a5d8ff", gridSize: "gridSize" in theirs ? theirs.gridSize : 20, gridStep: 5, gridModeEnabled: false }, false]);
         // It is saved now: from here on it is a setting like the others of the file.
         outside(withSettings("later", { viewBackgroundColor: "#b2f2bb" }));
         await written();
@@ -1567,7 +1719,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       // The scene had no background, so the page tells its own: that is news for the file.
       page.tell();
       await written();
-      expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["theirs"], { viewBackgroundColor: "#a5d8ff" }, false]);
+      expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["theirs"], { viewBackgroundColor: "#a5d8ff", gridSize: 20, gridStep: 5, gridModeEnabled: false }, false]);
     });
 
     it("the first background again, after the board followed a file with another", async () => {
@@ -1636,7 +1788,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     expect(page.settings()).toEqual({ ...settings, viewBackgroundColor: "#b2f2bb" });
   });
 
-  it("what the assistant wrote comes with the settings of the file; the board keeps the ones that the file does not have", async () => {
+  it("what the assistant wrote comes with the settings of the file, and the ones of a new canvas for what it does not have", async () => {
     const t = frame();
     await settle();
     const page = pageOf(t.guest());
@@ -1644,7 +1796,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     disk.set(PATH, JSON.stringify({ ...scene("generated"), appState: { viewBackgroundColor: "#ffffff" } }));
     t.setToken(1);
     await written();
-    expect([page.ids(), page.settings()]).toEqual([["generated"], { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: true }]);
+    expect([page.ids(), page.settings()]).toEqual([["generated"], { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false }]);
   });
 
   describe("the page tells once more what it told: up to 1 s after a load", () => {
@@ -1684,7 +1836,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       page.appState.viewBackgroundColor = "#a5d8ff";
       page.tell();
       await written();
-      expect((JSON.parse(disk.get(PATH)!) as Scene).appState).toEqual({ viewBackgroundColor: "#a5d8ff" });
+      expect((JSON.parse(disk.get(PATH)!) as Scene).appState).toEqual({ viewBackgroundColor: "#a5d8ff", gridSize: 20, gridStep: 5, gridModeEnabled: false });
     });
   });
 
@@ -1805,8 +1957,8 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       await drawingFiles.keep(PATH);
       await written();
       expect([onDisk(PATH), page.ids(), isHeld()]).toEqual([["first", "mine", "late"], ["first", "mine", "late"], false]);
-      // The background too: the person chose none.
-      expect([fileNow().appState, page.appState.viewBackgroundColor]).toEqual([{ viewBackgroundColor: "#ffffff" }, "#ffffff"]);
+      // The background too: the person chose none. The grid is the one of the canvas.
+      expect([fileNow().appState, page.appState.viewBackgroundColor]).toEqual([{ viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false }, "#ffffff"]);
       page.stroke("next");
       await written();
       expect([onDisk(PATH), isHeld()]).toEqual([["first", "mine", "late", "next"], false]);
@@ -2014,7 +2166,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         page.appState.viewBackgroundColor = "#ffffff";
         page.tell();
         await written();
-        expect([fileNow().appState, isHeld()]).toEqual([{ viewBackgroundColor: "#ffffff" }, false]);
+        expect([fileNow().appState, isHeld()]).toEqual([{ viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false }, false]);
       });
 
       it("only a picture differs: the repeat does not take it away, and the person can", async () => {
@@ -2489,7 +2641,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expectAll([left, right], "one", "a");
       expect([writes().length, left.given.length, right.given.length]).toEqual([1, 0, 1]);
       expect(right.appState).toMatchObject({ scrollX: 40, zoom: { value: 2 }, selectedElementIds: { one: true } });
-      expect(Object.keys(right.given[0]!.appState!)).toEqual(["viewBackgroundColor"]);
+      expect(Object.keys(right.given[0]!.appState!)).toEqual(["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled"]);
       // The page repeats what it got, and nobody answers.
       right.tell();
       left.tell();

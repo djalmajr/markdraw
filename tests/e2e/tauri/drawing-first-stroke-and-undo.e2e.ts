@@ -64,11 +64,11 @@ const SHAPES_ON_SCREEN = `(async () => { ${WITH_FRAME}
   return (await host?.getScene?.())?.elements.length ?? 0;
 })()`;
 
-/** Ctrl+Z, or Ctrl+Shift+Z, with the canvas focused. */
-const press = (tauri: TauriFixtures["tauri"], key: "z" | "Z") =>
+/** Ctrl+Z, Ctrl+Shift+Z, or Ctrl+' (the grid), with the canvas focused. */
+const press = (tauri: TauriFixtures["tauri"], key: "z" | "Z" | "'") =>
   tauri.evalJs(`(() => { ${WITH_FRAME}
     const win = frame.contentWindow;
-    frame.contentDocument.querySelector('.excalidraw-container').dispatchEvent(new win.KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, code: 'KeyZ', ctrlKey: true, shiftKey: ${key === "Z"}, bubbles: true, cancelable: true }));
+    frame.contentDocument.querySelector('.excalidraw-container').dispatchEvent(new win.KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, code: ${JSON.stringify(key === "'" ? "Quote" : "KeyZ")}, ctrlKey: true, shiftKey: ${key === "Z"}, bubbles: true, cancelable: true }));
     return 'pressed';
   })()`);
 
@@ -116,6 +116,33 @@ describe("open-media-and-diagram-files: the page of the drawing", () => {
       expect(saved["x-program"]).toEqual(["kept", 1]);
       expect(saved.elements).toHaveLength(3);
       expect(text).toMatch(/^\{\n {2}"type": "excalidraw"[^]*\}\n$/);
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: the grid turned on with nothing drawn is in the file, and when it opens again (MRK-309)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, sketch }) => {
+      const open = async () => {
+        await screen.getByRole("navigation").getByText("sketch.excalidraw").doubleTap();
+        await expect(fileTabs(screen, "sketch.excalidraw")).toHaveCount(1);
+        await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 30_000 }).toBe(2);
+      };
+      const isGridOn = () => tauri.evalJs(`(async () => { ${WITH_FRAME}
+        const host = frame?.closest('z-frame') ?? frame?.getRootNode().host;
+        return String((await host?.getScene?.())?.appState.gridModeEnabled);
+      })()`);
+      await open();
+      expect(await isGridOn()).toBe("false");
+      await press(tauri, "'");
+      const saved = () => JSON.parse(readFileSync(sketch, "utf8"));
+      await expect.poll(() => saved().appState.gridModeEnabled, { timeout: 10_000 }).toBe(true);
+      expect(saved().appState).toEqual({ viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: true });
+      expect(elementIds(sketch)).toEqual(["original", "arrow"]);
+      await tauri.evalJs("setTimeout(() => location.reload(), 0); 'reloading'");
+      await expect.poll(isGridOn, { timeout: 30_000 }).toBe("true");
+      await press(tauri, "'");
+      await expect.poll(() => saved().appState.gridModeEnabled, { timeout: 10_000 }).toBe(false);
     },
   );
 
