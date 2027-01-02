@@ -353,7 +353,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       dropBrought();
     } else parkDraft(props.store);
     setInput(content);
-    joinedCommands = [];
+    rememberParts();
     // Loading the turn bypasses the textarea's input event (where syncSlash /
     // syncSkill run) — open popovers from the abandoned draft would otherwise
     // capture the edit's Enter.
@@ -497,7 +497,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     const draft = currentDraft();
     readFailedMentions(draft);
     setInput("");
-    joinedCommands = [];
+    rememberParts();
     closeLists();
     // The sent text keeps the inline tokens VERBATIM — the reorder runs before
     // the send so the preamble matches the tokens' order.
@@ -505,7 +505,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // A send that fails at once writes the text in the field again.
     flush();
     scrollerController.scrollToEnd();
-    void props.store.sendMessage(expandCommands(text, draft.commands ?? []), { draft });
+    void props.store.sendMessage(expandCommands(text, draft.parts ?? []), { draft });
     releaseSentItems(tracked);
   }
 
@@ -525,35 +525,73 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return expandSlashCommand(command.template, match[2] ?? "");
   }
 
-  // The commands inside a text made of several (joinDrafts). They read as they
-  // were typed, and each is expanded in its place when the text is sent.
-  let joinedCommands: string[] = [];
+  // The parts of a text made of several (joinDrafts), in order. They read as they
+  // were typed, and each command is expanded in its place when the text is sent.
+  let joinedParts: string[] = [];
+  /** The person wrote a text of their own over the joined one. */
+  let isRewritten = false;
+  function rememberParts(parts: string[] = []): void {
+    joinedParts = parts;
+    isRewritten = false;
+  }
 
-  /** `text` as it is sent. A joined command is a command still, also after the
-   *  person changed its words: it begins a paragraph with the same name. What
-   *  begins the text is a command by its place, and a new one there takes the
-   *  words up to the next joined command. */
-  function expandCommands(text: string, joined: string[]): string {
-    if (joined.length === 0) return expandIfSlashCommand(text);
-    const nameOf = (command: string): string => /^\S*/.exec(command)![0];
-    const names = new Set(joined.map(nameOf));
-    // The longest first: one command can begin like another.
-    const whole = [...joined].sort((a, b) => b.length - a.length);
+  /** The name of the command that `text` begins with; "" when it begins with none. */
+  const commandName = (text = ""): string => /^\s*(\/\S+)/.exec(text)?.[1]!.toLowerCase() ?? "";
+  const paragraphsOf = (text: string): string[] => text.split("\n\n");
+
+  /** With no name of a joined command in the field, its text is a new one. An undo
+   *  that brings the commands back makes it the joined one again. */
+  function followParts(text: string): void {
+    if (!text.trim()) rememberParts();
+    const commands = joinedParts.filter(commandName);
+    if (commands.every((command) => text.includes(command))) isRewritten = false;
+    else if (!paragraphsOf(text).some((line) => commands.some((command) => commandName(command) === commandName(line)))) isRewritten = true;
+  }
+
+  /** `text` as it is sent. A joined command is a command still, also after the person
+   *  changed its words, and keeps its paragraphs: it ends where the next part begins,
+   *  when that one is there letter for letter, else after as many as it had. What
+   *  begins the text is a command by its place, and a new one there goes up to the
+   *  next joined part. */
+  function expandCommands(text: string, parts: string[]): string {
+    if (parts.length === 0) return expandIfSlashCommand(text);
+    const paragraphs = paragraphsOf(text);
+    const slice = (from: number, size: number): string => paragraphs.slice(from, from + size).join("\n\n");
+    const isAt = (part: string, from: number): boolean => slice(from, paragraphsOf(part).length).trim() === part;
+    const names = new Set(parts.map(commandName).filter(Boolean));
     const out: string[] = [];
-    let rest = text;
-    while (rest) {
-      const as = whole.find(
-        (command) => rest.startsWith(command) && /^\s*(\n\n|$)/.test(rest.slice(command.length)),
-      );
-      const isFirst = out.length === 0;
-      let end = rest.indexOf("\n\n", as?.length ?? 0);
-      if (isFirst && !as && !names.has(nameOf(rest))) {
-        while (end >= 0 && !names.has(nameOf(rest.slice(end + 2)))) end = rest.indexOf("\n\n", end + 1);
+    let left = parts;
+    for (let from = 0, size: number; from < paragraphs.length; from += size) {
+      /** The first place after this one that `is` true of. */
+      const after = (is: (at: number) => boolean): number => {
+        for (let at = from + 1; at < paragraphs.length; at += 1) if (is(at)) return at;
+        return Infinity;
+      };
+      const exact = left.findIndex((part) => isAt(part, from));
+      if (exact >= 0) {
+        const part = left[exact]!;
+        size = paragraphsOf(part).length;
+        // One that is before it in the list, and after it in the text, was moved.
+        left = left.filter((other, i) => i > exact || (i < exact && after((at) => isAt(other, at)) < Infinity));
+        out.push(commandName(part) ? expandIfSlashCommand(slice(from, size)) : slice(from, size));
+        continue;
       }
-      const part = end < 0 ? rest : rest.slice(0, end);
-      out.push(isFirst || as || names.has(nameOf(part)) ? expandIfSlashCommand(part) : part);
-      if (end < 0) break;
-      rest = rest.slice(end + 2);
+      const name = commandName(paragraphs[from]);
+      if (!name || (from > 0 && !names.has(name))) {
+        out.push(slice(from, (size = 1)));
+        continue;
+      }
+      const same = left.findIndex((part) => commandName(part) === name);
+      const count = same < 0 ? 1 : paragraphsOf(left[same]!).length;
+      const end = after((at) => names.has(commandName(paragraphs[at])) || left.some((part) => isAt(part, at)));
+      // It is the joined one with other words, unless that one, or one before it, comes later.
+      if (same >= 0 && left.slice(0, same + 1).every((part) => after((at) => isAt(part, at)) === Infinity)) {
+        const next = left[same + 1];
+        left = left.slice(same + 1);
+        const nextAt = next === undefined ? Infinity : after((at) => isAt(next, at));
+        size = next !== undefined && isAt(next, from + count) ? count : (nextAt < Infinity ? nextAt : Math.min(from + count, end)) - from;
+      } else size = Math.min(from === 0 ? paragraphs.length : from + count, end) - from;
+      out.push(expandIfSlashCommand(slice(from, size)));
     }
     return out.join("\n\n");
   }
@@ -820,7 +858,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       text: input(),
       tokens: refs.map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
       items: refs.flatMap(([, ref]) => findItem(ref, attached) ?? []),
-      ...(joinedCommands.length ? { commands: joinedCommands } : {}),
+      ...(joinedParts.length && !isRewritten ? { parts: joinedParts } : {}),
       ...(textarea ? { caret: [textarea.selectionStart, textarea.selectionEnd] as const } : {}),
     };
   }
@@ -869,7 +907,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         : null,
     );
     const draft = edit ?? draftRegistry.take(store.sessionId);
-    joinedCommands = draft?.commands ?? [];
+    rememberParts(draft?.parts);
     if (!draft) {
       setInput("");
       setInlineRefs(new Map());
@@ -911,7 +949,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInlineRefs(
       new Map(joined.tokens.map(({ token, ref }): [string, TrackedRef] => [token, ref])),
     );
-    joinedCommands = joined.commands ?? [];
+    rememberParts(joined.parts);
     closeLists();
     filledAt = performance.now();
     queueMicrotask(() => {
@@ -1776,7 +1814,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               value={input()}
               onInput={(e) => {
                 filledAt = -Infinity;
-                if (!e.currentTarget.value.trim()) joinedCommands = [];
+                followParts(e.currentTarget.value);
                 setInput(e.currentTarget.value);
                 reconcileTokens(e.currentTarget.value);
                 syncMention(e.currentTarget);

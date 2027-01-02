@@ -52,9 +52,10 @@ export interface AiParkedDraft {
   /** The selection in the field, for a draft that comes back on the same
    *  screen (the end of an edit). */
   caret?: readonly [start: number, end: number];
-  /** The "/command"s that are a part of the text, as typed. A command alone in
-   *  the field needs no mark: it is one because it begins the text. */
-  commands?: string[];
+  /** The parts the text was joined from, in order, as typed — commands and
+   *  plain messages alike. A text made of one part needs no mark: it is one
+   *  by itself, and the panel expands it whole. */
+  parts?: string[];
 }
 
 /** An edit of a sent message that is not on the screen: the edited text, and
@@ -120,9 +121,10 @@ function renameToken(text: string, token: string, next: string): string {
   return out + text.slice(from);
 }
 
-/** The commands of a draft that becomes a part of another. */
-const commandsOf = ({ commands, text }: AiParkedDraft): string[] =>
-  commands ?? (/^\/[a-z0-9_-]/i.test(text.trim()) ? [text.trim()] : []);
+/** The parts of a draft that becomes a part of another: the ones it was
+ *  already joined from, or the draft's own text, trimmed. */
+const partsOf = ({ parts }: AiParkedDraft, text: string): string[] =>
+  parts ?? (text.trim() ? [text.trim()] : []);
 
 /** One draft out of two: `first`, a blank line, `second`. The caret stays on
  *  the word of `second` it was on. The same token text for two different
@@ -149,7 +151,7 @@ export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParke
     ...second.items.filter((item) => !first.items.some((other) => other.id === item.id)),
   ];
   if (!second.text.trim()) {
-    return { text: head, tokens, items, ...(first.commands ? { commands: first.commands } : {}) };
+    return { text: head, tokens, items, ...(first.parts ? { parts: first.parts } : {}) };
   }
   if (!head.trim()) return { ...second, tokens, items };
   const prefix = `${head.trimEnd()}\n\n`;
@@ -157,7 +159,7 @@ export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParke
     text: prefix + second.text,
     tokens,
     items,
-    commands: [...commandsOf({ ...first, text: head }), ...commandsOf(second)],
+    parts: [...partsOf(first, head), ...partsOf(second, second.text)],
     ...(second.caret
       ? { caret: [second.caret[0] + prefix.length, second.caret[1] + prefix.length] as const }
       : {}),
@@ -455,7 +457,7 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       if (!edit) return undefined;
       edits.delete(sessionId);
       if (!stillThere(edit)) {
-        prepend(sessionId, { text: edit.text, tokens: edit.tokens, items: edit.items, commands: [] });
+        prepend(sessionId, { text: edit.text, tokens: edit.tokens, items: edit.items, parts: [] });
         return undefined;
       }
       attachItems(sessionId, edit.items);
