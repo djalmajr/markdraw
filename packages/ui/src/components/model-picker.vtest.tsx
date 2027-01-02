@@ -105,6 +105,58 @@ describe("ModelPicker", () => {
     flush();
     expect(baseElement.querySelector(".ai-mp-empty")).not.toBeNull();
   });
+
+  it("M1: reopening after Esc starts with an empty search and the full list", () => {
+    const { baseElement } = render(() => (
+      <ModelPicker groups={GROUPS} current="opencode/minimax-m3" currentLabel="MiniMax M3" onSelect={() => {}} />
+    ));
+    open(baseElement);
+    const search = baseElement.querySelector(".ai-mp-search input") as HTMLInputElement;
+    fireEvent.input(search, { target: { value: "gpt" } });
+    flush();
+    fireEvent.keyDown(search, { key: "Escape" });
+    flush();
+    expect(baseElement.querySelector(".ai-mp-search input")).toBeNull();
+    open(baseElement);
+    const reopened = baseElement.querySelector(".ai-mp-search input") as HTMLInputElement;
+    expect(reopened.value).toBe("");
+    const list = baseElement.querySelector(".ai-mp-list") as HTMLElement;
+    expect(within(list).getByText("MiniMax M3")).not.toBeNull();
+    expect(within(list).getByText("GPT-5.4")).not.toBeNull();
+  });
+
+  it("M1: reopening after a choice starts with an empty search", () => {
+    const { baseElement } = render(() => (
+      <ModelPicker groups={GROUPS} current="opencode/minimax-m3" currentLabel="MiniMax M3" onSelect={() => {}} />
+    ));
+    open(baseElement);
+    const search = baseElement.querySelector(".ai-mp-search input") as HTMLInputElement;
+    fireEvent.input(search, { target: { value: "gpt" } });
+    flush();
+    fireEvent.click(screen.getByText("GPT-5.4"));
+    flush();
+    expect(baseElement.querySelector(".ai-mp-search input")).toBeNull();
+    open(baseElement);
+    const reopened = baseElement.querySelector(".ai-mp-search input") as HTMLInputElement;
+    expect(reopened.value).toBe("");
+    const list = baseElement.querySelector(".ai-mp-list") as HTMLElement;
+    expect(within(list).getByText("MiniMax M3")).not.toBeNull();
+  });
+
+  it("M1: closing by clicking the trigger again also clears the search on reopen", () => {
+    const { baseElement } = render(() => (
+      <ModelPicker groups={GROUPS} current="opencode/minimax-m3" currentLabel="MiniMax M3" onSelect={() => {}} />
+    ));
+    open(baseElement);
+    const search = baseElement.querySelector(".ai-mp-search input") as HTMLInputElement;
+    fireEvent.input(search, { target: { value: "qwen" } });
+    flush();
+    fireEvent.click(baseElement.querySelector(".ai-mp-trigger") as HTMLElement);
+    flush();
+    expect(baseElement.querySelector(".ai-mp-search input")).toBeNull();
+    open(baseElement);
+    expect((baseElement.querySelector(".ai-mp-search input") as HTMLInputElement).value).toBe("");
+  });
 });
 
 describe("ModelPicker — refresh do provider atual", () => {

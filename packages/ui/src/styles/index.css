@@ -5535,18 +5535,17 @@ kbd.shortcuts-help-key {
   flex-direction: column;
   gap: 10px;
 }
-.settings-mcp-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .settings-mcp-group-title {
-  margin: 0;
+  /* With the 5px between the rows of the list: 10px above a heading, 6px under it. */
+  margin: 5px 0 1px;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: hsl(var(--muted-foreground));
+}
+.settings-mcp-group-title:first-child {
+  margin-top: 0;
 }
 .settings-mcp-list {
   display: flex;
