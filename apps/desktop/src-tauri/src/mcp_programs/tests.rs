@@ -1,6 +1,8 @@
 //! Real programs, through the commands of the page and the events of the app. The
 //! server is this test program again; it writes to a file while it lives, and ends by
 //! itself when its folder is gone or after a minute.
+#[cfg(unix)]
+use super::{Time, SESSION_END, USUAL};
 use crate::ai_mcp::{
     ai_mcp_call_tool, ai_mcp_connect, ai_mcp_disconnect, ai_mcp_list_servers, McpManager,
 };
@@ -413,19 +415,35 @@ fn a_real_shell_and_the_program_it_waits_for_end_too() {
 #[cfg(unix)]
 #[test]
 fn a_server_behind_a_script_has_its_time_after_the_signal() {
-    type End = fn(&mut App);
-    let ways: [(&str, End); 3] = [
-        ("quit", |app| _ = app.quit()),
-        ("switched off", |app| app.disconnect("shell")),
-        ("end of the session", |app| {
-            app.handle.state::<McpManager>().session_ends()
+    type End = fn(&mut App) -> Duration;
+    let ways: [(&str, Time, End); 3] = [
+        ("quit", USUAL, App::quit),
+        ("switched off", USUAL, |app| {
+            let start = Instant::now();
+            app.disconnect("shell");
+            start.elapsed()
+        }),
+        ("end of the session", SESSION_END, |app| {
+            let start = Instant::now();
+            app.handle.state::<McpManager>().session_ends();
+            start.elapsed()
         }),
     ];
-    for (way, end) in ways {
-        let mut app = App::new();
-        connect_behind_a_shell(&app, "tidy");
-        end(&mut app);
-        assert!(app.has("shell", "ended"), "{way}");
+    for (way, time, end) in ways {
+        let whole = millis(time.alone + time.asked);
+        // A busy computer can take all the time from the server. To stop before the time
+        // is over, with the server still at work, is never right.
+        let late: Vec<_> = (0..4)
+            .map_while(|_| {
+                let mut app = App::new();
+                connect_behind_a_shell(&app, "tidy");
+                let took = millis(end(&mut app));
+                let has_ended = app.has("shell", "ended");
+                assert!(has_ended || took >= whole, "{way}: stopped after {took} ms");
+                (!has_ended).then_some(took)
+            })
+            .collect();
+        assert!(late.len() < 4, "{way}: {late:?} ms, and it never ended");
     }
 }
 

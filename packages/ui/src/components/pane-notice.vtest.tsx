@@ -189,6 +189,7 @@ async function mountApp(platform = "Linux x86_64") {
     });
     const exits: number[] = [];
     const leaving = createQuit({
+      chats: { flush: async () => {} },
       panes: manager.panes, activePane: manager.activePane, scratchHasContent: () => false,
       editOrder: (target) => editOrder(target),
       rootPathOf: (rootId) => rootPaths().get(rootId), rootNameOf: folder.getPathName,

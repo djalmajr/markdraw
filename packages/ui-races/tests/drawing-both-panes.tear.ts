@@ -5,8 +5,9 @@
 // apps/desktop/src/components/drawing-files.ts, and through them the REAL join
 // (drawing-join.ts). The doubles are the disk, in memory, and the two pages. Each page does
 // what the guest does (frame repo, app-excalidraw/src/App.tsx and scene.ts): it tells a
-// change 80 ms after it, at once when the pointer goes up, and once more 1 s after a load;
-// a scene takes some time to reach it, and `mergeScene` puts it on the canvas, which
+// change 80 ms after it, at once when the pointer goes up, and a report the app
+// drops goes once more after a short wait; a scene takes some time to reach it, and
+// `mergeScene` puts it on the canvas, which
 // forgets the steps of the undo. The mounted component is in
 // packages/ui/src/composables/desktop-drawing-files.vtest.ts.
 //
@@ -50,14 +51,10 @@ interface Page {
   shapes: Shape[];
   pictures: Record<string, unknown>;
   told: Shape[];
-  /** What was told before each report of the last moments. */
-  sent: { at: number; before: Shape[] }[];
   /** `isDue`: the shape was a stroke that must not be lost. */
   steps: { op: "add" | "move" | "erase"; shape: Shape; isDue?: boolean }[];
   isDown: boolean;
-  loadedAt: number;
   timer?: ReturnType<typeof setTimeout>;
-  repeat?: ReturnType<typeof setTimeout>;
   coming?: ReturnType<typeof setTimeout>;
 }
 interface App {
@@ -102,22 +99,20 @@ interface Snap {
   problems: string[];
 }
 
-function report(app: App, page: Page) {
+/** Whether the next scene has what the page tells. */
+function report(app: App, page: Page): boolean {
   for (const { id } of page.shapes) app.heard.add(id);
   const { scene, of, board } = page.marks.read({ elements: page.shapes, files: page.pictures });
   if (of !== "repeat") page.file.change(text(scene.elements as Shape[]), board);
+  return of === "last";
 }
 
 /** `send` of the guest. */
 function tell(app: App, page: Page) {
   clearTimeout(page.timer);
   if (plain(page.shapes) === plain(page.told)) return;
-  page.sent = [...page.sent.filter(({ at }) => at > Date.now() - 300), { at: Date.now(), before: page.told }];
-  page.told = page.shapes;
-  report(app, page);
-  clearTimeout(page.repeat);
-  const left = page.loadedAt + 1_000 - Date.now();
-  if (left > 0) page.repeat = setTimeout(() => report(app, page), left);
+  if (report(app, page)) page.told = page.shapes;
+  else page.timer = setTimeout(() => tell(app, page), 400);
 }
 
 function tellSoon(app: App, page: Page) {
@@ -128,7 +123,7 @@ function tellSoon(app: App, page: Page) {
 /** `applyWaiting` and `mergeScene` of the guest. */
 function take(app: App, page: Page, scene: Scene) {
   const pushed = scene.elements as Shape[];
-  const known = new Map((page.sent.find(({ at }) => at > Date.now() - 300)?.before ?? page.told).map((one) => [one.id, plain([one])]));
+  const known = new Map(page.told.map((one) => [one.id, plain([one])]));
   const mine = new Map(page.shapes.map((one) => [one.id, one]));
   const merged: Shape[] = [];
   for (const one of pushed) {
@@ -139,8 +134,7 @@ function take(app: App, page: Page, scene: Scene) {
   }
   for (const [id, one] of mine) if (!known.has(id)) merged.push(one);
   // What the person did in the last 80 ms, before the page told it, can stop here: with a
-  // shape that the new scene does not have, or one that the page told in the last 300 ms.
-  // The app never knows (it would need a change of the guest).
+  // shape that the new scene does not have. The app never knows.
   for (const one of page.told) {
     const [own, now] = [page.shapes, merged].map((list) => list.find(({ id }) => id === one.id));
     if (!own && (now || !pushed.some(({ id }) => id === one.id))) app.gone.delete(one.id);
@@ -150,9 +144,6 @@ function take(app: App, page: Page, scene: Scene) {
   page.shapes = merged;
   page.told = pushed;
   page.pictures = { ...scene.files };
-  page.sent = [];
-  page.loadedAt = Date.now();
-  clearTimeout(page.repeat);
   clearTimeout(page.timer);
   if (plain(merged) !== plain(pushed)) tellSoon(app, page);
 }
@@ -189,7 +180,7 @@ const appHost = host<App, Act, void, Snap>({
       };
       const sceneOf = async () => ({ elements: page.shapes, appState: { cursorButton: page.isDown ? "down" : "up" } });
       const page: Page = {
-        marks: createSceneMarks<DrawingBoard>(), shapes: start, pictures: {}, told: start, sent: [], steps: [], isDown: false, loadedAt: 0,
+        marks: createSceneMarks<DrawingBoard>(), shapes: start, pictures: {}, told: start, steps: [], isDown: false,
         file: app.files.open(PATH, () => {}, () => { void page.file.read().then((content) => show(shapesIn(content))); }, {
           ask: async () => ((await hasToldAll(sceneOf)) ? "settled" : "busy"),
           follow: (scene) => show(scene.elements as Shape[]),
@@ -347,7 +338,7 @@ const appHost = host<App, Act, void, Snap>({
   },
   close: (app) => {
     for (const page of app.pages) {
-      for (const timer of [page.timer, page.repeat, page.coming]) clearTimeout(timer);
+      for (const timer of [page.timer, page.coming]) clearTimeout(timer);
       page.file.close();
     }
   },

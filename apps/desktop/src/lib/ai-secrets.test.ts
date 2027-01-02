@@ -44,9 +44,9 @@ function setup(files: Record<string, string> = {}, more: Partial<InProcessToolDe
     getActiveDocPath: () => "doc.md",
     getWorkspaceRoots: () => ["/ws"],
     proposeEdit: async ({ find, replace }) => {
-      if (!document.includes(find)) return "not found";
+      if (!document.includes(find)) return { ok: false, message: "not found" };
       document = document.replace(find, () => replace);
-      return "applied";
+      return { ok: true, message: "applied" };
     },
     restoreSecretsIn: vault.restore,
     scrubSecretsIn: vault.scrub,

@@ -52,18 +52,29 @@ function partsOf(text: string): Parts | null {
   }
 }
 
-/** The page always tells the background, and a file can leave it out. */
-const settingOf = (appState: Fields, key: string) => appState[key] ?? (key === "viewBackgroundColor" ? "#ffffff" : undefined);
+/** The settings that are of the drawing, with what a new canvas of Excalidraw has. The
+ *  others that a file can have (scroll, zoom, theme, selection) are the view of the person. */
+export const NEW_CANVAS: Fields = { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false };
 
-/** Do two texts show the same on a canvas? A setting that only one of them has is of the
- *  file: the page does not tell it. */
+/** The settings of the drawing that are in `appState`. One that no canvas can have, as
+ *  the `null` grid of an older file, says nothing. */
+export const settingsOf = (appState: Fields = {}): Fields =>
+  Object.fromEntries(Object.entries(appState).filter(([key, value]) =>
+    Object.hasOwn(NEW_CANVAS, key) && typeof value === typeof NEW_CANVAS[key]));
+
+/** The page always tells the settings of the drawing, and a file can leave them out. */
+const settingOf = (appState: Fields, key: string) =>
+  Object.hasOwn(NEW_CANVAS, key) ? { ...NEW_CANVAS, ...settingsOf(appState) }[key] : appState[key];
+
+/** Do two texts show the same on a canvas? Any other setting that only one of them has is
+ *  of the file: the page does not tell it. */
 export function isSameScene(a: string | undefined, b: string | undefined): boolean {
   if (a === b) return true;
   const [one, two] = [a, b].map((text) => (text === undefined ? null : partsOf(text)));
   if (!one || !two || one.elements.length !== two.elements.length) return false;
   const keys = Object.keys(one.appState).filter((key) => key in two.appState);
   return one.elements.every((shape, at) => isSameShape(shape, two.elements[at]!))
-    && [...keys, "viewBackgroundColor"].every((key) => plain(settingOf(one.appState, key)) === plain(settingOf(two.appState, key)))
+    && [...keys, ...Object.keys(NEW_CANVAS)].every((key) => plain(settingOf(one.appState, key)) === plain(settingOf(two.appState, key)))
     && plain(Object.keys(one.files).sort()) === plain(Object.keys(two.files).sort());
 }
 

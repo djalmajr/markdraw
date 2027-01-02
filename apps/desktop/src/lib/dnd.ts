@@ -4,6 +4,7 @@ import * as m from "@markdraw/i18n";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { isListedInTree } from "@markdraw/core/file-type-visibility.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { IMAGE_DRAG_TYPE } from "@markdraw/ui/lib/image-drag.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { readTree } from "./fs.ts";
 import { isRefusedFolder } from "./save-failure.ts";
@@ -119,12 +120,17 @@ export function createHtml5DropHandlers(deps: {
     return types.includes("Files") || types.includes("text/uri-list");
   };
 
+  /** A drag of an image of the preview is not a drag of files, even when
+   * the platform lists `Files` for it: the editor reads it. */
+  const isPreviewImageDrag = (event: DragEvent): boolean => typesOf(event).includes(IMAGE_DRAG_TYPE);
+
   /** True only when the drag definitely carries files (`Files` listed). A
    * uri-list-only drag may be a link or an image, so it is not one. */
   const listsFiles = (event: DragEvent): boolean => typesOf(event).includes("Files");
 
   return {
     dragenter: (event) => {
+      if (isPreviewImageDrag(event)) return;
       if (!carriesFiles(event)) return;
       event.preventDefault();
       // Stop only the drags that are definitely files. A uri-list-only drag
@@ -135,16 +141,19 @@ export function createHtml5DropHandlers(deps: {
       if (depth === 1) deps.setDragOver(true);
     },
     dragover: (event) => {
+      if (isPreviewImageDrag(event)) return;
       if (!carriesFiles(event)) return;
       event.preventDefault();
       if (listsFiles(event)) event.stopPropagation();
     },
     dragleave: (event) => {
+      if (isPreviewImageDrag(event)) return;
       if (!carriesFiles(event)) return;
       depth = Math.max(0, depth - 1);
       if (depth === 0) deps.setDragOver(false);
     },
     drop: (event) => {
+      if (isPreviewImageDrag(event)) return;
       const types = typesOf(event);
       const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
       const paths = parseUriListPaths(uriList);

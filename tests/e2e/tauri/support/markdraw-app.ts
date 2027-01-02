@@ -24,11 +24,33 @@ export const starterFor = (platform: NodeJS.Platform) =>
 export const OPENED_FILES = fileURLToPath(new URL("../../../../.e2e/opened-files.txt", import.meta.url));
 const PROGRAMS = join(fileURLToPath(new URL(".", import.meta.url)), "programs");
 
+const READY = "location.href !== 'about:blank' && typeof window.__DEV__ === 'object' && window.__DEV__ !== null";
+
+/** Longer than the wait of the app before it saves the list of the chats. */
+const CHATS_SAVED_MS = 700;
+
+/** The chats are files, and `app.clearState()` clears only the storage of the page. So a
+ *  page that starts with no storage starts with no chats either, as the first time. */
+async function withNoChats({ evalJs, invoke, signal }: TauriAfterReadyContext): Promise<void> {
+  const isFresh = await evalJs(
+    "(() => { const isFresh = localStorage.getItem('e2e-chats') === null; localStorage.setItem('e2e-chats', 'kept'); return String(isFresh); })()",
+  );
+  if (isFresh !== "true" || ((await invoke("chats_list")) as string[]).length === 0) return;
+  await delay(CHATS_SAVED_MS, undefined, { signal });
+  for (const name of (await invoke("chats_list")) as string[]) await invoke("chats_delete", { name });
+  await evalJs("window.__e2eOldPage = true; setTimeout(() => location.reload(), 0); 'loading'");
+  while (!signal.aborted) {
+    const isNew = await evalJs(`String(window.__e2eOldPage !== true && ${READY})`).catch(() => "false");
+    if (isNew === "true") return;
+    await delay(50);
+  }
+}
+
 export const markdrawApp = {
   // `tauri.e2e.conf.json` gives this title to the isolated instance only.
   expectedTitle: "Markdraw (e2e)",
-  ready:
-    "location.href !== 'about:blank' && typeof window.__DEV__ === 'object' && window.__DEV__ !== null",
+  ready: READY,
+  afterReady: withNoChats,
   launch: {
     ...starterFor(process.platform),
     // `memory`: the app keeps keys to itself, never in the user's keyring.

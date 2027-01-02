@@ -26,6 +26,7 @@ function refusalText(refusal: NameRefusal, path: boolean): string {
     case "outside": return m.tree_name_outside({ name });
     case "too-long": return m.tree_name_too_long({ name });
     case "denied": return m.tree_name_denied({ name });
+    case "gone": return m.entry_gone({ name });
     case "failed": return m.tree_name_failed({ name });
   }
 }

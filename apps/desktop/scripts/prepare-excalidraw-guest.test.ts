@@ -117,7 +117,8 @@ posix("a local checkout is built as it is, and the next run without it is the pi
 
 // MRK-290: the policy of the window has no address of a CDN.
 const guest = () => readFileSync(join(root, "desktop/public/excalidraw/assets/index-1.js"), "utf8");
-const FONTS_AT = (path: string) => `a();window.EXCALIDRAW_ASSET_PATH="${path}";typeof window.EXCALIDRAW_ASSET_PATH=="string"&&b("./")`;
+const MERMAID = (word: string) => `;t("Write Mermaid diagram ${word} here...","definition")`;
+const FONTS_AT = (path: string, word = "definition") => `a();window.EXCALIDRAW_ASSET_PATH="${path}";typeof window.EXCALIDRAW_ASSET_PATH=="string"&&b("./")${MERMAID(word)}`;
 
 posix("the guest gets its fonts from where they are, also a page that was already there", () => {
   write(join(root, "frame/apps/app-excalidraw/guest.js"), FONTS_AT("./"));
@@ -136,5 +137,19 @@ posix("the guest gets its fonts from where they are, also a page that was alread
 });
 
 posix("a guest that does not say where its fonts are gives a warning", () => {
-  expect(prepare(commits.pinned).output).toContain("WARNING");
+  expect(prepare(commits.pinned).output).toMatch(/WARNING: .*fonts/);
+});
+
+posix("the field of Mermaid has the right word, also in a page that was already there", () => {
+  write(join(root, "frame/apps/app-excalidraw/guest.js"), FONTS_AT("./", "defintion"));
+  const pinned = commit("with the word");
+  expect(prepare(pinned).output).not.toContain("WARNING");
+  expect(guest()).toBe(FONTS_AT("/excalidraw/"));
+  write(join(root, "desktop/public/excalidraw/assets/index-1.js"), FONTS_AT("./", "defintion"));
+  expect(prepare(pinned).output).not.toContain("WARNING");
+  expect(guest()).toBe(FONTS_AT("/excalidraw/"));
+  expect(builds()).toBe(1);
+  // The word alone, somewhere else, is not the text of the field.
+  write(join(root, "desktop/public/excalidraw/assets/index-1.js"), FONTS_AT("./", "text"));
+  expect(prepare(pinned).output).toMatch(/WARNING: .*Mermaid/);
 });

@@ -37,7 +37,7 @@ function depsWithExcalidrawSpy() {
     getActiveDoc: () => "",
     getActiveDocPath: () => null,
     getWorkspaceRoots: () => [],
-    proposeEdit: async () => "noop",
+    proposeEdit: async () => ({ ok: true, message: "noop" }),
     applyExcalidrawMermaid: async (input) => {
       calls.push(input);
       return { ok: true, mode: input.mode, added: 1, removed: 0 } satisfies ExcalidrawWriteResult;
@@ -950,14 +950,28 @@ describe("a marker with a name in it, by the three ways to edit (C1)", () => {
     deps.getActiveDoc = () => scrubSecrets(document, secretMap).text;
     deps.getActiveDocPath = () => "a.md";
     deps.proposeEdit = async ({ find, replace }) => {
-      if (!document.includes(find)) return "not found";
+      if (!document.includes(find)) return { ok: false, message: "not found" };
       document = document.replace(find, () => replace);
-      return "applied";
+      return { ok: true, message: "applied" };
     };
     const find = /\[secret-[^\]]+\]/.exec(scrubSecrets(document, secretMap).text)?.[0]!;
     const res = await toolByName(deps, "app__propose_edit").execute({ find, replace: "newValue99x" });
     expect(res).toEqual({ status: "applied" });
     expect(document).toBe("api_key=newValue99x\n");
+  });
+
+  it("propose_edit: an edit that was not made answers with an error, and the reason", async () => {
+    const { deps } = depsWithScrubbingFs();
+    deps.getActiveDoc = () => "some text\n";
+    deps.getActiveDocPath = () => "a.md";
+    for (const [answer, message] of [
+      [{ ok: false, message: "The text is not there." }, "The text is not there."],
+      [null, "No active editor is available to apply the edit."],
+    ] as const) {
+      deps.proposeEdit = async () => answer;
+      const res = await toolByName(deps, "app__propose_edit").execute({ find: "some", replace: "other" });
+      expect(res).toEqual({ status: "error", message });
+    }
   });
 
   it("edits mode: the name stays, by the new value alone", async () => {
@@ -1403,7 +1417,7 @@ function depsWithGenerateSpy() {
     getActiveDoc: () => "",
     getActiveDocPath: () => null,
     getWorkspaceRoots: () => ["/ws"],
-    proposeEdit: async () => "noop",
+    proposeEdit: async () => ({ ok: true, message: "noop" }),
     applyExcalidrawMermaid: async (input) => ({ ok: true, mode: input.mode, added: 0, removed: 0 }),
     generateExcalidrawDiagram: async (input) => {
       calls.push(input);
@@ -1432,7 +1446,7 @@ describe("app__excalidraw_generate tool", () => {
       getActiveDoc: () => "",
       getActiveDocPath: () => null,
       getWorkspaceRoots: () => [],
-      proposeEdit: async () => "noop",
+      proposeEdit: async () => ({ ok: true, message: "noop" }),
       applyExcalidrawMermaid: async (i) => ({ ok: true, mode: i.mode, added: 0, removed: 0 }),
     };
     expect(genTool(without)).toBeUndefined();

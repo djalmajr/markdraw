@@ -61,7 +61,7 @@ describe("createAiDraftRegistry", () => {
     expect(registry.take("s1")).toEqual({ text: "", tokens: [token], items: [ITEM] });
     registry.set("s1", draft("written"));
     expect(registry.has("s1")).toBe(true);
-    registry.drop("s1");
+    registry.dropDraft("s1");
     registry.setEdit("s1", { ...draft("edited"), index: 0, original: "q", brought: [] });
     expect(registry.has("s1")).toBe(true);
   });
@@ -128,6 +128,20 @@ describe("edits, and what comes back unsent (MRK-238)", () => {
       text: "@x\n\n@x",
       tokens: word("1"),
     });
+  });
+
+  it("keeps every part, in order, as the text was joined from (MRK-258)", () => {
+    const joined = joinDrafts(draft("/fix a\n\nb"), draft("other"));
+    expect(joined.text).toBe("/fix a\n\nb\n\nother");
+    expect(joined.parts).toEqual(["/fix a\n\nb", "other"]);
+    // A part that is itself joined keeps its parts, ahead of the new one.
+    expect(joinDrafts(joined, draft("last")).parts).toEqual(["/fix a\n\nb", "other", "last"]);
+    expect(joinDrafts(draft("first"), joined).parts).toEqual(["first", "/fix a\n\nb", "other"]);
+    // A lone part needs no mark.
+    expect(joinDrafts(draft("a"), draft("  ")).parts).toBeUndefined();
+    expect(joinDrafts(draft(""), draft("b")).parts).toBeUndefined();
+    // An empty side keeps the parts of the other.
+    expect(joinDrafts(joined, draft("  ")).parts).toEqual(["/fix a\n\nb", "other"]);
   });
 });
 

@@ -52,9 +52,10 @@ export interface AiParkedDraft {
   /** The selection in the field, for a draft that comes back on the same
    *  screen (the end of an edit). */
   caret?: readonly [start: number, end: number];
-  /** The "/command"s that are a part of the text, as typed. A command alone in
-   *  the field needs no mark: it is one because it begins the text. */
-  commands?: string[];
+  /** The parts the text was joined from, in order, as typed — commands and
+   *  plain messages alike. A text made of one part needs no mark: it is one
+   *  by itself, and the panel expands it whole. */
+  parts?: string[];
 }
 
 /** An edit of a sent message that is not on the screen: the edited text, and
@@ -120,9 +121,10 @@ function renameToken(text: string, token: string, next: string): string {
   return out + text.slice(from);
 }
 
-/** The commands of a draft that becomes a part of another. */
-const commandsOf = ({ commands, text }: AiParkedDraft): string[] =>
-  commands ?? (/^\/[a-z0-9_-]/i.test(text.trim()) ? [text.trim()] : []);
+/** The parts of a draft that becomes a part of another: the ones it was
+ *  already joined from, or the draft's own text, trimmed. */
+const partsOf = ({ parts }: AiParkedDraft, text: string): string[] =>
+  parts ?? (text.trim() ? [text.trim()] : []);
 
 /** One draft out of two: `first`, a blank line, `second`. The caret stays on
  *  the word of `second` it was on. The same token text for two different
@@ -149,7 +151,7 @@ export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParke
     ...second.items.filter((item) => !first.items.some((other) => other.id === item.id)),
   ];
   if (!second.text.trim()) {
-    return { text: head, tokens, items, ...(first.commands ? { commands: first.commands } : {}) };
+    return { text: head, tokens, items, ...(first.parts ? { parts: first.parts } : {}) };
   }
   if (!head.trim()) return { ...second, tokens, items };
   const prefix = `${head.trimEnd()}\n\n`;
@@ -157,7 +159,7 @@ export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParke
     text: prefix + second.text,
     tokens,
     items,
-    commands: [...commandsOf({ ...first, text: head }), ...commandsOf(second)],
+    parts: [...partsOf(first, head), ...partsOf(second, second.text)],
     ...(second.caret
       ? { caret: [second.caret[0] + prefix.length, second.caret[1] + prefix.length] as const }
       : {}),
@@ -379,9 +381,12 @@ export function createAiDraftRegistry(): AiDraftRegistry {
    *  of a mention when it failed. */
   const reads = new Map<string, KnownRead[]>();
   const readByEntry = new WeakMap<object, AiRead>();
+  /** The deleted conversations. Their panel leaves the screen after that, and what it
+   *  parks then is for nobody: an id does not come back. */
+  const gone = new Set<string>();
 
   const setItems = (sessionId: string, items: AiContextItem[]): void => {
-    if (items.length > 0) lists.set(sessionId, items);
+    if (items.length > 0 && !gone.has(sessionId)) lists.set(sessionId, items);
     else lists.delete(sessionId);
     setVersion((n) => n + 1);
   };
@@ -412,12 +417,13 @@ export function createAiDraftRegistry(): AiDraftRegistry {
   const mentionReads = (sessionId: string, key: string | null): AiRead[] =>
     (reads.get(sessionId) ?? []).flatMap((known) => (known.mention && known.key === key ? [known.read] : []));
   const prepend = (sessionId: string, draft: AiParkedDraft): void => {
+    if (gone.has(sessionId)) return;
     const behind = entries.get(sessionId);
     entries.set(sessionId, behind ? joinDrafts(draft, behind) : draft);
   };
   return {
     set(sessionId, draft) {
-      entries.set(sessionId, draft);
+      if (!gone.has(sessionId)) entries.set(sessionId, draft);
     },
     take(sessionId) {
       const draft = entries.get(sessionId);
@@ -436,6 +442,7 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       edits.delete(sessionId);
     },
     drop(sessionId) {
+      gone.add(sessionId);
       entries.delete(sessionId);
       edits.delete(sessionId);
       for (const { read } of reads.get(sessionId) ?? []) read.to = "nowhere";
@@ -443,14 +450,14 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       setItems(sessionId, []);
     },
     setEdit(sessionId, edit) {
-      edits.set(sessionId, edit);
+      if (!gone.has(sessionId)) edits.set(sessionId, edit);
     },
     takeEdit(sessionId, stillThere) {
       const edit = edits.get(sessionId);
       if (!edit) return undefined;
       edits.delete(sessionId);
       if (!stillThere(edit)) {
-        prepend(sessionId, { text: edit.text, tokens: edit.tokens, items: edit.items, commands: [] });
+        prepend(sessionId, { text: edit.text, tokens: edit.tokens, items: edit.items, parts: [] });
         return undefined;
       }
       attachItems(sessionId, edit.items);

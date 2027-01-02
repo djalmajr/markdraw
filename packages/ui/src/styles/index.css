@@ -367,6 +367,21 @@
 /* Custom caption buttons (minimize/maximize/close). On macOS the native
    `titleBarStyle: Overlay` handles this via traffic lights, so this
    component is only rendered on Windows and Linux. */
+
+/* In the top layer, above the backdrop of every dialog (`bindAboveModals`, MRK-196). With
+   no box of its own, so the buttons keep their fixed place. */
+.win-controls-layer {
+  inset: auto;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: none;
+  color: inherit;
+}
+
 .win-controls {
   position: fixed;
   top: 0;
@@ -2703,6 +2718,12 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
 .ai-mention-item-active {
   background: hsl(var(--bg-selected));
 }
+/* Overflow line of the @ list: not an option — no button, no tab stop. */
+.ai-mention-more {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
 .ai-mention-name {
   flex-shrink: 0;
 }
@@ -2903,101 +2924,6 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
   font-size: 10px;
   color: hsl(var(--muted-foreground));
   font-family: var(--font-mono, ui-monospace, monospace);
-}
-
-/* ── AI inline overlay (DJA-13) — floating ⌘I widget on the selection ─────── */
-.ai-inline-overlay {
-  position: fixed;
-  z-index: 50;
-  width: 360px;
-  max-width: calc(100vw - 16px);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 6px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--background));
-  box-shadow: 0 12px 32px hsl(0 0% 0% / 0.18);
-}
-
-.ai-inline-header {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: hsl(var(--primary));
-}
-
-.ai-inline-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ai-inline-action {
-  text-align: left;
-  font-size: 13px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  color: hsl(var(--foreground));
-  background: transparent;
-  cursor: pointer;
-}
-
-.ai-inline-action:hover {
-  background: hsl(var(--accent));
-  color: hsl(var(--accent-foreground));
-}
-
-.ai-inline-translate {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-}
-
-.ai-inline-translate-label {
-  font-size: 13px;
-  color: hsl(var(--foreground));
-  flex: 1;
-}
-
-.ai-inline-lang {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: hsl(var(--secondary));
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-}
-
-.ai-inline-lang:hover {
-  background: hsl(var(--accent));
-  color: hsl(var(--accent-foreground));
-}
-
-.ai-inline-result {
-  font-size: 13px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow-y: auto;
-  padding: 8px 10px;
-  border-radius: 5px;
-  background: hsl(var(--secondary));
-  color: hsl(var(--foreground));
-}
-
-.ai-inline-row {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
 }
 
 /* ── Settings modal (DJA-15) ─────────────────────────────────────────────── */
@@ -5520,18 +5446,17 @@ kbd.shortcuts-help-key {
   flex-direction: column;
   gap: 10px;
 }
-.settings-mcp-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .settings-mcp-group-title {
-  margin: 0;
+  /* With the 5px between the rows of the list: 10px above a heading, 6px under it. */
+  margin: 5px 0 1px;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: hsl(var(--muted-foreground));
+}
+.settings-mcp-group-title:first-child {
+  margin-top: 0;
 }
 .settings-mcp-list {
   display: flex;

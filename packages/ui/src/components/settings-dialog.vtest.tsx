@@ -1888,3 +1888,380 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
     flush();
   });
 });
+
+
+describe("SettingsDialog skill descriptions as plain text (K1)", () => {
+  const skill = {
+    id: "skill:figma",
+    name: "figma-use",
+    description:
+      "**MANDATORY prerequisite** for `figma-use`: read [the docs](https://example.test) and say \\\"hi\\\". Use snake_case_name.",
+    slashCommands: [],
+    scope: "project" as const,
+    sources: [{ tool: "claude" as const, scope: "global" as const, path: "/x/SKILL.md", active: true }],
+  };
+
+  it("the card and the detail show plain text, no markers or link syntax", () => {
+    const { baseElement } = setup({ skills: [skill] });
+    const skillsTab = [...baseElement.querySelectorAll('[role="tab"]')].find((t) => /Skills/i.test(t.textContent ?? ""));
+    fireEvent.click(skillsTab!);
+    flush();
+    const preview = baseElement.querySelector(".settings-skill-description-preview") as HTMLElement;
+    expect(preview.textContent).toBe(
+      'MANDATORY prerequisite for figma-use: read the docs and say "hi". Use snake_case_name.',
+    );
+    expect(preview.textContent).not.toContain("**");
+    expect(preview.textContent).not.toContain("`");
+    expect(preview.textContent).not.toContain("https://");
+    fireEvent.click(baseElement.querySelector(".settings-mcp-card") as HTMLElement);
+    flush();
+    const detail = baseElement.querySelector(".settings-skill-description") as HTMLElement;
+    expect(detail.textContent).toBe(preview.textContent);
+    expect(detail.querySelector("a")).toBeNull();
+    expect(detail.querySelector("code")).toBeNull();
+    expect(detail.querySelector("strong")).toBeNull();
+  });
+});
+
+describe("SettingsDialog MCP focus (MRK-439)", () => {
+  // A browser drops the focus inside a node that is moved in the page;
+  // happy-dom does not. Wrap insertBefore/appendChild so a move of a node
+  // that is already in the page blurs the focus inside it to the body, as
+  // a browser does, and run every test below under that behaviour.
+  const originalInsertBefore = Node.prototype.insertBefore;
+  const originalAppendChild = Node.prototype.appendChild;
+  beforeEach(() => {
+    Node.prototype.insertBefore = function <T extends Node>(this: Node, newChild: T, refChild: Node | null): T {
+      const focusedInside = newChild.isConnected &&
+        (document.activeElement === newChild || newChild.contains(document.activeElement));
+      const result = originalInsertBefore.call(this, newChild, refChild) as T;
+      if (focusedInside) document.body.focus();
+      return result;
+    };
+    Node.prototype.appendChild = function <T extends Node>(this: Node, newChild: T): T {
+      const focusedInside = newChild.isConnected &&
+        (document.activeElement === newChild || newChild.contains(document.activeElement));
+      const result = originalAppendChild.call(this, newChild) as T;
+      if (focusedInside) document.body.focus();
+      return result;
+    };
+  });
+  afterEach(() => {
+    Node.prototype.insertBefore = originalInsertBefore;
+    Node.prototype.appendChild = originalAppendChild;
+  });
+
+  type McpServer = Record<string, unknown> & { id: string; name: string; enabled: boolean; connected: boolean };
+  const server = (id: string, overrides: Record<string, unknown> = {}): McpServer => ({
+    id,
+    name: id,
+    transport: "stdio",
+    command: "run",
+    connected: true,
+    enabled: true,
+    toolCount: 0,
+    ...overrides,
+  });
+
+  function openServers(initial: McpServer[], overrides: Record<string, unknown> = {}) {
+    const [servers, setServers] = createSignal<McpServer[]>(initial);
+    const onToggleMcpServer = vi.fn((id: string, enabled: boolean) =>
+      setServers((prev) => prev.map((s) => (s.id === id ? { ...s, enabled, connected: false } : s))),
+    );
+    const onRemoveMcpServer = vi.fn((id: string) =>
+      setServers((prev) => prev.filter((s) => s.id !== id)),
+    );
+    setup(merge({
+      initialSection: "mcp",
+      get mcpServers() { return servers(); },
+      onToggleMcpServer,
+      onRemoveMcpServer,
+    }, overrides));
+    return { setServers, onToggleMcpServer, onRemoveMcpServer };
+  }
+
+  const card = (id: string) => screen.getByRole("group", { name: id });
+  const cardSwitch = (id: string) => within(card(id)).getByRole("switch") as HTMLElement;
+  const cardEdit = (id: string) => within(card(id)).getByRole("button", { name: "Edit" }) as HTMLElement;
+  const cardRemove = (id: string) => within(card(id)).getByRole("button", { name: "Remove" }) as HTMLElement;
+  const newRow = () => screen.getByRole("button", { name: /New MCP Server/ }) as HTMLElement;
+
+  // happy-dom has no native button activation: a keydown on a focused native
+  // button followed by its click models the browser's keyup click.
+  function pressKeyOn(element: HTMLElement, key: string): void {
+    element.focus();
+    fireEvent.keyDown(element, { key });
+    flush();
+    fireEvent.click(element);
+    flush();
+  }
+
+  it("S1: Space on a switch keeps the focus on that switch when it moves group, and a second Space undoes it", () => {
+    const { onToggleMcpServer } = openServers([server("one")]);
+    const sw = cardSwitch("one");
+    pressKeyOn(sw, " ");
+    expect(onToggleMcpServer.mock.calls).toEqual([["one", false]]);
+    // The card remounts on a group change in the old nested-For layout, which
+    // happy-dom leaves focused on the detached node; a browser drops focus
+    // to the body. Asserting isConnected catches both.
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    pressKeyOn(sw, " ");
+    expect(onToggleMcpServer.mock.calls).toEqual([["one", false], ["one", true]]);
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+  });
+
+  it("S1: Enter on a switch of a disabled server keeps the focus when it moves group", () => {
+    const { onToggleMcpServer } = openServers([server("one", { enabled: false, connected: false })]);
+    const sw = cardSwitch("one");
+    pressKeyOn(sw, "Enter");
+    expect(onToggleMcpServer.mock.calls).toEqual([["one", true]]);
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+  });
+
+  it("S1: a toggle that answers with an error keeps the card and the focus", async () => {
+    openServers([server("one")], {
+      onToggleMcpServer: vi.fn(() => Promise.reject(new Error("host down"))),
+    });
+    const sw = cardSwitch("one");
+    pressKeyOn(sw, " ");
+    flush();
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("S1: a mouse click on a switch moves no focus that was not there", () => {
+    const { onToggleMcpServer } = openServers([server("one")]);
+    const row = newRow();
+    row.focus();
+    fireEvent.click(cardSwitch("one"));
+    flush();
+    expect(onToggleMcpServer).toHaveBeenCalledWith("one", false);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("S1: the focus stays on the switch when the host answers late", async () => {
+    const ends: Array<() => void> = [];
+    const { setServers } = openServers([server("one")], {
+      onToggleMcpServer: vi.fn(() => new Promise<void>((resolve) => ends.push(resolve))),
+    });
+    const sw = cardSwitch("one");
+    pressKeyOn(sw, " ");
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+    ends[0]!();
+    setServers([{ ...server("one"), enabled: false, connected: false }]);
+    flush();
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+  });
+
+  it("S2: a server that falls by itself keeps the focus on the same control of its card", () => {
+    const { setServers } = openServers([server("one"), server("two")]);
+    const sw = cardSwitch("one");
+    sw.focus();
+    setServers([server("one", { connected: false, error: "boom" }), server("two")]);
+    flush();
+    expect(sw.isConnected).toBe(true);
+    expect(document.activeElement).toBe(sw);
+  });
+
+  it("S2: a group change leaves the focus untouched when it was outside the card", () => {
+    const { setServers } = openServers([server("one"), server("two")]);
+    // Focus a card control first, then move away: the memory of the card
+    // must not pull the focus back when the list changes.
+    cardSwitch("one").focus();
+    const row = newRow();
+    row.focus();
+    setServers([server("one", { connected: false }), server("two")]);
+    flush();
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("S2: a group change does not bring the focus back to a card that the person left for an empty place", () => {
+    const { setServers } = openServers([server("one"), server("two")]);
+    const sw = cardSwitch("one");
+    sw.focus();
+    // A press on an empty place: nothing else takes the focus.
+    sw.blur();
+    expect(document.activeElement).toBe(document.body);
+    setServers([server("one", { connected: false }), server("two")]);
+    flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("S2: a group change keeps the focus on the edit button of the same card", () => {
+    const { setServers } = openServers([server("one"), server("two")]);
+    const edit = cardEdit("two");
+    edit.focus();
+    setServers([server("one"), server("two", { connected: false })]);
+    flush();
+    expect(edit.isConnected).toBe(true);
+    expect(document.activeElement).toBe(edit);
+  });
+
+  it("S3: after Add, the focus goes to the new card's edit button when the server shows up late", async () => {
+    const ends: Array<() => void> = [];
+    const onSaveMcpServer = vi.fn(() => new Promise<void>((resolve) => ends.push(resolve)));
+    const { setServers } = openServers([server("files")], { onSaveMcpServer });
+    tap(newRow());
+    fireEvent.input(screen.getByRole("textbox", { name: "ID" }), { target: { value: "new-one" } });
+    flush();
+    fireEvent.input(screen.getByRole("textbox", { name: "Command" }), { target: { value: "run" } });
+    flush();
+    tap(screen.getByRole("button", { name: "Add server" }) as HTMLElement);
+    ends[0]!();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+    // The host has not listed the server yet; the focus must wait, then land.
+    setServers([server("files"), server("new-one")]);
+    flush();
+    expect(document.activeElement).toBe(cardEdit("new-one"));
+    expect((document.activeElement as HTMLElement).isConnected).toBe(true);
+  });
+
+  it("S3: after Add, the focus that the dialog took goes to the card when the server shows up", async () => {
+    const { setServers } = openServers([server("files")], { onSaveMcpServer: vi.fn(async () => {}) });
+    tap(newRow());
+    fireEvent.input(screen.getByRole("textbox", { name: "ID" }), { target: { value: "new-one" } });
+    flush();
+    fireEvent.input(screen.getByRole("textbox", { name: "Command" }), { target: { value: "run" } });
+    flush();
+    tap(screen.getByRole("button", { name: "Add server" }) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+    // As in the app: the button that had the focus is gone, and the dialog takes it.
+    const dialog = screen.getByRole("alertdialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    setServers([server("files"), server("new-one")]);
+    flush();
+    expect(document.activeElement).toBe(cardEdit("new-one"));
+  });
+
+  it("S3: after saving an edit, the focus goes to that card's edit button", async () => {
+    const onSaveMcpServer = vi.fn(async () => {});
+    openServers([server("one")], { onSaveMcpServer });
+    tap(cardEdit("one"));
+    fireEvent.input(screen.getByRole("textbox", { name: "Command" }), { target: { value: "other" } });
+    flush();
+    tap(screen.getByRole("button", { name: "Save" }) as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Command" })).toBeNull());
+    expect(document.activeElement).toBe(cardEdit("one"));
+  });
+
+  it("S3: a focus moved by the person before the server shows up is not stolen", async () => {
+    const ends: Array<() => void> = [];
+    const onSaveMcpServer = vi.fn(() => new Promise<void>((resolve) => ends.push(resolve)));
+    const { setServers } = openServers([server("files")], { onSaveMcpServer });
+    tap(newRow());
+    fireEvent.input(screen.getByRole("textbox", { name: "ID" }), { target: { value: "new-one" } });
+    flush();
+    fireEvent.input(screen.getByRole("textbox", { name: "Command" }), { target: { value: "run" } });
+    flush();
+    tap(screen.getByRole("button", { name: "Add server" }) as HTMLElement);
+    ends[0]!();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+    const row = newRow();
+    row.focus();
+    setServers([server("files"), server("new-one")]);
+    flush();
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("S3: the back arrow gives the focus back to what opened the form", () => {
+    openServers([server("one")]);
+    tap(newRow());
+    fireEvent.click(screen.getByRole("button", { name: "Back" }) as HTMLElement);
+    flush();
+    expect(document.activeElement).toBe(newRow());
+    tap(cardEdit("one"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }) as HTMLElement);
+    flush();
+    expect(document.activeElement).toBe(cardEdit("one"));
+  });
+
+  it("S4: removing a server moves the focus to the same control of the next card", () => {
+    openServers([server("one"), server("two"), server("three")]);
+    const sw = cardSwitch("one");
+    sw.focus();
+    fireEvent.click(cardRemove("one"));
+    flush();
+    expect(document.activeElement).toBe(cardSwitch("two"));
+  });
+
+  it("S4: removing the last card moves the focus to the same control of the previous card", () => {
+    openServers([server("one"), server("two"), server("three")]);
+    const edit = cardEdit("three");
+    edit.focus();
+    fireEvent.click(cardRemove("three"));
+    flush();
+    expect(document.activeElement).toBe(cardEdit("two"));
+  });
+
+  it("S4: removing the only card moves the focus to New MCP server", () => {
+    openServers([server("one")]);
+    const sw = cardSwitch("one");
+    sw.focus();
+    fireEvent.click(cardRemove("one"));
+    flush();
+    expect(document.activeElement).toBe(newRow());
+  });
+
+  it("S4: removing a server leaves the focus alone when it was outside the card", () => {
+    openServers([server("one"), server("two")]);
+    const row = newRow();
+    row.focus();
+    fireEvent.click(cardRemove("one"));
+    flush();
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("E2: with three servers, a card passing over another keeps the focus in both ways", () => {
+    // one and two are available, three is disabled: disabling two moves its
+    // card below three, enabling it moves it back above three.
+    const { onToggleMcpServer } = openServers([
+      server("one", { connected: false }),
+      server("two", { connected: false }),
+      server("three", { connected: false, enabled: false }),
+    ]);
+    const sw = cardSwitch("two");
+    pressKeyOn(sw, " ");
+    expect(onToggleMcpServer.mock.calls).toEqual([["two", false]]);
+    expect(document.activeElement).toBe(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    pressKeyOn(sw, " ");
+    expect(onToggleMcpServer.mock.calls).toEqual([["two", false], ["two", true]]);
+    expect(document.activeElement).toBe(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("E2: a server that falls over another keeps the focus on its switch", () => {
+    const { setServers } = openServers([
+      server("one"),
+      server("two"),
+      server("three", { connected: false, enabled: false }),
+    ]);
+    const sw = cardSwitch("two");
+    sw.focus();
+    setServers([
+      server("one"),
+      server("two", { connected: false, error: "boom" }),
+      server("three", { connected: false, enabled: false }),
+    ]);
+    flush();
+    expect(document.activeElement).toBe(sw);
+  });
+
+  it("E5: the back arrow goes to New MCP server when the edited server left the list", () => {
+    const { setServers } = openServers([server("one")]);
+    tap(cardEdit("one"));
+    setServers([]);
+    flush();
+    expect(() => fireEvent.click(screen.getByRole("button", { name: "Back" }) as HTMLElement)).not.toThrow();
+    flush();
+    expect(document.activeElement).toBe(newRow());
+  });
+});

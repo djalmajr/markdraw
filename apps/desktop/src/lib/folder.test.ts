@@ -32,6 +32,8 @@ let rejectReadTree: ((error: unknown) => void) | undefined;
 // each root separately (restore reads several roots, some twice).
 let readTreeFor: ((path: string) => Promise<unknown[]> | undefined) | undefined;
 let readTreeCalls: Array<{ path: string; opened: readonly string[] }> = [];
+let readChangesFor: ((path: string) => Promise<unknown> | undefined) | undefined;
+let readChangesCalls: Array<{ path: string; opened: readonly string[]; changed: string[] }> = [];
 // What a read of the root path itself answers (`readFileContent(root)`): a
 // directory that exists fails with "is a directory", one that is gone with
 // not-found. Only the second confirms an absence.
@@ -81,6 +83,10 @@ mock.module("./fs.ts", () => ({
       rejectReadTree = (error) => reject(error);
     });
   },
+  readTreeChanges: (path: string, _hidden = false, _respect = false, opened: readonly string[] = [], changed: readonly string[] = []) => {
+    readChangesCalls.push({ path, opened: [...opened], changed: [...changed] });
+    return readChangesFor?.(path) ?? Promise.resolve({ whole: false, folders: [] });
+  },
   readFileByPath: async () => null,
   readFilesRelative: async () => new Map<string, string>(),
   readFileContent: async (path: string) => {
@@ -105,11 +111,6 @@ mock.module("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: async () => {},
 }));
 let revealCalls: string[] = [];
-mock.module("@tauri-apps/plugin-opener", () => ({
-  revealItemInDir: async (path: string) => {
-    revealCalls.push(path);
-  },
-}));
 // Same defensive mocks the file-loader.test.ts ships — the
 // plugin-clipboard-manager and other Tauri plugins pull in
 // `@tauri-apps/api/core` which exports `Resource`. Stubbing core
@@ -118,7 +119,10 @@ mock.module("@tauri-apps/api/core", () => ({
   // bun shares module mocks across test files: keep every export a module
   // under test may import, or a later file fails to link.
   convertFileSrc: (path: string) => path,
-  invoke: async () => undefined,
+  invoke: async (cmd: string, args?: { paths?: string[] }) => {
+    // Reveal goes through the numbered `plugin:opener|reveal_item_in_dir`.
+    if (cmd === "plugin:opener|reveal_item_in_dir") revealCalls.push(...(args?.paths ?? []));
+  },
   Resource: class {},
   // Channel — see updater-drain.test.ts: plugin-updater statically
   // imports it from this module and the mock must expose it for
@@ -222,6 +226,8 @@ beforeEach(() => {
   rejectReadTree = undefined;
   readTreeFor = undefined;
   readTreeCalls = [];
+  readChangesFor = undefined;
+  readChangesCalls = [];
   readFileFor = undefined;
   goneRoots = new Set();
   rootQueries = [];
@@ -712,6 +718,43 @@ describe("one file in more than one open folder", () => {
       const { folder } = await opened(["/w/notes", "/links/notes", "/links"], { "/links/notes": "/w/notes" });
       const expected = changed.startsWith("/links") ? ["/w/notes", "/links/notes", "/links"] : ["/w/notes", "/links/notes"];
       expect(folder.rootsWith([changed])).toEqual(expected);
+    });
+
+    it("the place of each path in the open folders, and the folder whole when a link hides it", async () => {
+      const { folder } = await opened(["/w", "/w/sub", "/link"], { "/link": "/w/sub" });
+      const places = (paths: string[]) => Object.fromEntries(folder.placesOf(paths)!);
+      expect(places(["/w/a.md"])).toEqual({ "/w": { files: ["a.md"], whole: false } });
+      expect(places(["/w/a.md", "/w/sub/b.md"])).toEqual({
+        "/w": { files: ["a.md", "sub/b.md"], whole: false },
+        "/w/sub": { files: ["b.md"], whole: false },
+        "/link": { files: [], whole: true },
+      });
+      expect(places(["/link/c.md", "/w/sub/b.md"])["/link"]).toEqual({ files: ["c.md"], whole: true });
+      expect(places(["/w/sub"])["/w/sub"]).toEqual({ files: [], whole: true });
+      expect(places(["/elsewhere/a.md"])).toEqual({});
+      expect(folder.placesOf(Array.from({ length: 101 }, (_, i) => `/w/${i}.md`))).toBeUndefined();
+    });
+
+    // What `names` says of a file, each folder must be asked about: one that is not in
+    // the answer keeps the old text for good.
+    it.each<[string, string[], Record<string, string>, string, string[]]>([
+      ["the folder that a link inside leads to", ["/w", "/w/link", "/real"], { "/w/link": "/real" }, "/real/a.md", ["/w", "/w/link", "/real"]],
+      ["the same, by the name in the link", ["/w", "/w/link", "/real"], { "/w/link": "/real" }, "/w/link/a.md", ["/w", "/w/link", "/real"]],
+      ["a folder above where the link leads", ["/w", "/w/link"], { "/w/link": "/disk/real" }, "/disk", ["/w", "/w/link"]],
+      ["two folders above the link", ["/w", "/w/sub", "/w/sub/link"], { "/w/sub/link": "/real" }, "/real/a.md", ["/w", "/w/sub", "/w/sub/link"]],
+      ["another link to the same folder", ["/w", "/w/link", "/other"], { "/w/link": "/real", "/other": "/real" }, "/other/a.md", ["/w", "/w/link", "/other"]],
+      ["Windows, with other letters", ["D:/w", "D:/w/link"], { "D:/w/link": "E:\\Real" }, "e:/real/a.md", ["D:/w", "D:/w/link"]],
+      ["beside where the link leads", ["/w", "/w/link"], { "/w/link": "/real" }, "/real-2/a.md", []],
+    ])("no open folder is left out: %s", async (_, folders, links, changed, expected) => {
+      const { folder } = await opened(folders, links);
+      const places = folder.placesOf([changed])!;
+      expect([...places.keys()].toSorted()).toEqual(expected.toSorted());
+      const { names } = folder.changedIn([changed]);
+      for (const root of folders) {
+        for (const path of ["a.md", "link/a.md", "sub/link/a.md"]) {
+          if (names({ path, rootId: root })) expect(places.has(root), `${root} has ${path}`).toBe(true);
+        }
+      }
     });
 
     it("a folder opened by a link inside another open one is told by the innermost name", async () => {
@@ -1277,6 +1320,278 @@ describe("createFolder MCP workspace labels", () => {
     deferreds[0]!.resolve([{ name: "old.md", path: "old.md", kind: "file" }]);
     expect(await first).toBe(true);
     expect(updates).toEqual(["/notes:new.md"]);
+  });
+});
+
+describe("createFolder.refreshChangedRoots — the partial re-read (MRK-441)", () => {
+  const file = (name: string, path = name): FSEntry => ({ kind: "file", name, path });
+  const dir = (name: string, path: string, children: FSEntry[]): FSEntry => ({ kind: "directory", name, path, children });
+
+  /** A folder with static roots and a current tree per root. */
+  function setup(roots: Array<[string, string]>, entries: Record<string, FSEntry[]>, open: string[] = []) {
+    const current = new Map(Object.entries(entries));
+    const published: Array<{ rootId: string; entries: FSEntry[] }> = [];
+    const state = makeState(createPaneManager());
+    state.rootsList = () => [...current].map(([id, list]) => ({ id, name: id, collapsed: false, entries: list }));
+    state.updateRootEntries = (rootId, list) => { current.set(rootId, list); published.push({ rootId, entries: list }); };
+    const folder = createFolder({
+      rootPaths: () => new Map(roots),
+      setRootPaths: () => {},
+      state,
+      watcher,
+      openedFolders: () => open,
+    });
+    return { folder, current, published };
+  }
+
+  it("P1: each root gets its relative paths and its opened folders", async () => {
+    const { folder, published } = setup(
+      [["/notes", "/notes"], ["/notes/sub", "/notes/sub"]],
+      {
+        "/notes": [dir("sub", "sub", [file("a.md", "sub/a.md")]), file("root.md")],
+        "/notes/sub": [file("a.md", "a.md")],
+      },
+      ["sub"],
+    );
+    readChangesFor = async (path) => path === "/notes"
+      ? { whole: false, folders: [{ path: "sub", entries: [file("a.md", "sub/a.md"), file("new.md", "sub/new.md")] }] }
+      : { whole: false, folders: [{ path: "", entries: [file("a.md", "a.md"), file("new.md", "new.md")] }] };
+    await folder.refreshChangedRoots(["/notes/sub/new.md"]);
+    expect(readChangesCalls.toSorted((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: "/notes", opened: ["sub"], changed: ["sub/new.md"] },
+      { path: "/notes/sub", opened: ["sub"], changed: ["new.md"] },
+    ]);
+    expect(readTreeCalls).toEqual([]);
+    expect(published).toHaveLength(2);
+  });
+
+  it("P1: a root opened by a link is asked by its real place", async () => {
+    const spy = spyOn(tauriIpc, "invoke").mockImplementation(async (command, args) => {
+      if (command !== "reply_link_destination") return undefined as never;
+      const path = (args as { links: string[] }).links[0]!;
+      return { path: path === "/link" ? "/real" : path, exists: true, folder: true, looked: true } as never;
+    });
+    restoreMcpInvoke = () => spy.mockRestore();
+    readTreeFor = async () => [];
+    let roots = new Map<string, string>();
+    const current = new Map<string, FSEntry[]>([["/w", []], ["/link", [file("a.md", "a.md")]]]);
+    const published: Array<{ rootId: string; entries: FSEntry[] }> = [];
+    const state = makeState(createPaneManager());
+    state.rootsList = () => [...current].map(([id, list]) => ({ id, name: id, collapsed: false, entries: list }));
+    state.updateRootEntries = (rootId, list) => { current.set(rootId, list); published.push({ rootId, entries: list }); };
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((next: Map<string, string>) => { roots = next; }) as never,
+      state,
+      watcher,
+    });
+    await folder.openFolderPath("/w");
+    await folder.openFolderPath("/link");
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    readChangesFor = async () => ({ whole: false, folders: [{ path: "", entries: [file("a.md", "a.md"), file("new.md", "new.md")] }] });
+    await folder.refreshChangedRoots(["/real/new.md"]);
+    expect(readChangesCalls).toEqual([{ path: "/link", opened: [], changed: ["new.md"] }]);
+    expect(published.map(({ rootId }) => rootId)).toEqual(["/link"]);
+  });
+
+  it("P2: a kept folder keeps its children, and an unchanged answer publishes the same tree", async () => {
+    const initial = [dir("a", "a", [file("x.md", "a/x.md"), dir("deep", "a/deep", [file("d.md", "a/deep/d.md")])])];
+    const { folder, published } = setup([["/notes", "/notes"]], { "/notes": initial });
+    const answer = { whole: false, folders: [{ path: "a", entries: [file("x.md", "a/x.md"), file("new.md", "a/new.md"), { kind: "directory", name: "deep", path: "a/deep", kept: true }] }] };
+    readChangesFor = async () => answer;
+    await folder.refreshChangedRoots(["/notes/a/new.md"]);
+    expect(published.at(-1)!.entries[0]!.children![2]).toBe(initial[0]!.children![1]);
+    expect(published.at(-1)!.entries[0]!.children![0]).toBe(initial[0]!.children![0]);
+    const firstPublished = published.at(-1)!.entries;
+    // The same answer again: nothing is made again.
+    await folder.refreshChangedRoots(["/notes/a/new.md"]);
+    expect(published.at(-1)!.entries).toBe(firstPublished);
+  });
+
+  it.each([
+    ["a whole answer", async () => ({ whole: true, folders: [] })],
+    ["a failing command", async () => { throw new Error("disk gone"); }],
+    ["an answered folder that is unread", async () => ({ whole: false, folders: [{ path: "huge", entries: [] }] })],
+    ["a kept folder the page does not have", async () => ({ whole: false, folders: [{ path: "", entries: [{ kind: "directory", name: "missing", path: "missing", kept: true }] }] })],
+  ])("P3: %s reads the whole root", async (_name, answerFor) => {
+    const { folder, published } = setup(
+      [["/notes", "/notes"]],
+      { "/notes": [dir("a", "a", [file("x.md", "a/x.md")]), { kind: "directory", name: "huge", path: "huge", unread: true }] },
+    );
+    readChangesFor = answerFor;
+    readTreeFor = async () => [file("whole.md")];
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    await folder.refreshChangedRoots(["/notes/a/new.md"]);
+    errSpy.mockRestore();
+    expect(readChangesCalls).toHaveLength(1);
+    expect(readTreeCalls).toHaveLength(1);
+    expect(published.at(-1)!.entries).toEqual([file("whole.md")]);
+  });
+
+  it("P4: an overtaken request's paths go again with the next request", async () => {
+    const { folder, published } = setup(
+      [["/notes", "/notes"]],
+      { "/notes": [dir("a", "a", [file("x.md", "a/x.md")])] },
+    );
+    const held: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = [];
+    readChangesFor = () => {
+      const gate = Promise.withResolvers<unknown>();
+      held.push(gate);
+      return gate.promise;
+    };
+    const first = folder.refreshChangedRoots(["/notes/a/first.md"]);
+    const second = folder.refreshChangedRoots(["/notes/a/second.md"]);
+    // The newer request answers first, with both paths.
+    held[1]!.resolve({ whole: false, folders: [{ path: "a", entries: [file("x.md", "a/x.md"), file("first.md", "a/first.md"), file("second.md", "a/second.md")] }] });
+    await second;
+    expect(readChangesCalls[1]!.changed).toEqual(["a/first.md", "a/second.md"]);
+    held[0]!.resolve({ whole: false, folders: [{ path: "a", entries: [file("x.md", "a/x.md"), file("first.md", "a/first.md")] }] });
+    await first;
+    expect(published).toHaveLength(1);
+    expect(published[0]!.entries[0]!.children!.map((e) => e.name)).toEqual(["x.md", "first.md", "second.md"]);
+  });
+
+  it("P4: a whole read that began after the paths covers them", async () => {
+    const { folder, published } = setup(
+      [["/notes", "/notes"]],
+      { "/notes": [dir("a", "a", [file("x.md", "a/x.md")])] },
+    );
+    const held = Promise.withResolvers<unknown>();
+    readChangesFor = () => held.promise;
+    const partial = folder.refreshChangedRoots(["/notes/a/new.md"]);
+    readTreeFor = async () => [dir("a", "a", [file("x.md", "a/x.md"), file("new.md", "a/new.md")])];
+    await folder.refreshRoot("/notes");
+    held.resolve({ whole: false, folders: [{ path: "a", entries: [file("x.md", "a/x.md")] }] });
+    await partial;
+    expect(published).toHaveLength(1);
+    // Covered: the next partial asks only for its own path.
+    readChangesFor = async () => ({ whole: false, folders: [{ path: "a", entries: [file("x.md", "a/x.md"), file("new.md", "a/new.md"), file("later.md", "a/later.md")] }] });
+    await folder.refreshChangedRoots(["/notes/a/later.md"]);
+    expect(readChangesCalls.at(-1)!.changed).toEqual(["a/later.md"]);
+  });
+
+  it("P4: after a whole read that failed the next change reads the whole root", async () => {
+    const { folder, published } = setup(
+      [["/notes", "/notes"]],
+      { "/notes": [dir("a", "a", [file("x.md", "a/x.md")])] },
+    );
+    const held = Promise.withResolvers<unknown>();
+    readChangesFor = () => held.promise;
+    const partial = folder.refreshChangedRoots(["/notes/a/new.md"]);
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    readTreeFor = async () => { throw new Error("gone"); };
+    await folder.refreshRoot("/notes");
+    held.resolve({ whole: false, folders: [] });
+    await partial;
+    errSpy.mockRestore();
+    expect(published).toEqual([]);
+    readTreeFor = async () => [file("whole.md")];
+    await folder.refreshChangedRoots(["/notes/a/other.md"]);
+    expect([readChangesCalls.length, readTreeCalls.length]).toEqual([1, 2]);
+    expect(published.at(-1)!.entries).toEqual([file("whole.md")]);
+    // It was covered: the next one reads only what changed.
+    readChangesFor = async () => ({ whole: false, folders: [] });
+    await folder.refreshChangedRoots(["/notes/last.md"]);
+    expect(readChangesCalls.at(-1)!.changed).toEqual(["last.md"]);
+  });
+
+  it("P5: a folder closed while the request was on its way stays closed", async () => {
+    const open = ["sub", "sub/huge"];
+    const { folder, published } = setup(
+      [["/notes", "/notes"]],
+      { "/notes": [dir("sub", "sub", [file("a.md", "sub/a.md")])] },
+      open,
+    );
+    const held = Promise.withResolvers<unknown>();
+    readChangesFor = () => held.promise;
+    const reading = folder.refreshChangedRoots(["/notes/sub/huge/new.md"]);
+    open.length = 0;
+    held.resolve({
+      whole: false,
+      folders: [{ path: "sub", entries: [file("a.md", "sub/a.md"), { kind: "directory", name: "huge", path: "sub/huge", onDemand: true, children: [file("h.md", "sub/huge/h.md")] }] }],
+    });
+    await reading;
+    const huge = published.at(-1)!.entries[0]!.children!.find((e) => e.name === "huge")!;
+    expect(huge).toMatchObject({ name: "huge", unread: true });
+    expect(huge.children).toBeUndefined();
+    expect(huge.onDemand).toBeUndefined();
+  });
+
+  it("P3: a change during a whole read that the person asked for reads the whole root again, and no failure is told", async () => {
+    const current = new Map<string, FSEntry[]>([["/notes", [file("a.md")]]]);
+    const told: Array<{ rootId: string; error: unknown; again: boolean }> = [];
+    const published: Array<{ rootId: string; entries: FSEntry[] }> = [];
+    const state = makeState(createPaneManager());
+    state.rootsList = () => [...current].map(([id, list]) => ({ id, name: id, collapsed: false, entries: list }));
+    state.updateRootEntries = (rootId, list) => { current.set(rootId, list); published.push({ rootId, entries: list }); };
+    const asking = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+      onRootOpenFailed: (error, rootId, again) => told.push({ rootId, error, again }),
+    });
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = () => held.promise;
+    const asked = asking.refreshAllRoots({ told: true });
+    await Promise.resolve();
+    // The first one is for another value of an option: a part of the tree does not do.
+    readTreeFor = async () => [file(".hidden.md"), file("a.md"), file("b.md")];
+    await asking.refreshChangedRoots(["/notes/b.md"]);
+    expect(readChangesCalls).toEqual([]);
+    const errSpy = spyOn(console, "error").mockImplementation(() => {});
+    held.reject(new Error("gone"));
+    await asked;
+    errSpy.mockRestore();
+    expect(told).toEqual([]);
+    expect(published.map(({ entries }) => entries.map((e) => e.name))).toEqual([[".hidden.md", "a.md", "b.md"]]);
+  });
+
+  it("P5: the document that is gone leaves the screen after a partial read", async () => {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    pane.setSelectedRootId("/notes");
+    pane.setSelectedFile({ name: "gone.md", path: "gone.md", kind: "file" });
+    const current = new Map<string, FSEntry[]>([["/notes", [file("a.md"), file("gone.md", "gone.md")]]]);
+    const state = makeState(paneManager);
+    state.rootsList = () => [...current].map(([id, list]) => ({ id, name: id, collapsed: false, entries: list }));
+    state.updateRootEntries = (rootId, list) => { current.set(rootId, list); };
+    const folder = createFolder({
+      rootPaths: () => new Map([["/notes", "/notes"]]),
+      setRootPaths: () => {},
+      state,
+      watcher,
+    });
+    readChangesFor = async () => ({ whole: false, folders: [{ path: "", entries: [file("a.md")] }] });
+    const spy = spyOn(tauriIpc, "invoke").mockImplementation((async () => ({ exists: false, folder: false, looked: true })) as never);
+    await folder.refreshChangedRoots(["/notes/gone.md"]);
+    spy.mockRestore();
+    flush();
+    expect(pane.selectedFile()).toBeNull();
+  });
+
+  it("P6: Refresh Workspace reads the whole root, never the partial one", async () => {
+    const { folder } = setup([["/notes", "/notes"]], { "/notes": [] });
+    readTreeFor = async () => [];
+    await folder.refreshAllRoots({ told: true });
+    expect(readTreeCalls).toHaveLength(1);
+    expect(readChangesCalls).toEqual([]);
+  });
+
+  it("P6: opening an unread folder reads the whole root", async () => {
+    const { folder } = setup([["/notes", "/notes"]], { "/notes": [] }, ["huge"]);
+    readTreeFor = async () => [];
+    await folder.openUnreadFolder("/notes", "huge");
+    expect(readTreeCalls).toEqual([{ path: "/notes", opened: ["huge"] }]);
+    expect(readChangesCalls).toEqual([]);
+  });
+
+  it("P6: a path that is the root itself reads the whole root", async () => {
+    const { folder } = setup([["/notes", "/notes"]], { "/notes": [] });
+    readTreeFor = async () => [];
+    await folder.refreshChangedRoots(["/notes"]);
+    expect(readTreeCalls).toHaveLength(1);
+    expect(readChangesCalls).toEqual([]);
   });
 });
 

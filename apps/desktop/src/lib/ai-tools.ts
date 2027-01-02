@@ -111,9 +111,9 @@ export interface InProcessToolDeps {
   getActiveExcalidrawOutline?: () => Promise<string | null>;
   /** Absolute paths of the open workspace roots. */
   getWorkspaceRoots: () => string[];
-  /** Stage an edit proposal for the user to Accept/Reject. Resolves to a short
-   *  status string fed back to the model (applied / rejected / not found). */
-  proposeEdit: (edit: { find: string; replace: string }) => Promise<string>;
+  /** Stage an edit proposal for the user to Accept/Reject. Resolves to what
+   *  the model is told, and whether it was staged; null when no editor is open. */
+  proposeEdit: (edit: { find: string; replace: string }) => Promise<{ ok: boolean; message: string } | null>;
   /** Restore scrubbed `[secret-N]` placeholders in strings the model sends
    *  that must match or land in REAL files (file content is scrubbed on the
    *  way out, so the model only ever echoes placeholders). Omitted -> strings
@@ -502,8 +502,9 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       if (!isFirstPlaceSeen(deps.getActiveDoc(), String(a?.find ?? ""))) return { status: "error", message: IN_A_SECRET };
       const lost = refusal(a?.replace, before.replace(find, () => replace), before, deps.getActiveDocPath() ?? "");
       if (lost) return { status: "error", message: lost };
-      const status = await deps.proposeEdit({ find, replace });
-      return { status };
+      const edit = await deps.proposeEdit({ find, replace });
+      if (!edit) return { status: "error", message: "No active editor is available to apply the edit." };
+      return edit.ok ? { status: edit.message } : { status: "error", message: edit.message };
     },
   };
 

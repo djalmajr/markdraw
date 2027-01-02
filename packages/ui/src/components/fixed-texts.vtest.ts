@@ -54,11 +54,6 @@ const EXCEPTIONS: { file: string; texts: string[] | "all"; reason: string }[] = 
     reason: "Names of systems.",
   },
   {
-    file: "packages/ui/src/components/ai-inline-overlay.tsx",
-    texts: ["EN", "PT", "ES"],
-    reason: "Codes of languages.",
-  },
-  {
     file: "packages/ui/src/components/ai-panel.tsx",
     texts: ["skill"],
     reason: "The messages keep this word in the three languages (settings_nav_skills).",

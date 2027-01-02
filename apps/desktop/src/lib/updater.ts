@@ -1,9 +1,9 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { message } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
 import * as m from "@markdraw/i18n";
+import { showMessage } from "./outside.ts";
 import {
   initialProgressState,
   reduceDownloadEvent,
@@ -178,7 +178,7 @@ export async function installUpdate(
     if (options.beforeInstall && !(await options.beforeInstall())) {
       setDownloadProgress(null);
       markUpdating(false);
-      await message(m.update_not_installed_unsaved(), {
+      await showMessage(m.update_not_installed_unsaved(), {
         title: "Markdraw",
         kind: "info",
       });
@@ -195,14 +195,14 @@ export async function installUpdate(
     if (installed) {
       setPendingUpdate(null);
       console.error("Update installed but restart failed:", e);
-      await message(m.update_installed_restart_manually(), {
+      await showMessage(m.update_installed_restart_manually(), {
         title: "Markdraw",
         kind: "info",
       });
       return;
     }
     console.error("Update install failed:", e);
-    await message(m.update_install_failed({ message: (e as Error)?.message ?? String(e) }), {
+    await showMessage(m.update_install_failed({ message: (e as Error)?.message ?? String(e) }), {
       title: "Markdraw",
       kind: "error",
     });
@@ -230,7 +230,7 @@ export async function checkForAppUpdates(silent: boolean): Promise<void> {
 
     if (!update) {
       if (!silent) {
-        await message(m.update_up_to_date(), {
+        await showMessage(m.update_up_to_date(), {
           title: "Markdraw",
           kind: "info",
         });
@@ -268,7 +268,7 @@ export async function checkForAppUpdates(silent: boolean): Promise<void> {
   } catch (e) {
     if (silent) return;
     console.error("Update check failed:", e);
-    await message(
+    await showMessage(
       m.update_check_failed({ message: (e as Error)?.message ?? String(e) }),
       {
         title: "Markdraw",

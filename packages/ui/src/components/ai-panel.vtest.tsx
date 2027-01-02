@@ -813,7 +813,7 @@ describe("AiPanel", () => {
         tools={[{ toolCallId: "t1", toolName: "app__read_active_doc", source: "app", status: "done" }]}
       />
     ));
-    expect(baseElement.textContent).toContain("Ran Active document");
+    expect(baseElement.textContent).toContain("Read the active document");
     expect(baseElement.textContent).not.toContain("app__");
     // The "· app" source suffix is hidden for a call without the mark of the app
     // (kept by an older version).
@@ -839,7 +839,7 @@ describe("AiPanel", () => {
     ));
 
     expect(baseElement.textContent).toContain(
-      "Running output/playwright/mermaid-example.md",
+      "Creating output/playwright/mermaid-example.md",
     );
   });
 
@@ -1310,7 +1310,7 @@ describe("AiPanel", () => {
         providerLabel="Mock"
       />
     ));
-    expect(baseElement.textContent).toContain("Ran File");
+    expect(baseElement.textContent).toContain("Read a file");
     const trigger = baseElement.querySelector(
       '[data-slot="trace-collapsible-trigger"]',
     ) as HTMLButtonElement;
@@ -1343,20 +1343,71 @@ describe("AiPanel — @-mention workspace roots", () => {
     return ta;
   }
 
-  it("pins the root above the files on '@' even when files fill the 8-entry cap", () => {
+  it("pins the root above the files on '@' even when files fill the 50-file cap", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={() => mentionEntries(12)} />
+      <AiPanel store={store} mentionFiles={() => mentionEntries(55)} />
     ));
     typeMention(baseElement, "@");
     const items = baseElement.querySelectorAll(".ai-mention-item");
-    // 1 pinned root + the 8-file cap — the root is NOT subject to the cap.
-    expect(items).toHaveLength(9);
+    // 1 pinned root + the 50-file cap — the root is NOT subject to the cap.
+    expect(items).toHaveLength(51);
     expect(items[0]!.classList.contains("ai-mention-root")).toBe(true);
     expect(items[0]!.querySelector(".ai-mention-name")?.textContent).toBe("wksp/");
     // Only the root row carries the workspace badge.
     expect(items[0]!.querySelector(".ai-mention-root-badge")?.textContent).toBe("workspace");
     expect(baseElement.querySelectorAll(".ai-mention-root-badge")).toHaveLength(1);
+    // The 5 files behind the cap are announced by a line that is no option.
+    const more = baseElement.querySelector(".ai-mention-more");
+    expect(more?.textContent).toBe("5 more. Type to narrow the list.");
+    expect(more?.getAttribute("role")).toBe("status");
+    expect(more?.tagName).toBe("DIV");
+  });
+
+  it("shows up to 50 files and no overflow line at exactly 50", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} mentionFiles={() => mentionEntries(50)} />
+    ));
+    typeMention(baseElement, "@");
+    expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(51);
+    expect(baseElement.querySelector(".ai-mention-more")).toBeNull();
+  });
+
+  it("counts the folders in the limit, and keeps the row of the keyboard in view", () => {
+    const scrolled: (string | null | undefined)[] = [];
+    const spy = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+      scrolled.push(this.querySelector(".ai-mention-name")?.textContent);
+    });
+    try {
+      const { baseElement } = render(() => (
+        <AiPanel
+          store={readyStore()}
+          mentionFiles={() => [...mentionEntries(55), { kind: "dir", label: "zzz/", path: "zzz", rootId: "r1" }]}
+        />
+      ));
+      const active = () => baseElement.querySelector(".ai-mention-item-active .ai-mention-name")?.textContent;
+      const ta = typeMention(baseElement, "@");
+      expect(baseElement.querySelector(".ai-mention-more")?.textContent).toBe("6 more. Type to narrow the list.");
+      fire.keyDown(ta, { key: "ArrowDown" });
+      expect(active()).toBe("file-0.md");
+      expect(scrolled.at(-1)).toBe("file-0.md");
+
+      // The list goes under a mouse that is still: the row of the keyboard stays.
+      const row = baseElement.querySelectorAll(".ai-mention-item")[5]!;
+      fire.mouseEnter(row);
+      fire.mouseMove(row);
+      expect(active()).toBe("file-0.md");
+      fire.mouseMove(row, { movementY: 2 });
+      expect(active()).toBe("file-4.md");
+
+      // Other words, and the first row is the one of the keyboard again.
+      typeMention(baseElement, "@zzz");
+      expect(baseElement.querySelector(".ai-mention-more")).toBeNull();
+      expect(scrolled.at(-1)).toBe("zzz/");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("hides roots that don't match a file-only query", () => {
@@ -2653,6 +2704,267 @@ describe("AiPanel — slash commands (omp#1)", () => {
     typeIntoComposer(baseElement, "@al");
     fire.mouseDown(baseElement.querySelector(".ai-mention-item")!);
     expect(onMention).toHaveBeenCalledWith({ label: "alpha.md", path: "a/alpha.md", rootId: "r" });
+  });
+});
+
+describe("AiPanel — joined commands (MRK-258)", () => {
+  // $ARGUMENTS in the middle of the template: an argument that is kept inside
+  // the command and one that falls after it do not read the same.
+  const COMMANDS: SlashCommandDef[] = [
+    { description: "Fix", name: "fix", source: "builtin", template: "Fix:\n\n$ARGUMENTS\n\nDone." },
+    {
+      description: "Fix all",
+      name: "fix-all",
+      source: "builtin",
+      template: "Fix all:\n\n$ARGUMENTS\n\nDone all.",
+    },
+    { description: "Summarize", name: "summarize", source: "project", template: "Summarize." },
+  ];
+
+  /** A provider that holds every turn until the test releases its gate (or
+   *  Stop aborts it), capturing the request that left for the model. */
+  function heldStore() {
+    const sent: string[] = [];
+    const gates: Array<() => void> = [];
+    const provider: AIProvider = {
+      async *chat(messages, opts) {
+        sent.push(messages.at(-1)!.content);
+        await new Promise<void>((resolve) => {
+          const done = (): void => resolve();
+          gates.push(done);
+          if (opts?.signal?.aborted) done();
+          else opts?.signal?.addEventListener("abort", done, { once: true });
+        });
+        if (opts?.signal?.aborted) yield { type: "error", code: "aborted", message: "aborted" };
+        else {
+          yield { type: "text-delta", text: "ok" };
+          yield { type: "done" };
+        }
+      },
+      complete: async () => "",
+      embed: async () => [],
+    };
+    return { sent, gates, store: createAiChatStore({ getProvider: () => provider }) };
+  }
+
+  function heldPanel() {
+    const held = heldStore();
+    const { baseElement, unmount } = render(() => <AiPanel store={held.store} slashCommands={COMMANDS} />);
+    const ta = (): HTMLTextAreaElement =>
+      baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    const type = (value: string): HTMLTextAreaElement => {
+      const el = ta();
+      el.value = value;
+      el.setSelectionRange(value.length, value.length);
+      fire.input(el);
+      return el;
+    };
+    const send = (value: string): void => {
+      fire.keyDown(type(value), { key: "Enter" });
+    };
+    const stop = (): void => {
+      fire.click(screen.getByRole("button", { name: "Stop" }));
+    };
+    return { ...held, baseElement, ta, type, send, stop, unmount };
+  }
+
+  /** A reply on its way, `texts` queued, then Stop: the field shows them
+   *  joined, raw, in order. */
+  async function queueAndStop(
+    h: ReturnType<typeof heldPanel>,
+    texts: string[],
+    joined: string,
+  ): Promise<void> {
+    h.send("start");
+    await waitFor(() => expect(h.gates).toHaveLength(1));
+    for (const text of texts) h.send(text);
+    expect(h.store.queued()).toHaveLength(texts.length);
+    h.stop();
+    await waitFor(() => expect(h.ta().value).toBe(joined));
+    await waitFor(() => expect(h.store.streaming()).toBe(false));
+  }
+
+  /** Types `value` over the field and sends it, then reads the request. */
+  async function sendEdited(
+    h: ReturnType<typeof heldPanel>,
+    value: string,
+    expected: string,
+  ): Promise<void> {
+    fire.keyDown(h.type(value), { key: "Enter" });
+    await waitFor(() => expect(h.gates).toHaveLength(2));
+    h.gates[1]!();
+    await waitFor(() => expect(h.sent).toHaveLength(2));
+    expect(h.sent[1]).toBe(expected);
+  }
+
+  it("E1: a changed command keeps its paragraphs, ending where the next part begins", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix A\n\nb\n\nother", "Fix:\n\nA\n\nb\n\nDone.\n\nother");
+  });
+
+  it("E1: a changed second paragraph stays inside the command", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix a\n\nB\n\nother", "Fix:\n\na\n\nB\n\nDone.\n\nother");
+  });
+
+  it("E1: a next part that is not letter for letter ends the command after as many paragraphs as it had", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix A\n\nb\n\nOTHER", "Fix:\n\nA\n\nb\n\nDone.\n\nOTHER");
+  });
+
+  it("E1: a command grows to the next part when that part is there letter for letter", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix A\n\nb\n\nc\n\nother", "Fix:\n\nA\n\nb\n\nc\n\nDone.\n\nother");
+  });
+
+  it.each([
+    ["one paragraph less, and the next command changed too", ["/fix a\n\nb", "/summarize x"], "/fix A\n\n/summarize now", "Fix:\n\nA\n\nDone.\n\nSummarize.\n\nnow"],
+    ["the next part has the words of a paragraph of the command", ["/fix a\n\nb", "b"], "/fix A\n\nb\n\nb", "Fix:\n\nA\n\nb\n\nDone.\n\nb"],
+    ["a new command before, with the name of a later one", ["/summarize x", "/fix a"], "/fix new\n\n/summarize x\n\n/fix a", "Fix:\n\nnew\n\nDone.\n\nSummarize.\n\nx\n\nFix:\n\na\n\nDone."],
+    ["a new command before messages and a later one of its name", ["first\n\nmore", "again", "/fix a\n\nb"], "/fix new\n\nfirst\n\nmore\n\nagain\n\n/fix a\n\nb", "Fix:\n\nnew\n\nDone.\n\nfirst\n\nmore\n\nagain\n\nFix:\n\na\n\nb\n\nDone."],
+    ["a new command before one that changed", ["/fix a", "other"], "/summarize now\n\n/fix A\n\nother", "Summarize.\n\nnow\n\nFix:\n\nA\n\nDone.\n\nother"],
+    ["the same command twice, and the first one changed", ["note", "/fix a\n\nb", "/fix a\n\nb"], "note\n\n/fix A\n\nb\n\n/fix a\n\nb", "note\n\nFix:\n\nA\n\nb\n\nDone.\n\nFix:\n\na\n\nb\n\nDone."],
+    ["the parts in another order", ["/fix a\n\nb", "other"], "other\n\n/fix a\n\nb", "other\n\nFix:\n\na\n\nb\n\nDone."],
+    ["a new command in the middle, and a message after it", ["note", "/fix a"], "note\n\n/fix new\n\nhello\n\n/fix a", "note\n\nFix:\n\nnew\n\nDone.\n\nhello\n\nFix:\n\na\n\nDone."],
+    ["the next part changed, and the one after it did not", ["/fix a\n\nb", "other", "last"], "/fix A\n\nb\n\nOTHER\n\nlast", "Fix:\n\nA\n\nb\n\nDone.\n\nOTHER\n\nlast"],
+  ])("E1: %s", async (_, parts, written, expected) => {
+    const h = heldPanel();
+    await queueAndStop(h, parts, parts.join("\n\n"));
+    await sendEdited(h, written, expected);
+  });
+
+  it("E2: writing over the field forgets the parts, and a command there takes all of it", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix x", "other"], "/fix x\n\nother");
+    // Select all and type: the first keystroke leaves no joined name in the
+    // field, so from there the text is a new one.
+    h.type("/");
+    await sendEdited(h, "/fix new\n\nmore", "Fix:\n\nnew\n\nmore\n\nDone.");
+  });
+
+  it("E2: an undo that brings the joined text back makes it joined again", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix x", "/summarize y"], "/fix x\n\n/summarize y");
+    h.type("/");
+    h.type("/fix new\n\nmore");
+    await sendEdited(h, "/fix x\n\n/summarize y", "Fix:\n\nx\n\nDone.\n\nSummarize.\n\ny");
+  });
+
+  it("E3: the parts keep their order", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/summarize b", "/fix a"], "/summarize b\n\n/fix a");
+    await sendEdited(h, "/summarize b\n\n/fix a", "Summarize.\n\nb\n\nFix:\n\na\n\nDone.");
+  });
+
+  it("E3: a command that begins like another is not the other", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a", "/fix-all b"], "/fix a\n\n/fix-all b");
+    await sendEdited(h, "/fix A\n\n/fix-all B", "Fix:\n\nA\n\nDone.\n\nFix all:\n\nB\n\nDone all.");
+  });
+
+  it("E3: two commands with the same name each expand", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a", "/fix b"], "/fix a\n\n/fix b");
+    await sendEdited(h, "/fix A\n\n/fix B", "Fix:\n\nA\n\nDone.\n\nFix:\n\nB\n\nDone.");
+  });
+
+  it("E3: a part taken out leaves the command with as many paragraphs as it had", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix A\n\nb", "Fix:\n\nA\n\nb\n\nDone.");
+  });
+
+  it("E3: a new part goes before what the field already has", async () => {
+    const h = heldPanel();
+    h.send("start");
+    await waitFor(() => expect(h.gates).toHaveLength(1));
+    h.send("/fix a");
+    expect(h.store.queued()).toHaveLength(1);
+    h.type("mine");
+    h.stop();
+    await waitFor(() => expect(h.ta().value).toBe("/fix a\n\nmine"));
+    await waitFor(() => expect(h.store.streaming()).toBe(false));
+    await sendEdited(h, "/fix a\n\nmine", "Fix:\n\na\n\nDone.\n\nmine");
+  });
+
+  it("E3: a text with no command goes out as it was typed", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["hello\n\nworld", "other"], "hello\n\nworld\n\nother");
+    await sendEdited(h, "hello\n\nworld\n\nother", "hello\n\nworld\n\nother");
+  });
+
+  it("E3: an unknown command goes out as it was typed", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/nope a\n\nb", "other"], "/nope a\n\nb\n\nother");
+    await sendEdited(h, "/nope a\n\nb\n\nother", "/nope a\n\nb\n\nother");
+  });
+
+  it("E3: an extra newline inside a command stays inside it", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    await sendEdited(h, "/fix A\n\n\nb\n\nother", "Fix:\n\nA\n\n\nb\n\nDone.\n\nother");
+  });
+
+  it("E3: the parts survive a chat change and come back with the joined text", async () => {
+    const first = heldStore();
+    const [store, setStore] = createSignal(first.store);
+    const { baseElement } = render(() => <AiPanel store={store()} slashCommands={COMMANDS} />);
+    const ta = (): HTMLTextAreaElement =>
+      baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    const type = (value: string): HTMLTextAreaElement => {
+      const el = ta();
+      el.value = value;
+      el.setSelectionRange(value.length, value.length);
+      fire.input(el);
+      return el;
+    };
+    const send = (value: string): void => {
+      fire.keyDown(type(value), { key: "Enter" });
+    };
+    send("start");
+    await waitFor(() => expect(first.gates).toHaveLength(1));
+    send("/fix a\n\nb");
+    send("other");
+    expect(first.store.queued()).toHaveLength(2);
+    fire.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(ta().value).toBe("/fix a\n\nb\n\nother"));
+    await waitFor(() => expect(first.store.streaming()).toBe(false));
+    setStore(readyStore());
+    flush();
+    expect(ta().value).toBe("");
+    setStore(first.store);
+    flush();
+    expect(ta().value).toBe("/fix a\n\nb\n\nother");
+    fire.keyDown(type("/fix A\n\nb\n\nother"), { key: "Enter" });
+    await waitFor(() => expect(first.gates).toHaveLength(2));
+    first.gates[1]!();
+    await waitFor(() => expect(first.sent).toHaveLength(2));
+    expect(first.sent[1]).toBe("Fix:\n\nA\n\nb\n\nDone.\n\nother");
+  });
+
+  it("E3: the parts survive the panel closing and coming back", async () => {
+    const h = heldPanel();
+    await queueAndStop(h, ["/fix a\n\nb", "other"], "/fix a\n\nb\n\nother");
+    h.unmount();
+    // Re-mounting the same store restores the parked draft.
+    const again = render(() => <AiPanel store={h.store} slashCommands={COMMANDS} />);
+    const ta = (): HTMLTextAreaElement =>
+      again.baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    await waitFor(() => expect(ta().value).toBe("/fix a\n\nb\n\nother"));
+    const el = ta();
+    el.value = "/fix A\n\nb\n\nother";
+    el.setSelectionRange(el.value.length, el.value.length);
+    fire.input(el);
+    fire.keyDown(el, { key: "Enter" });
+    await waitFor(() => expect(h.gates).toHaveLength(2));
+    h.gates[1]!();
+    await waitFor(() => expect(h.sent).toHaveLength(2));
+    expect(h.sent[1]).toBe("Fix:\n\nA\n\nb\n\nDone.\n\nother");
+    again.unmount();
   });
 });
 

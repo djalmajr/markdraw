@@ -708,7 +708,7 @@ describe("the mounted app, its drawings and its exit", () => {
         for (const pane of [0, 1]) Object.assign(guest(pane), { getScene: async () => ({ elements: [] }) });
         const first = await generated("append");
         expectAppended(first, drawing());
-        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: expect.objectContaining(FILES) });
+        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: expect.objectContaining(FILES), from: "assistant" });
         expectAppended(await generated("append"), drawing({ elements: first.elements }));
       }, APP_TIMEOUT);
 
@@ -869,6 +869,8 @@ describe("the mounted app, its drawings and its exit", () => {
       const arg = args as Record<string, any>;
       const run = async (action: () => unknown) => { await held.get(command); return action(); };
       switch (command) {
+        // The answer that asks for a whole read: this disk has no reader of a part.
+        case "read_dir_changes": return run(() => ({ whole: true, folders: [] }));
         case "read_dir":
           return run(() => [...disk.keys()].map((path) => path.slice(workspace.length + 1))
             .map((path) => ({ kind: "file", name: path, path })));
@@ -1388,6 +1390,7 @@ describe("the mounted app, its drawings and its exit", () => {
         const ask = vi.fn(async (_losses: Losses) => true);
         const exit = vi.fn(async () => {});
         const { quit } = createQuit({
+          chats: { flush: async () => {} },
           panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
           scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
           ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit,
@@ -3531,6 +3534,7 @@ describe("the mounted app, its drawings and its exit", () => {
       invoke.mockImplementation(async (command) => (command === "read_file" ? "alpha" : undefined));
       const ask = vi.fn(async (_losses: Losses) => false);
       const { quit } = createQuit({
+        chats: { flush: async () => {} },
         panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
         scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
         ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit: async () => {},

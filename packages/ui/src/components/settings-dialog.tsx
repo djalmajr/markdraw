@@ -72,6 +72,7 @@ import {
 } from "./model-picker.tsx";
 import { confirm } from "./confirm-dialog.tsx";
 import { showToast } from "./ui/toast.tsx";
+import { skillDescriptionPlainText } from "../lib/plain-description.ts";
 
 const messages = m as unknown as Record<string, () => string>;
 const SETTINGS_LABEL_FALLBACKS: Record<string, string> = {
@@ -1338,6 +1339,9 @@ function scopeLabel(scope: "global" | "project"): string {
 }
 
 function SkillCard(props: { skill: SettingsSkill; onOpen: () => void }): JSX.Element {
+  const plainDescription = createMemo(() =>
+    props.skill.description ? skillDescriptionPlainText(props.skill.description) : "",
+  );
   const active = createMemo(() => props.skill.sources.find((s) => s.active) ?? props.skill.sources[0]);
   const sourceSummary = createMemo(() => {
     useLocale();
@@ -1354,8 +1358,8 @@ function SkillCard(props: { skill: SettingsSkill; onOpen: () => void }): JSX.Ele
         </span>
         <div class="settings-mcp-card-info">
           <span class="settings-mcp-card-name">{props.skill.name}</span>
-          <Show when={props.skill.description}>
-            <span class="settings-skill-description-preview">{props.skill.description}</span>
+          <Show when={plainDescription()}>
+            <span class="settings-skill-description-preview">{plainDescription()}</span>
           </Show>
         </div>
         <IconChevronRight width={14} height={14} class="settings-skill-card-chevron" aria-hidden="true" />
@@ -1380,6 +1384,9 @@ function SkillCard(props: { skill: SettingsSkill; onOpen: () => void }): JSX.Ele
 }
 
 function SkillDetail(props: { skill: SettingsSkill; onBack: () => void }): JSX.Element {
+  const plainDescription = createMemo(() =>
+    props.skill.description ? skillDescriptionPlainText(props.skill.description) : "",
+  );
   const active = createMemo(() => props.skill.sources.find((s) => s.active) ?? props.skill.sources[0]);
   return (
     <div class="settings-section">
@@ -1396,8 +1403,8 @@ function SkillDetail(props: { skill: SettingsSkill; onBack: () => void }): JSX.E
         <h3 class="settings-h3" style={{ margin: "0" }}>{props.skill.name}</h3>
       </div>
 
-      <Show when={props.skill.description}>
-        <p class="settings-skill-description">{props.skill.description}</p>
+      <Show when={plainDescription()}>
+        <p class="settings-skill-description">{plainDescription()}</p>
       </Show>
 
       <Show when={props.skill.slashCommands?.length}>
@@ -1541,7 +1548,7 @@ function McpServerCard(props: {
         : "settings-mcp-status-dot";
 
   return (
-    <div class="settings-mcp-card" role="group" aria-label={props.title}>
+    <div class="settings-mcp-card" role="group" aria-label={props.title} data-mcp-card={props.server.id}>
       <div class="settings-mcp-card-header">
         <span class="settings-mcp-avatar" aria-hidden="true">
           {(props.server.name || props.server.id).charAt(0).toUpperCase()}
@@ -1558,6 +1565,7 @@ function McpServerCard(props: {
           <div class="settings-mcp-card-actions">
             <ToggleSwitch
               aria-labelledby={nameId}
+              data-mcp-control="switch"
               checked={props.server.enabled}
               onChange={(checked) => props.onToggle(checked)}
             >
@@ -1576,10 +1584,10 @@ function McpServerCard(props: {
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_approve_note"))}
           </span>
-          <Button size="sm" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
+          <Button size="sm" data-mcp-control="allow" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
             {(useLocale(), label("settings_mcp_allow"))}
           </Button>
-          <Button size="sm" variant="ghost" loading={denying()} onClick={() => run(setDenying, denying, props.onDeny)}>
+          <Button size="sm" data-mcp-control="deny" variant="ghost" loading={denying()} onClick={() => run(setDenying, denying, props.onDeny)}>
             {(useLocale(), label("settings_mcp_deny"))}
           </Button>
         </div>
@@ -1589,7 +1597,7 @@ function McpServerCard(props: {
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_denied_note"))}
           </span>
-          <Button size="sm" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
+          <Button size="sm" data-mcp-control="allow" loading={approving()} onClick={() => run(setApproving, approving, props.onApprove)}>
             {(useLocale(), label("settings_mcp_allow"))}
           </Button>
         </div>
@@ -1599,7 +1607,7 @@ function McpServerCard(props: {
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_revoke_note"))}
           </span>
-          <Button size="sm" loading={revoking()} onClick={() => run(setRevoking, revoking, props.onRevoke)}>
+          <Button size="sm" data-mcp-control="revoke" loading={revoking()} onClick={() => run(setRevoking, revoking, props.onRevoke)}>
             {(useLocale(), label("settings_mcp_revoke"))}
           </Button>
         </div>
@@ -1609,7 +1617,7 @@ function McpServerCard(props: {
           <span class="settings-mcp-auth-note">
             {(useLocale(), label("settings_mcp_requires_auth"))}
           </span>
-          <Button size="sm" loading={authorizing()} onClick={() => authorize()}>
+          <Button size="sm" data-mcp-control="authorize" loading={authorizing()} onClick={() => authorize()}>
             {(useLocale(), label("settings_mcp_authorize"))}
           </Button>
         </div>
@@ -1623,6 +1631,7 @@ function McpServerCard(props: {
         <Show when={tools().length > MCP_TOOLS_VISIBLE}>
           <button
             type="button"
+            data-mcp-control="show-toggle"
             class="settings-mcp-show-toggle"
             onClick={() => setExpanded((open) => !open)}
           >
@@ -1647,6 +1656,7 @@ function McpServerCard(props: {
         <div class="settings-mcp-card-footer">
           <button
             type="button"
+            data-mcp-control="edit"
             aria-label={(useLocale(), label("settings_mcp_edit"))}
             class="settings-mcp-remove"
             onClick={() => props.onEdit()}
@@ -1655,6 +1665,7 @@ function McpServerCard(props: {
           </button>
           <button
             type="button"
+            data-mcp-control="remove"
             aria-label={(useLocale(), label("settings_mcp_remove"))}
             class="settings-mcp-remove"
             onClick={() => props.onRemove()}
@@ -1696,6 +1707,98 @@ function mcpGroupOf(s: SettingsMcpServer): McpGroupKey {
 
 /** What `mcp_server_set_settings` rejects with when the user declined the native confirmation. */
 const MCP_MASK_DECLINED = "declined";
+
+/** One row of the flat MCP list: a group heading, or a server card. */
+type McpListEntry =
+  | { kind: "heading"; key: string; titleKey: string }
+  | { kind: "server"; server: SettingsMcpServer };
+
+/** One row of the flat list. The single `entry` accessor is read through
+ *  two memos, so a heading and a card never need a cast to tell apart. */
+function McpListItem(props: {
+  entry: () => McpListEntry;
+  servers: () => readonly SettingsMcpServer[];
+  onRemove: (server: SettingsMcpServer) => void;
+  onToggle: (id: string, checked: boolean) => void;
+  onAuthorize: (id: string) => void;
+  onApprove: (id: string) => void;
+  onDeny: (id: string) => void;
+  onRevoke: (id: string) => void;
+  onEdit: (server: SettingsMcpServer) => void;
+}): JSX.Element {
+  const heading = createMemo(() => {
+    const e = props.entry();
+    return e.kind === "heading" ? e : null;
+  });
+  const server = createMemo(() => {
+    const e = props.entry();
+    return e.kind === "server" ? e.server : null;
+  });
+  return (
+    <Show
+      when={heading()}
+      fallback={
+        <Show when={server()}>
+          {(s) => (
+            <McpServerCard
+              server={s()}
+              title={mcpServerTitle(s(), props.servers())}
+              showId={sharesMcpName(s(), props.servers())}
+              onRemove={() => props.onRemove(s())}
+              onToggle={(checked) => props.onToggle(s().id, checked)}
+              onAuthorize={() => props.onAuthorize(s().id)}
+              onApprove={() => props.onApprove(s().id)}
+              onDeny={() => props.onDeny(s().id)}
+              onRevoke={() => props.onRevoke(s().id)}
+              onEdit={() => props.onEdit(s())}
+            />
+          )}
+        </Show>
+      }
+    >
+      {(h) => (
+        <h4 class="settings-mcp-group-title">
+          {(useLocale(), label(h().titleKey))}
+        </h4>
+      )}
+    </Show>
+  );
+}
+
+type McpControlKind = "switch" | "edit" | "remove" | "authorize" | "allow" | "deny" | "revoke" | "show-toggle";
+
+/** Which control of a card an element is: its `data-mcp-control` marker. */
+function mcpControlKindOf(el: HTMLElement | null): McpControlKind | null {
+  if (!el) return null;
+  return el.getAttribute("data-mcp-control") as McpControlKind | null;
+}
+
+/** The control of a kind inside a card, by its `data-mcp-control` marker. */
+function mcpControlInCard(card: HTMLElement, kind: McpControlKind): HTMLElement | null {
+  return card.querySelector<HTMLElement>(`[data-mcp-control="${kind}"]`);
+}
+
+function mcpCardById(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-mcp-card="${CSS.escape(id)}"]`);
+}
+
+/** Focuses only when the browser dropped the focus: to the body, to a detached
+ *  element, or to the dialog itself, which takes it when its control leaves the
+ *  page. A focus the person moved meanwhile is never stolen. An extra
+ *  predicate can count one more element as dropped: the dialog refocuses
+ *  its Close button when the form view switches back, which is not a move
+ *  by the person. */
+function focusWhenFocusWasLost(
+  target: HTMLElement | null,
+  isNowhere?: (el: HTMLElement) => boolean,
+): void {
+  if (!target || !target.isConnected) return;
+  const active = document.activeElement as HTMLElement | null;
+  const isOnDialog = active?.matches('[role="dialog"], [role="alertdialog"]');
+  if (!active || active === document.body || !active.isConnected || isOnDialog || isNowhere?.(active)) {
+    target.focus();
+  }
+}
 
 function MarkdrawMcpServerSettings(props: SettingsDialogProps): JSX.Element {
   const ids = createUniqueId();
@@ -1791,6 +1894,107 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       .filter((g) => g.servers.length > 0);
   });
 
+  // One flat, id-keyed list: headings sit where their group starts, and a
+  // card moves inside this same <For> when its group changes, so the DOM
+  // node survives a toggle or a late host answer. The old nested per-group
+  // <For> remounted a card on every group change.
+  const mcpListEntries = createMemo<McpListEntry[]>(() => {
+    const entries: McpListEntry[] = [];
+    for (const group of mcpGroups()) {
+      entries.push({ kind: "heading", key: `heading:${group.titleKey}`, titleKey: group.titleKey });
+      for (const server of group.servers) entries.push({ kind: "server", server });
+    }
+    return entries;
+  });
+
+  // A browser drops the focus when a node of the page is moved (`insertBefore` of
+  // one that is there), and the dialog can take it. So the control that has it is
+  // noted when the list changed and the page did not yet, and gets it back after.
+  createEffect(
+    () => {
+      void mcpListEntries();
+      const control = document.activeElement as HTMLElement | null;
+      return { control, serverId: control?.closest("[data-mcp-card]")?.getAttribute("data-mcp-card") };
+    },
+    ({ control, serverId }) => {
+      if (!control || !serverId) return;
+      if (control.isConnected) return focusWhenFocusWasLost(control);
+      // The control is another one now: a card that was made again.
+      const card = mcpCardById(serverId);
+      const kind = mcpControlKindOf(control);
+      if (card && kind) focusWhenFocusWasLost(mcpControlInCard(card, kind));
+    },
+  );
+
+  // Focus after a save: the saved server's edit button, once the list
+  // shows it (the host may answer late). Cleared on the first attempt.
+  const [pendingEditFocus, setPendingEditFocus] = createSignal<string | null>(null);
+  createEffect(
+    () => ({ wanted: pendingEditFocus(), view: view(), servers: props.mcpServers ?? [] }),
+    (state) => {
+      if (!state.wanted || state.view !== "list") return;
+      if (!state.servers.some((s) => s.id === state.wanted)) return;
+      const card = mcpCardById(state.wanted);
+      if (!card) return;
+      setPendingEditFocus(null);
+      focusWhenFocusWasLost(
+        mcpControlInCard(card, "edit"),
+        (el) => el.getAttribute("aria-label") === label("about_close"),
+      );
+    },
+  );
+
+  // Focus after a removal: the same control of the next card in display
+  // order, else of the previous, else "New MCP server". Captured when the
+  // removal starts, applied when the server leaves the list.
+  const [pendingRemovalFocus, setPendingRemovalFocus] = createSignal<
+    { id: string; kind: McpControlKind; order: string[]; index: number } | null
+  >(null);
+  createEffect(
+    () => ({ pending: pendingRemovalFocus(), servers: props.mcpServers ?? [] }),
+    (state) => {
+      const pending = state.pending;
+      if (!pending) return;
+      if (state.servers.some((s) => s.id === pending.id)) return;
+      setPendingRemovalFocus(null);
+      const present = new Set(state.servers.map((s) => s.id));
+      const candidates = [
+        ...pending.order.slice(pending.index + 1),
+        ...pending.order.slice(0, pending.index).reverse(),
+      ].filter((candidate) => present.has(candidate));
+      for (const candidate of candidates) {
+        const card = mcpCardById(candidate);
+        const target = card ? mcpControlInCard(card, pending.kind) : null;
+        if (target) {
+          focusWhenFocusWasLost(target);
+          return;
+        }
+      }
+      focusWhenFocusWasLost(document.querySelector<HTMLElement>(".settings-mcp-new-row"));
+    },
+  );
+
+  // What opened the form, so the back arrow can give the focus back.
+  type FormOrigin = { kind: "new" } | { kind: "edit"; id: string };
+  let formOrigin: FormOrigin | null = null;
+  const [returnFocus, setReturnFocus] = createSignal<FormOrigin | null>(null);
+  createEffect(
+    () => ({ origin: returnFocus(), view: view() }),
+    (state) => {
+      if (!state.origin || state.view !== "list") return;
+      setReturnFocus(null);
+      // The card may have left the list while its form was open: the focus
+      // goes to "New MCP server" instead of failing on a missing card.
+      const card = state.origin.kind === "edit" ? mcpCardById(state.origin.id) : null;
+      const target =
+        state.origin.kind === "new"
+          ? document.querySelector<HTMLElement>(".settings-mcp-new-row")
+          : (card ? mcpControlInCard(card, "edit") : null) ??
+            document.querySelector<HTMLElement>(".settings-mcp-new-row");
+      if (target) target.focus();
+    },
+  );
+
   /** The id the host refused: a server the list on the screen did not have. */
   const [refusedId, setRefusedId] = createSignal<string | null>(null);
   /** Why the last save failed (disk, permission, unreadable config): shown
@@ -1811,6 +2015,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 
   function resetForm(): void {
     formTurn += 1;
+    formOrigin = null;
     setSavingServer(false);
     setSaveError(null);
     setRefusedId(null);
@@ -1835,6 +2040,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 
   function openAdd(): void {
     resetForm();
+    formOrigin = { kind: "new" };
     setView("form");
   }
 
@@ -1847,7 +2053,33 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
     setArgs((server.args ?? []).join(" "));
     setUrl(server.url ?? "");
     setHeaders(serializeHeaders(server.headers));
+    formOrigin = { kind: "edit", id: server.id };
     setView("form");
+  }
+
+  function goBackFromForm(): void {
+    const origin = formOrigin;
+    resetForm();
+    setView("list");
+    if (origin) setReturnFocus(origin);
+  }
+
+  /** Captures the focused control of the removed card before the host
+   *  answers, so the removal effect can move the focus to the same control
+   *  of the neighbouring card. Focus elsewhere is left alone. */
+  function handleRemove(server: SettingsMcpServer): void {
+    const active = document.activeElement as HTMLElement | null;
+    const card = active?.closest?.<HTMLElement>("[data-mcp-card]");
+    if (card?.getAttribute("data-mcp-card") === server.id) {
+      const kind = mcpControlKindOf(active);
+      if (kind) {
+        const order = mcpListEntries().flatMap((entry) =>
+          entry.kind === "server" ? [entry.server.id] : [],
+        );
+        setPendingRemovalFocus({ id: server.id, kind, order, index: order.indexOf(server.id) });
+      }
+    }
+    void props.onRemoveMcpServer?.(server.id);
   }
 
   /** Parse the "Key: Value" (one per line) headers textarea into a record. */
@@ -1930,6 +2162,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       return;
     }
     if (turn !== formTurn) return;
+    setPendingEditFocus(trimmedId);
     resetForm();
     setView("list");
   }
@@ -1967,33 +2200,26 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
             }
           >
             <div class="settings-mcp-groups">
-              <For each={mcpGroups()}>
-                {(group) => (
-                  <div class="settings-mcp-group">
-                    <h4 class="settings-mcp-group-title">
-                      {(useLocale(), label(group.titleKey))}
-                    </h4>
-                    <div class="settings-mcp-list">
-                      <For each={group.servers}>
-                        {(server) => (
-                          <McpServerCard
-                            server={server}
-                            title={mcpServerTitle(server, props.mcpServers ?? [])}
-                            showId={sharesMcpName(server, props.mcpServers ?? [])}
-                            onRemove={() => void props.onRemoveMcpServer?.(server.id)}
-                            onToggle={(checked) => void props.onToggleMcpServer?.(server.id, checked)}
-                            onAuthorize={() => props.onAuthorizeMcpServer?.(server.id)}
-                            onApprove={() => props.onApproveMcpServer?.(server.id)}
-                            onDeny={() => props.onDenyMcpServer?.(server.id)}
-                            onRevoke={() => props.onRevokeMcpServer?.(server.id)}
-                            onEdit={() => openEdit(server)}
-                          />
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                )}
-              </For>
+              <div class="settings-mcp-list">
+                <For
+                  each={mcpListEntries()}
+                  keyed={(entry) => (entry.kind === "heading" ? entry.key : `server:${entry.server.id}`)}
+                >
+                  {(entry) => (
+                    <McpListItem
+                      entry={entry}
+                      servers={() => props.mcpServers ?? []}
+                      onRemove={(server) => handleRemove(server)}
+                      onToggle={(serverId, checked) => void props.onToggleMcpServer?.(serverId, checked)}
+                      onAuthorize={(serverId) => props.onAuthorizeMcpServer?.(serverId)}
+                      onApprove={(serverId) => props.onApproveMcpServer?.(serverId)}
+                      onDeny={(serverId) => props.onDenyMcpServer?.(serverId)}
+                      onRevoke={(serverId) => props.onRevokeMcpServer?.(serverId)}
+                      onEdit={(server) => openEdit(server)}
+                    />
+                  )}
+                </For>
+              </div>
             </div>
           </Show>
 
@@ -2020,10 +2246,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
               type="button"
               class="settings-back"
               aria-label={(useLocale(), label("settings_ai_back"))}
-              onClick={() => {
-                resetForm();
-                setView("list");
-              }}
+              onClick={() => goBackFromForm()}
             >
               <IconArrowLeft width={14} height={14} />
             </button>

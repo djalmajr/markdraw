@@ -1034,6 +1034,8 @@ export function PaneView(props: PaneViewProps) {
               content={pane().savedContent()}
               buffer={pane().editorContent()}
               documentKey={pane().tabs.activeTabId()}
+              documentPath={pane().selectedFile()?.path}
+              documentRootId={docRootId()}
               history={editorHistory}
               darkMode={s.darkMode()}
               fileName={pane().selectedFile()?.name}

@@ -531,6 +531,26 @@ describe("the items belong to their conversation", () => {
     expect(chips()).toEqual([]);
   });
 
+  it.each(["a draft", "an edit"])("a deleted one that is on the screen keeps nothing of %s (MRK-107)", async (what) => {
+    const a = app();
+    const chat = a.chats.activeId()!;
+    const wire = a.chats.draftIdOf(chat)!;
+    a.tree(ALPHA);
+    if (what === "an edit") {
+      send("one");
+      await a.answer();
+      button("Edit and resend");
+    }
+    type("doomed words");
+    act(() => a.state.deleteChat(chat));
+    await settle();
+    expect(a.state.aiDrafts.has(wire)).toBe(false);
+    expect(a.state.aiDrafts.take(wire)).toBeUndefined();
+    expect(a.state.aiDrafts.takeEdit(wire, () => true)).toBeUndefined();
+    expect(a.state.aiDrafts.items(wire)).toEqual([]);
+    expect([field().value, chips()]).toEqual(["", []]);
+  });
+
   it("the next message of the queue goes with its own files while another chat is on the screen", async () => {
     const a = app();
     const first = a.chats.activeId()!;
@@ -1097,8 +1117,8 @@ describe("a file that is still being read", () => {
       const pane = a.state.paneManager.activePane();
       pane.setSelectedFile({ name: "beta.md", path: "beta.md", kind: "file" });
       pane.setSelectedRootId("r");
+      pane.setEditorContent("beta-TEXT");
     });
-    // Empty, so its file goes for it.
     send("one");
     mention("two ", "alpha");
     mention(field().value, "beta");
@@ -1107,7 +1127,10 @@ describe("a file that is still being read", () => {
     takeOut("beta.md");
     await a.reads[0]!.land();
     await a.answer();
-    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT", "beta.md-TEXT"], words: "two @alpha.md @beta.md" });
+    // Beta goes once, as the open document's text — the mention's read is
+    // dropped while it is on the screen, and taking the chip out changes
+    // nothing for the message that waits.
+    expect(a.requests()[1]).toEqual({ files: ["beta-TEXT", "alpha.md-TEXT"], words: "two @alpha.md @beta.md" });
   });
 });
 
@@ -3261,6 +3284,31 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       ]);
     });
 
+    it("moved into a folder that is open inside another one: the open document goes once (MRK-296)", async () => {
+      const a = app();
+      for (const id of ["q", "q/in"]) act(() => a.state.addRoot({ collapsed: false, entries: [], id, name: id }));
+      a.tree(ALPHA, "old-TEXT");
+      act(() => a.state.noteFileMoved("r/alpha.md", "q/in/alpha.md"));
+      expect(a.state.aiContextItems()).toMatchObject([{ path: "alpha.md", rootId: "q/in" }]);
+      a.open("in/alpha.md", "now-TEXT", "q");
+      expect(chips()).toEqual(["alpha.md"]);
+      send("one");
+      await a.answer();
+      expect(a.sources()).toEqual(["alpha.md at in/alpha.md"]);
+      expect(a.requests()[0]!.files).toEqual(["now-TEXT"]);
+      expect(shownFiles()).toEqual(["in/alpha.md"]);
+    });
+
+    it("the same name in a folder inside another one is another file", async () => {
+      const a = app();
+      for (const id of ["q", "q/in"]) act(() => a.state.addRoot({ collapsed: false, entries: [], id, name: id }));
+      a.tree({ label: "alpha.md", path: "alpha.md", rootId: "q/in" }, "inner-TEXT");
+      a.open("alpha.md", "outer-TEXT", "q");
+      send("one");
+      await a.answer();
+      expect(a.requests()[0]!.files.toSorted()).toEqual(["inner-TEXT", "outer-TEXT"]);
+    });
+
     it("a message that waits, and its × still takes the file out", async () => {
       const a = app();
       send("one");
@@ -3976,12 +4024,13 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       return app();
     }
     /** From now on the store takes `room` more characters of chats: with the
-     *  first number, an index with a pin, and not the longer name. */
-    function fill({ room = 35, error = "QuotaExceededError" } = {}): void {
+     *  first number, an index with a pin, and not the longer name. The answer
+     *  gives it room again. */
+    function fill({ room = 35, error = "QuotaExceededError" } = {}): () => void {
       const data = new Map(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key)!]));
       const isChat = (key: string) => key.startsWith("markdraw-ai-chat");
       const size = () => [...data].reduce((sum, [key, value]) => sum + (isChat(key) ? key.length + value.length : 0), 0);
-      const most = size() + room;
+      let most = size() + room;
       vi.stubGlobal("localStorage", {
         getItem: (key: string) => data.get(key) ?? null,
         removeItem: (key: string) => void data.delete(key),
@@ -3996,6 +4045,7 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
         },
       });
       onTestFinished(() => void vi.unstubAllGlobals());
+      return () => void (most = Infinity);
     }
     const words = () => ["c1", "c2", "c3"].map((id) => getChatMessages(id).map(({ content }) => content));
     const ALL = ["c1", "c2", "c3"].map((id) => [`asked in ${id}`, "ok"]);
@@ -4034,22 +4084,25 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(shownFiles()).toEqual([LONG]);
     });
 
-    it("a new message in the open chat is an ordinary write: it makes room, before and after the rename", async () => {
+    it("a new message that has no room takes none from another chat, and is stored when there is room", async () => {
       for (const when of ["before", "after"]) {
         const a = chatsWith("c3");
         await saved();
-        fill();
+        const makeRoom = fill();
         if (when === "after") {
           move(a, "alpha.md", LONG);
           await saved();
-          expect(words()).toEqual(ALL);
         }
         send("a new question");
         if (when === "before") move(a, "alpha.md", LONG);
         await saved();
-        expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok", "a new question"]);
+        expect(words()).toEqual(ALL);
+        expect(said(a)).toContain("a new question");
+        makeRoom();
+        await a.answer("c3");
+        await saved();
+        expect(words()).toEqual([ALL[0], ALL[1], ["asked in c3", "ok", "a new question", "ok"]]);
         expect(nameIn("c3")).toBe(LONG);
-        expect(localStorage.getItem(`${MESSAGES}c1`)).toBeNull();
         vi.unstubAllGlobals();
         cleanup();
         localStorage.clear();
@@ -4134,29 +4187,36 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(words()).toEqual(ALL);
     });
 
-    it("the copy of a renamed chat is a new chat: it is stored, and makes room", async () => {
+    it("the copy of a renamed chat is a new chat: it takes no room from another, and is stored when there is room", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
+      const makeRoom = fill();
       move(a, "alpha.md", LONG);
       act(() => a.state.forkChat("c3"));
       const copy = a.chats.activeId()!;
+      expect(copy).not.toBe("c3");
+      await saved();
+      expect(words()).toEqual(ALL);
+      makeRoom();
+      act(() => a.state.closeChat(copy));
       expect(getChatMessages(copy).map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
       expect(nameIn(copy)).toBe(LONG);
-      expect(getChatMessages("c3")).toHaveLength(2);
     });
 
-    it("the same words sent with another file are not a rename: the new file is stored", async () => {
+    it("the same words sent with another file are not a rename: the new file is stored when there is room", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
+      const makeRoom = fill();
       a.tree({ label: LONG, path: LONG, rootId: "r" });
       button("Edit and resend");
       later();
       enter();
       await a.answer();
       await saved();
-      expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
+      expect(words()).toEqual(ALL);
+      makeRoom();
+      act(() => a.state.closeChat("c3"));
+      expect(words()).toEqual(ALL);
       expect(nameIn("c3")).toBe(LONG);
     });
 
@@ -4179,31 +4239,18 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       ]);
     });
 
-    it("the last words of a chat that is closed after the rename are saved as before", async () => {
-      const a = chatsWith("c3");
-      await saved();
-      fill();
-      move(a, "alpha.md", LONG);
-      send("a new question");
-      act(() => a.state.closeChat("c3"));
-      expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok", "a new question"]);
-    });
-
     it("a message that had no room, then a rename: the close still saves it, when there is room by then", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
-      // More than one chat takes: the first save makes room and has not enough.
-      const long = "word ".repeat(80).trim();
-      send(long);
+      const makeRoom = fill();
+      send("a new question");
       await saved();
-      const stored = () => getChatMessages("c3").map(({ content }) => content);
-      expect(stored()).toEqual(["asked in c3", "ok"]);
       move(a, "alpha.md", LONG);
       await saved();
-      act(() => a.state.deleteChat("c2"));
+      expect(words()).toEqual(ALL);
+      makeRoom();
       act(() => a.state.closeChat("c3"));
-      expect(stored()).toEqual(["asked in c3", "ok", long]);
+      expect(words()).toEqual([ALL[0], ALL[1], ["asked in c3", "ok", "a new question"]]);
     });
 
     it("with room, an open chat that is closed has the new name in the store", async () => {
@@ -4272,5 +4319,50 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(a.requests(chat)[0]!.files).toEqual(["alpha-TEXT"]);
       expect(a.asked.map(({ path }) => path)).toEqual(["beta.md"]);
     });
+  });
+});
+
+describe("the chip of the open document follows what is sent (C1)", () => {
+  it("comes with the first text, goes when the document is empty, and keeps the field focus", () => {
+    const a = app();
+    a.open("note.md", "");
+    expect(chips()).toEqual([]);
+    field().focus();
+    a.edit("hello");
+    expect(chips()).toEqual(["note.md"]);
+    expect(document.activeElement).toBe(field());
+    a.edit("");
+    expect(chips()).toEqual([]);
+    expect(document.activeElement).toBe(field());
+  });
+});
+
+describe("the empty chat counts what is sent, open document once (C3)", () => {
+  it("a drawing, the open Markdown twice and an AsciiDoc: two taken out, one singular document left", async () => {
+    const a = app();
+    a.open("note.md", "OPEN-TEXT");
+    const DRAWING: AiMentionEntry = { label: "map.excalidraw", path: "map.excalidraw", rootId: "r" };
+    const GUIDE: AiMentionEntry = { label: "guide.adoc", path: "guide.adoc", rootId: "r" };
+    a.tree({ label: "note.md", path: "note.md", rootId: "r" });
+    a.tree(DRAWING);
+    a.tree(GUIDE);
+    // The open document counts once, though "Add to chat" added it again.
+    expect(a.state.sentContextItems().map((item) => item.path)).toEqual([
+      "note.md",
+      "map.excalidraw",
+      "guide.adoc",
+    ]);
+    expect(field().placeholder).toBe("Ask about these documents…");
+    expect(document.body.textContent).toContain("Ask anything about these documents");
+    takeOut("map.excalidraw");
+    takeOut("guide.adoc");
+    expect(chips()).toEqual(["note.md"]);
+    expect(a.state.sentContextItems().map((item) => item.path)).toEqual(["note.md"]);
+    expect(field().placeholder).toBe("Ask about this document…");
+    expect(document.body.textContent).toContain("Ask anything about this document");
+    expect(document.body.textContent).not.toContain("Ask anything about these documents");
+    send("hi");
+    await a.answer();
+    expect(a.requests()).toEqual([{ files: ["OPEN-TEXT"], words: "hi" }]);
   });
 });

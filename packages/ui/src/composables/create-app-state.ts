@@ -18,7 +18,6 @@ import {
 import { createAiChatApprovals } from "./create-ai-chat-approvals.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
-import { createAiInlineStore } from "./create-ai-inline-store.ts";
 import { createAiRead, installAiDraftRegistry, type AiRead, type AiReadFile } from "./create-ai-drafts.ts";
 import {
   type AiContextItem,
@@ -433,11 +432,17 @@ export function holdsDocument(pane: PaneStore): boolean {
   return pane.tabs.tabs().some((tab) => tab.filePath && !tab.needsLoad);
 }
 
-export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
+/** The mode of the pane for the buttons of the toolbar, also while its file is read: a
+ *  press on a mode then counts when the text arrives (MRK-444). */
+export function toolbarPaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
   const file = pane.selectedFile();
   const kind = file ? fileKind(file.name) : null;
   if (kind === "image" || kind === "pdf") return "preview";
-  const mode = kind === "other" && pane.html() !== UNSUPPORTED_CONTENT ? "edit" : pane.editorMode();
+  return kind === "other" && pane.html() !== UNSUPPORTED_CONTENT ? "edit" : pane.editorMode();
+}
+
+export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
+  const mode = toolbarPaneEditorMode(pane);
   // Keep the preview's loading/error display available without mounting an
   // editor on a restored tab whose working buffer has not been read yet.
   if (mode !== "preview" && pane.tabs.getActiveTab()?.needsLoad) return "preview";
@@ -596,6 +601,7 @@ export function createAppState(config: AppStateConfig) {
   // ── Editor state ────────────────────────────────────────────────────────
 
   const editorMode = createMemo(() => effectivePaneEditorMode(paneManager.activePane()));
+  const toolbarEditorMode = createMemo(() => toolbarPaneEditorMode(paneManager.activePane()));
   const setEditorMode = ((value: unknown) =>
     (paneManager.activePane().setEditorMode as (v: unknown) => unknown)(value)) as Setter<"edit" | "split" | "preview">;
   const editorVisible = () => editorMode() !== "preview";
@@ -894,7 +900,8 @@ export function createAppState(config: AppStateConfig) {
   const isUnsupported = () => html() === UNSUPPORTED_CONTENT;
 
   const canEdit = () => {
-    if (isUnsupported() || paneManager.activePane().tabs.getActiveTab()?.needsLoad) return false;
+    // Also while the file is read: a mode chosen then counts when the text arrives.
+    if (isUnsupported()) return false;
     const k = viewerKind();
     return k === "document" || k === "html" || k === "other";
   };
@@ -996,6 +1003,7 @@ export function createAppState(config: AppStateConfig) {
   const aiContextItems = (): AiContextItem[] => aiDrafts.items(aiSessions.activeStore().sessionId);
   const [activeFileContextDismissed, setActiveFileContextDismissed] = createSignal(false);
 
+  const hasOpenText = createMemo(() => /\S/.test(editorContent()));
   // The active-document chip (Markdown/AsciiDoc, plus Excalidraw — the chip is
   // label-only and the desktop read tool serves a scene outline for diagrams;
   // images/PDFs stay out since there's nothing textual to read). Re-appears
@@ -1005,6 +1013,8 @@ export function createAppState(config: AppStateConfig) {
     const f = selectedFile();
     const k = f ? fileKind(f.name) : null;
     if (!f || (k !== "document" && k !== "excalidraw")) return null;
+    // As in `getSentContextItems`: an empty document does not go with a message.
+    if (k === "document" && !hasOpenText()) return null;
     const rootId = documentRootId(paneManager.activePane());
     return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
@@ -1113,10 +1123,14 @@ export function createAppState(config: AppStateConfig) {
   }
 
   /** The document that a message sent now goes with. A drawing has no text to
-   *  send, so its chip is only shown. */
+   *  send, so its chip is only shown. An empty document is told too: it can have a
+   *  text when a message that waits leaves. */
   function openChatDocument(): AiOpenDocument | null {
-    const active = activeFileContext();
-    return active && fileKind(active.label) === "document" ? { ...active, moves: documentMoves.length } : null;
+    if (activeFileContextDismissed()) return null;
+    const f = selectedFile();
+    if (!f || fileKind(f.name) !== "document") return null;
+    const rootId = documentRootId(paneManager.activePane());
+    return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}), moves: documentMoves.length };
   }
   /** A draft of an earlier run of the app is gone, and another one can have its
    *  name now. */
@@ -1502,8 +1516,7 @@ export function createAppState(config: AppStateConfig) {
   // Multi-chat sidebar: a manager owning N chat-session stores (one per OPEN
   // tab) plus persistent history. The right-panel active tab is an ENCODED
   // string so a chat tab can carry its id: "toc" | "backlinks" | "chat:<id>".
-  // Inline actions (DJA-13) and diagram-from-text (DJA-14) keep their own
-  // ephemeral store. The provider is injected by the host.
+  // The provider is injected by the host.
   const aiApprovals = createAiChatApprovals({
     isOpen: (id) => aiSessions.storeFor(id) !== undefined,
     openFolders: () => roots().keys(),
@@ -1608,11 +1621,6 @@ export function createAppState(config: AppStateConfig) {
   const { sessions: restoredChats, activeId: restoredActive } = runWithOwner(null, () =>
     aiSessions.hydrate(persistedChats),
   );
-
-  // Inline overlay (DJA-13): floating ⌘I widget on the editor selection.
-  const aiInline = createAiInlineStore({
-    getProvider: () => config.createAIProvider?.() ?? null,
-  });
 
   // ── Right-panel tabs (specials + chats) ────────────────────────────────────
   // The strip mixes "special" panes (Outline / References — always mounted,
@@ -2483,6 +2491,7 @@ export function createAppState(config: AppStateConfig) {
    * components (and losing expanded state) on directory refresh.
    */
   function reconcileEntries(oldEntries: FSEntry[], newEntries: FSEntry[]): FSEntry[] {
+    if (oldEntries === newEntries) return oldEntries;
     const oldMap = new Map(oldEntries.map((e) => [e.path, e]));
     let changed = oldEntries.length !== newEntries.length;
 
@@ -3610,7 +3619,6 @@ export function createAppState(config: AppStateConfig) {
     noteFileMoved,
     aiSessions,
     aiApprovals,
-    aiInline,
     aiMode,
     setAiMode,
     // AI live plan (per-app-session, not persisted)
@@ -3669,6 +3677,7 @@ export function createAppState(config: AppStateConfig) {
     editorContent,
     editorFindTrigger,
     editorMode,
+    toolbarEditorMode,
     editorSearchOpen,
     editorVisible,
     editorWidth,

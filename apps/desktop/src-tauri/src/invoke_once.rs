@@ -46,10 +46,34 @@ impl Once {
     }
 }
 
+/// The `callId` a plugin command was sent with, when the page put one in
+/// its payload: a JSON body with a non-empty string `callId`. Anything else
+/// — no payload, another body, an empty or non-string id — counts as no id,
+/// and the call runs as before. The plugin command itself ignores the extra
+/// key; the wrapper that forwards it reads it first.
+pub fn numbered_call_id(payload: &tauri::ipc::InvokeBody) -> Option<String> {
+    let tauri::ipc::InvokeBody::Json(body) = payload else {
+        return None;
+    };
+    body.get("callId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// Claims the `callId` of a numbered plugin call, if there is one.
+/// `Some(true)` is the first call with this id and goes on; `Some(false)`
+/// is a re-send, which the wrapper answers as if nothing happened;
+/// `None` is a call with no id, which runs as before.
+pub fn claim_numbered(once: &Once, payload: &tauri::ipc::InvokeBody) -> Option<bool> {
+    numbered_call_id(payload).map(|id| once.claim(&id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use tauri::ipc::InvokeBody;
 
     #[test]
     fn the_first_call_with_an_id_runs_and_the_second_does_not() {
@@ -101,6 +125,55 @@ mod tests {
         // Only the oldest left, not the repeated one.
         assert!(once.claim("id-0"), "id-0 was pushed out by new-id");
         assert!(!once.claim(&format!("id-{}", CAPACITY - 1)));
+    }
+
+    #[test]
+    fn a_numbered_payload_gives_its_id_and_the_rest_give_none() {
+        let json = |value: serde_json::Value| InvokeBody::Json(value);
+        assert_eq!(
+            numbered_call_id(&json(
+                serde_json::json!({ "url": "https://x", "callId": "call-1" })
+            )),
+            Some("call-1".to_string())
+        );
+        assert_eq!(
+            numbered_call_id(&json(serde_json::json!({ "url": "https://x" }))),
+            None
+        );
+        assert_eq!(
+            numbered_call_id(&json(serde_json::json!({ "callId": "" }))),
+            None
+        );
+        assert_eq!(
+            numbered_call_id(&json(serde_json::json!({ "callId": 7 }))),
+            None
+        );
+        assert_eq!(numbered_call_id(&json(serde_json::json!([]))), None);
+        assert_eq!(numbered_call_id(&InvokeBody::Raw(vec![1, 2])), None);
+    }
+
+    #[test]
+    fn a_numbered_call_is_claimed_once_and_an_unnumbered_call_always_runs() {
+        let once = Once::default();
+        let numbered = InvokeBody::Json(serde_json::json!({ "callId": "call-1" }));
+        assert_eq!(
+            claim_numbered(&once, &numbered),
+            Some(true),
+            "the first call goes on"
+        );
+        assert_eq!(
+            claim_numbered(&once, &numbered),
+            Some(false),
+            "the re-send does not"
+        );
+        assert_eq!(
+            claim_numbered(
+                &once,
+                &InvokeBody::Json(serde_json::json!({ "url": "https://x" }))
+            ),
+            None,
+            "no id runs as before"
+        );
     }
 
     #[test]

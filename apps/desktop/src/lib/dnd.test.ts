@@ -187,6 +187,35 @@ describe("usesHtml5Drop", () => {
 // --- 2. HTML5 drop path -----------------------------------------------------
 
 describe("createHtml5DropHandlers", () => {
+  it("leaves a drag of an image of the preview alone in all four handlers, even with Files listed", () => {
+    const opened: string[] = [];
+    const failed: string[] = [];
+    const over: boolean[] = [];
+    const handlers = createHtml5DropHandlers({
+      onDropPath: (path) => opened.push(path),
+      onDropFailed: (name) => failed.push(name ?? ""),
+      setDragOver: (v) => over.push(v),
+    });
+    // Chromium lists Files for an image of the page; the preview's type
+    // says this drag is the editor's, not a file to open.
+    const types = ["application/x-markdraw-preview-image", "Files", "text/uri-list"];
+    const enter = dragEvent(types, "file:///home/u/foto.png\n", [{ name: "foto.png" }]);
+    const overEvent = dragEvent(types);
+    const leave = dragEvent(types);
+    const drop = dragEvent(types, "file:///home/u/foto.png\n", [{ name: "foto.png" }]);
+    handlers.dragenter(enter);
+    handlers.dragover(overEvent);
+    handlers.dragleave(leave);
+    handlers.drop(drop);
+    for (const event of [enter, overEvent, leave, drop]) {
+      expect(event.prevented).toBe(false);
+      expect(event.stopped).toBe(false);
+    }
+    expect(opened).toEqual([]);
+    expect(failed).toEqual([]);
+    expect(over).toEqual([]);
+  });
+
   it("handles a file drag: prevents default, stops it at the window and opens the decoded first path", () => {
     const opened: string[] = [];
     const over: boolean[] = [];

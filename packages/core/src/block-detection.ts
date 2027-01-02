@@ -1,7 +1,7 @@
 // Detect the mermaid diagram block under the cursor (DJA-14). Pure, DOM-free —
 // supports Markdown fenced blocks (```mermaid … ```) and AsciiDoc delimited
-// blocks ([mermaid] then ---- … ----). Used by the ⌘I handler to switch the
-// inline overlay into "diagram" mode and by Insert to replace the block body.
+// blocks ([mermaid] then ---- … ----). For a diagram made from a
+// description: nothing of the app uses it yet.
 
 export interface DiagramBlock {
   syntax: "markdown" | "asciidoc";

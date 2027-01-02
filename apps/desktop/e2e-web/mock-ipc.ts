@@ -20,6 +20,7 @@ const snap = snapshot as unknown as Snapshot;
 
 const served = new Set<string>();
 const unknown = new Set<string>();
+const chatFiles = new Map<string, string>();
 let nextResourceRid = 1000;
 
 function servedOnce(cmd: string): void {
@@ -70,6 +71,8 @@ export function installE2eWebMock(): void {
     const a = (args ?? {}) as Record<string, unknown>;
     const str = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : "");
     switch (cmd) {
+      case "read_dir_changes":
+        return { whole: true, folders: [] };
       case "read_dir": {
         servedOnce(cmd);
         return entriesAt(relOf(str("path")));
@@ -146,6 +149,42 @@ export function installE2eWebMock(): void {
       case "window_capabilities": {
         servedOnce(cmd);
         return { minimize: true, maximize: true };
+      }
+      // The chats in files (MRK-264): an in-memory stand-in for chats.rs.
+      case "chats_list": {
+        servedOnce(cmd);
+        return [...chatFiles.keys()].sort();
+      }
+      case "chats_read": {
+        servedOnce(cmd);
+        return chatFiles.get(str("name")) ?? null;
+      }
+      case "chats_write": {
+        servedOnce(cmd);
+        const text = str("text");
+        if (text.length > 32 * 1024 * 1024) throw new Error("the chat is too large");
+        chatFiles.set(str("name"), text);
+        return undefined;
+      }
+      case "chats_delete": {
+        servedOnce(cmd);
+        chatFiles.delete(str("name"));
+        return undefined;
+      }
+      case "chats_set_aside": {
+        servedOnce(cmd);
+        const text = chatFiles.get(str("name"));
+        if (text !== undefined) {
+          for (let n = 1; ; n++) {
+            const aside = `${str("name")}.set-aside-${n}`;
+            if (!chatFiles.has(aside)) {
+              chatFiles.set(aside, text);
+              chatFiles.delete(str("name"));
+              break;
+            }
+          }
+        }
+        return undefined;
       }
       case "mcp_server_get_settings": {
         servedOnce(cmd);

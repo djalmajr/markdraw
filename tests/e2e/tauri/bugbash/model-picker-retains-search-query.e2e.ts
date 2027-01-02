@@ -63,7 +63,6 @@ describe("bugbash AI-9 model picker search query", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AI-9 app defect (low): ModelPicker query signal (model-picker.tsx:92) is never reset on close/open, so a stale query filters the reopened picker",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

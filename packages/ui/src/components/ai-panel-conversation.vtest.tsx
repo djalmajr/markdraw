@@ -220,8 +220,10 @@ describe("the row of a file of the assistant", () => {
     );
     render(() => <AiPanel store={store} />);
     expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
-    expect(document.querySelector('[data-status="added"]')!.textContent).toContain("drafts");
-    expect(document.querySelectorAll("[data-status]")).toHaveLength(1);
+    const files = document.querySelectorAll('[data-status="added"], [data-status="modified"]');
+    expect(files).toHaveLength(1);
+    expect(files[0]!.textContent).toContain("drafts");
+    expect(document.body.textContent).toContain("Failed to create one/taken.md");
   });
 });
 

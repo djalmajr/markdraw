@@ -1,24 +1,16 @@
-// Bugbash IN2 (ai-inline-selection-actions explore triage,
-// 2026-12-16, phase 1 static): the Mermaid-to-Excalidraw
-// dialog's placeholder read "Write Mermaid diagram defintion
-// here..." ("defintion"). Verdict: app defect, but the string
-// does not live in this repository: `rg defintion` over the
-// worktree (excluding node_modules) finds nothing, and the
-// dialog is part of the Excalidraw guest app, which lives in
+// Bugbash IN2: the Mermaid-to-Excalidraw dialog's placeholder
+// read "Write Mermaid diagram defintion here..." ("defintion").
+// The string does not live in this repository: `rg defintion`
+// over the worktree (excluding node_modules) finds nothing, and
+// the dialog is part of the Excalidraw guest app, which lives in
 // the sibling djalmajr/frame repo — scripts/prepare-
 // excalidraw-guest.mjs in apps/desktop states the guest "lives
 // in the sibling `djalmajr/frame` repo, NOT in this one" and is
-// copied in as a static asset. The fix therefore belongs to
-// the frame repo; this draft pins the observable contract in
-// the app (correctly spelled placeholder reachable through
-// the diagram toolbar) so phase 2 proves the guest update
-// landed. Expected failure until the guest bundle spells
-// "definition".
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the guest iframe path: More tools → Generate → Mermaid to
-// Excalidraw, and whether the placeholder textbox surfaces in
-// the semantic tree through the same-origin frame).
+// copied in as a static asset. The fix is in that script: it
+// puts "definition" in the built page, the same way it fixes
+// the font address. This pins the observable contract in the
+// app: the correctly spelled placeholder through the diagram
+// toolbar.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +61,6 @@ describe("bugbash IN2 Mermaid placeholder spelling", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "IN2 app defect (external guest): placeholder reads 'defintion' in the frame guest bundle; fix belongs to djalmajr/frame, not this repo",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

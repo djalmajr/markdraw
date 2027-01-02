@@ -194,7 +194,7 @@ const linked = base.extend<{ sketch: string }>({
 
 describe("open-media-and-diagram-files: the same drawing by two names (MRK-363)", () => {
   linked(
-    "open-media-and-diagram-files: by a folder and by a link to it, a stroke of each pane is in the file, or the person is asked",
+    "open-media-and-diagram-files: by a folder and by a link to it, a stroke of each pane is in the file, with no question",
     { platforms: ["tauri"] },
     async ({ screen, tauri, sketch }) => {
       const ids = async (pane: Pane) => (await board(tauri, pane)).ids;
@@ -206,10 +206,14 @@ describe("open-media-and-diagram-files: the same drawing by two names (MRK-363)"
         strokes.push((await ids(pane)).filter((id) => !before.includes(id) && !strokes.includes(id)).at(-1)!);
       }
       expect(new Set(strokes).size).toBe(2);
+      // Both strokes land in the one file, joined, and nobody is asked.
+      await expect.poll(async () => elementIds(sketch), { timeout: 15_000 }).toEqual(expect.arrayContaining(["original", ...strokes]));
       await settled(async () => elementIds(sketch).join(), { quietMs: 4_000 });
-      const isAsked = (await screen.getByRole("button", "Keep mine").count()) > 0;
-      const kept = [...elementIds(sketch), ...(isAsked ? [...await ids(0), ...await ids(1)] : [])];
-      expect(kept).toEqual(expect.arrayContaining(["original", ...strokes]));
+      expect(elementIds(sketch)).toEqual(expect.arrayContaining(["original", ...strokes]));
+      await expect(screen.getByRole("button", "Keep mine")).toHaveCount(0);
+      // Both boards show both strokes.
+      await expect.poll(async () => (await board(tauri, 0)).ids, { timeout: 15_000 }).toEqual(expect.arrayContaining(["original", ...strokes]));
+      await expect.poll(async () => (await board(tauri, 1)).ids, { timeout: 15_000 }).toEqual(expect.arrayContaining(["original", ...strokes]));
     },
   );
 });

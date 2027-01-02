@@ -209,7 +209,8 @@ fn everyone_ended(group: libc::pid_t) -> bool {
     true
 }
 
-/// macOS finds nobody to signal when all ended.
+/// macOS finds nobody to signal when all ended. It says so with `EPERM` while the leader
+/// is uncollected, and with `ESRCH` after that: to take only `ESRCH` would never end.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn everyone_ended(group: libc::pid_t) -> bool {
     // SAFETY: plain syscall; 0 sends nothing, and the leader is uncollected.

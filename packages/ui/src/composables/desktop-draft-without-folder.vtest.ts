@@ -1233,12 +1233,15 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
       : { tabs: ["alpha.md", "[Draft.md]"], shows: "text: typed" });
   }, TIMEOUT);
 
-  const scene = { viewBackgroundColor: "#ffffff", gridSize: null, gridModeEnabled: false, scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+  // Only these are of the drawing. The rest is the view of the person, and the file never has it.
+  const settings = { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false };
+  const scene = { ...settings, scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
   it.each([
     { what: "the background", change: { viewBackgroundColor: "#ffc9c9" }, asks: true },
-    { what: "the grid", change: { gridSize: 20 }, asks: true },
+    { what: "the grid", change: { gridSize: 40 }, asks: true },
+    { what: "the step of the grid", change: { gridStep: 10 }, asks: true },
     { what: "the grid switch", change: { gridModeEnabled: true }, asks: true },
-    { what: "a property the app does not know", change: { newInTheCanvas: 1 }, asks: true },
+    { what: "a property that is not of the drawing", change: { newInTheCanvas: 1 }, asks: false },
     { what: "a scroll", change: { scrollX: 120, scrollY: -40 }, asks: false },
     { what: "a zoom", change: { zoom: { value: 2 } }, asks: false },
     { what: "a selection", change: { selectedElementIds: { box: true } }, asks: false },
@@ -1250,7 +1253,7 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
     saveDialog = `${ONE}/.canvas.excalidraw`;
     await ctrl("s");
     await wait(300);
-    expect(JSON.parse(disk.get(`${ONE}/.canvas.excalidraw`)!).appState).toEqual(scene);
+    expect(JSON.parse(disk.get(`${ONE}/.canvas.excalidraw`)!).appState).toEqual(settings);
     await draw({ ...scene, ...change });
     await wait(50);
     await quit();

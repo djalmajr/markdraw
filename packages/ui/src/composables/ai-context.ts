@@ -25,14 +25,17 @@ export interface FilePlace {
   rootId?: string;
 }
 
-/** True when both are the same file. Two open folders can hold the same path,
- *  so the folder counts, when both sides know theirs. */
+/** A place by its whole path: an open folder has its path as its id. */
+const wholePath = ({ path, rootId }: FilePlace): string =>
+  `${rootId!.replaceAll("\\", "/")}/${path}`.replace(/\/{2,}/g, "/");
+
+/** True when both are the same file. Two open folders can hold the same path, and a
+ *  file can be in two of them when one is inside the other: with both folders known,
+ *  the whole path tells. */
 export function isSameFile(a: FilePlace, b: FilePlace): boolean {
-  return (
-    a.path !== undefined &&
-    a.path === b.path &&
-    (a.rootId === undefined || b.rootId === undefined || a.rootId === b.rootId)
-  );
+  if (a.path === undefined || b.path === undefined) return false;
+  if (a.rootId === undefined || b.rootId === undefined) return a.path === b.path;
+  return (a.path === b.path && a.rootId === b.rootId) || wholePath(a) === wholePath(b);
 }
 
 /** The document that was open when a message was sent. Which one, and not its

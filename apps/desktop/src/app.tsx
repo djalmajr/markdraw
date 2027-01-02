@@ -65,6 +65,7 @@ import {
   aiIndexDelete,
   aiIndexSearch,
   aiIndexStaleness,
+  aiIndexStatus,
   aiIndexSync,
   type EmbeddingMeta,
 } from "./lib/ai-index.ts";
@@ -156,7 +157,7 @@ import { buildWatchRequest, nextWatchRequest, watchOpenedPaths, withoutFocused }
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createOpenInDefaultApp, type OpenDefaultRefusal } from "./lib/open-default.ts";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, printPage, revealItemInDir } from "./lib/outside.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
   capturedPaneStillHoldsTab,
@@ -188,7 +189,7 @@ import { createWorkspaceIndices, supportedFilesOf } from "./lib/workspace-indice
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, readTree, saveFileDialog, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { imagePath } from "./lib/image-address.ts";
+import { imagePath } from "@markdraw/core/image-address.ts";
 import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
 import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
@@ -205,6 +206,7 @@ import { setupTauriDnd } from "./lib/dnd.ts";
 import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
+import { createChatSave, getChatFileStorage, type ChatProblem } from "./lib/chat-files.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion, updateQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
@@ -244,7 +246,6 @@ import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
 // restoring this import and its render site below.
 // import { FigmaCaptureButton } from "./components/figma-capture-button.tsx";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 const { convertAdoc, convertMarkdown } = createConverter(() => new ConvertWorker());
 
@@ -441,7 +442,7 @@ export function App() {
     convertAdoc,
     convertMarkdown,
     getStoredTheme,
-    printPage: () => invoke("print_webview"),
+    printPage,
     // Every system prints the page of a frame now: on a Mac, where WKWebView
     // gives `window.print()` to a delegate that wry does not have, the page is
     // opened again in a paper window of its own (`print_page.rs`).
@@ -1309,12 +1310,9 @@ export function App() {
   /** Apply an AI-proposed find→replace edit optimistically and overlay a
    *  Cursor-style inline diff the user can Keep/Undo. Resolves immediately to a
    *  short status the model sees (the review happens after, in the editor). */
-  function proposeAiEdit(edit: { find: string; replace: string }): Promise<string> {
+  async function proposeAiEdit(edit: { find: string; replace: string }) {
     const api = activeEditorApi();
-    if (!api) {
-      return Promise.resolve("No active editor is available to apply the edit.");
-    }
-    return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
+    return api ? state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)) : null;
   }
 
   // Two reads can answer in another order than they were asked: the last one is right.
@@ -2193,7 +2191,7 @@ export function App() {
       const tab = pane?.tabs.getActiveTab();
       const root = tab?.rootId ? rootPaths().get(tab.rootId) : undefined;
       // The content watcher tells the indices nothing.
-      indices.changedOnDisk(eventPaths(event.payload));
+      tellIndices(eventPaths(event.payload));
       const paths = withoutFocused(eventPaths(event.payload), root && tab?.filePath
         ? [tab.filePath, ...(tab.includePaths ?? [])].map((path) => `${root}/${path}`)
         : []);
@@ -2204,14 +2202,15 @@ export function App() {
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
-      indices.changedOnDisk(event.payload.paths);
+      tellIndices(event.payload.paths);
       for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        const changed = folder.changedIn([...pendingPaths]);
+        const paths = [...pendingPaths];
         pendingPaths.clear();
-        for (const rootId of changed.rootIds) void folder.refreshRoot(rootId);
+        const changed = folder.changedIn(paths);
+        void folder.refreshChangedRoots(paths, changed.rootIds);
         // The tree says nothing of a file that it does not list.
         void navigation.lookAtHistory(changed.names);
       }, 300);
@@ -2249,6 +2248,41 @@ export function App() {
   // Caption buttons the compositor acts on (custom-frame platforms only).
   const [windowCaps, setWindowCaps] = createSignal<WindowCapabilities>(ALL_WINDOW_CAPABILITIES);
 
+  // Chat files (MRK-264): the toast for a chat that could not be read or
+  // saved, once per run; and the flush every way out of the app waits for.
+  const chatStorageFiles = getChatFileStorage();
+  const showChatProblem = (problem: ChatProblem) => {
+    if (problem.kind === "load") {
+      const names = problem.unreadable.join(", ");
+      const description = problem.unreadable.length
+        ? m.chat_files_load_failed_unreadable({
+            names: problem.unreadableMore > 0 ? `${names} ${m.chat_files_load_failed_more({ count: problem.unreadableMore })}` : names,
+          })
+        : undefined;
+      showToast({
+        title: m.chat_files_load_failed(),
+        description,
+        variant: "error",
+        duration: 8000,
+      });
+    } else {
+      showToast({ title: m.chat_files_write_failed(), variant: "error", duration: 8000 });
+    }
+  };
+  // What the load found before there was a screen is told now.
+  onSettled(() => { chatStorageFiles?.setProblemReporter(showChatProblem); });
+  // A reload of the page first saves what waits, as closing a chat does.
+  const chatSave = createChatSave(state.aiSessions, chatStorageFiles);
+  const flushChatsForUnload = () => void chatSave.flush();
+  onSettled(() => {
+    window.addEventListener("pagehide", flushChatsForUnload);
+    window.addEventListener("beforeunload", flushChatsForUnload);
+    return () => {
+      window.removeEventListener("pagehide", flushChatsForUnload);
+      window.removeEventListener("beforeunload", flushChatsForUnload);
+    };
+  });
+
   const leaving = createQuit({
     panes: () => state.paneManager.panes(),
     activePane: () => state.paneManager.activePane(),
@@ -2270,6 +2304,7 @@ export function App() {
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
+    chats: chatSave,
   });
   onSettled(() => listenToSystemQuit(leaving));
 
@@ -3113,14 +3148,16 @@ export function App() {
     const currentTab = currentPane.tabs.getActiveTab();
     const currentEntry = currentPane.selectedFile();
     if (currentPane !== pane || currentTab?.id !== tab.id || currentEntry?.path !== entry.path || !currentTab || !currentEntry) return;
-    indices.changedOnDisk([absolute]);
+    tellIndices([absolute]);
     await loader.loadTabContent(currentPane, currentEntry, currentTab, false, true);
   }
 
   // ── Workspace index (Fast/Complete tiers, DJA-15) ─────────────────────────
-  // Enumerate → sha-diff → chunk → embed (Complete) → push to the per-root Rust
-  // index. Re-runs on workspace open, root changes, and tier switches; the
-  // staleness diff keeps re-runs cheap (only changed files re-embed).
+  // Enumerate → hash only what the page has not seen → sha-diff → chunk →
+  // embed (Complete) → push to the per-root Rust index. The page remembers the
+  // shas it indexed, so a tree change costs reads only for new or forgotten
+  // files; the watcher's `changedOnDisk` forgets content changes that leave
+  // the file list alone.
   const workspaceIndexer = createWorkspaceIndexer({
     getRoots: () => Array.from(rootPaths().values()),
     listSupportedFiles: async (rootAbs) => {
@@ -3133,19 +3170,37 @@ export function App() {
     sync: (input) => aiIndexSync(input),
     remove: (root, paths) => aiIndexDelete(root, paths),
     dropRoot: (root) => aiIndexDelete(root),
+    getIndexStatus: (root) => aiIndexStatus(root),
     getTier: () => indexingTier(),
     getEmbedding: () => buildEmbeddingProvider(),
   });
+  /** These files or folders changed on the disk. Each index remembers what it read, the
+   *  one of the chat too: the only way to tell one of them is to tell them all. */
+  function tellIndices(paths: readonly string[]): void {
+    indices.changedOnDisk(paths);
+    const changed = folder.changedIn(paths);
+    const rootIds = new Map([...rootPaths()].map(([rootId, abs]) => [abs, rootId] as const));
+    void workspaceIndexer.changedOnDisk((root, path) => {
+      const rootId = rootIds.get(root);
+      return rootId !== undefined && changed.names({ path, rootId });
+    }, folder.placesOf(paths));
+  }
+  // The sha of a file does not tell if the index has its vectors: after a change of tier
+  // or of model the indexer asks the store. The first run only reads what is new.
   createEffect(
     () => {
-      const tier = indexingTier();
       rootPaths(); // re-index when the open roots change
       state.rootsList(); // ...and when their trees change (watcher adds a file)
-      return tier;
+      return `${indexingTier()}|${embeddingSelectedModel() ?? ""}`;
     },
-    (tier) => {
-      if (tier === "off") return;
-      void untrack(() => workspaceIndexer.reindexAll());
+    (key, lastKey) => {
+      void untrack(() => {
+        if (lastKey === undefined || key === lastKey) return workspaceIndexer.reindexAll();
+        const [tier, lastTier] = [key.slice(0, key.indexOf("|")), lastKey.slice(0, lastKey.indexOf("|"))];
+        // A model change while vectors are unused touches nothing.
+        if (tier === lastTier && tier !== "full") return;
+        return workspaceIndexer.rebuildAll();
+      });
     },
   );
   /** Re-index the active document after it's saved (called from the autosave
@@ -3716,7 +3771,7 @@ export function App() {
         run: () => {
           void folder.refreshAllRoots({ told: true });
           // The tree says nothing about a text that changed in a file it already has.
-          indices.changedOnDisk([...rootPaths().values()]);
+          tellIndices([...rootPaths().values()]);
         },
       },
       ...openFolders.map(([rootId, path]): Command => ({

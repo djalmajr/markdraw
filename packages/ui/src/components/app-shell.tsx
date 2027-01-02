@@ -1107,7 +1107,8 @@ export function AppShell(props: AppShellProps) {
             minimal={!props.showToolbar && !!props.showWindowControls}
             canGoBack={s.canGoBack()}
             canGoForward={s.canGoForward()}
-            editorMode={s.editorMode()}
+            // Not `editorMode`, which answers Preview while the file is read (MRK-444).
+            editorMode={s.toolbarEditorMode()}
             hasFile={s.hasFile()}
             hasRoot={props.hasRoot}
             onCheckForUpdates={props.onCheckForUpdates}

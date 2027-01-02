@@ -108,6 +108,7 @@ function start() {
     const manager = createPaneManager();
     const pane = manager.activePane();
     const quit = createQuit({
+      chats: { flush: async () => {} },
       panes: manager.panes,
       activePane: manager.activePane,
       scratchHasContent: (owner, tab) =>
