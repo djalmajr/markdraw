@@ -428,6 +428,20 @@ function markedPlaceOf(filePath: string, mark: string): Record<string, string> {
   return { ...place, docdir: mark, "docdir-plain": place.docdir };
 }
 
+/** The library joins the folder of the images and the name of one, and a `..` takes away
+ *  the folder before it. The mark is no folder that can be left: it is where the relative
+ *  addresses of the document start, so it goes out first. A target that has it is whole,
+ *  as an address from the root is, and the folder of the images is not for it. */
+function joinFromDocdir(resolver: { webPath(target: string, start?: string | null): string }, mark: string): void {
+  const join = resolver.webPath.bind(resolver);
+  const docdir = new RegExp(`^${mark}(?:/+|$)`);
+  resolver.webPath = (target, start = null) => {
+    const from = docdir.test(target) ? null : start?.replace(docdir, "") || null;
+    // With nothing after it, the address is the folder itself (`unmark`).
+    return join(target.replace(docdir, ""), from) || join(target, start);
+  };
+}
+
 /**
  * Puts the includes of one AsciiDoc document in `registry`. Asciidoctor asks for
  * each one when it gets to its line, so the files are read before. `place` puts the
@@ -523,6 +537,7 @@ function registerIncludes(
       cleaners.set(doc, (line) => line.replace(origin, ""));
       // The document cannot change them, as in the library.
       for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, markedPlaceOf(filePath, notices.word));
+      joinFromDocdir(doc.pathResolver, notices.word);
       return reader;
     });
   });

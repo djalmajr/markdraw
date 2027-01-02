@@ -115,9 +115,7 @@ function addressUnder(imagesdir: string, docDir: string, filePath: string): stri
   if (dir.includes("{")) return null;
   const { up, down, isKnown } = wayBetween(`${docDir}/${dir}`, filePath);
   if (!isKnown) return null;
-  // To Asciidoctor `{docdir}` is a folder more, and the first `..` after the others leaves it.
-  const way = "../".repeat(up) + down;
-  return DOCDIR.test(imagesdir) && way.startsWith("../") ? `../${way}` : way;
+  return "../".repeat(up) + down;
 }
 
 /** In AsciiDoc a comma, a quote or an `=` makes more attributes of the text (the size of

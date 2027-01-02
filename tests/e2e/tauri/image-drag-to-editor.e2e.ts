@@ -13,6 +13,7 @@ import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 import { picture } from "./support/picture.ts";
+import { expandRow } from "./support/tree.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 type Tauri = TauriFixtures["tauri"];
@@ -29,6 +30,10 @@ const test = base.extend<{ wsRoot: string }>({
       writeFileSync(join(root, "foto.png"), picture(40));
       writeFileSync(join(root, "doc.md"), "# Doc\n\n![foto](foto.png)\n\nText.\n");
       writeFileSync(join(root, "doc.adoc"), "= Doc\n\nimage::foto.png[foto]\n\nText.\n");
+      // The images are beside the folder of the document (MRK-446).
+      for (const folder of ["docs", "imgs"]) mkdirSync(join(root, folder));
+      writeFileSync(join(root, "imgs", "beside.png"), picture(60));
+      writeFileSync(join(root, "docs", "side.adoc"), "= Side\n:imagesdir: {docdir}/../imgs\n\nimage::beside.png[beside]\n\nText.\n");
       await app.clearState();
       await tauri.evalJs(
         `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
@@ -45,6 +50,10 @@ const editorText = (tauri: Tauri) =>
   tauri.evalJs(
     `(() => { const el = document.querySelector('[data-pane-index="0"] .cm-content'); return el ? el.textContent : ''; })()`,
   );
+
+/** How many images with one of these addresses the text has: the document has one, and a
+ *  drop puts another one. In the middle of a text, AsciiDoc has one `:` and not two. */
+const imagesIn = async (tauri: Tauri, image: RegExp) => String(await editorText(tauri)).match(image)?.length ?? 0;
 
 /** Drags the preview image to the editor of the same pane, through the
  *  page's own DragEvents. */
@@ -85,7 +94,7 @@ describe("image dragged from the preview to the editor (MRK-436)", () => {
     async ({ screen, tauri, wsRoot }) => {
       await openInEditAndPreview(screen, tauri, "doc.md");
       await dragPreviewImageToEditor(tauri);
-      await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toContain("![foto](foto.png)");
+      await expect.poll(() => imagesIn(tauri, /!\[foto\]\(foto\.png\)/g), { timeout: 10_000 }).toBe(2);
       const text = String(await editorText(tauri));
       expect(text).not.toContain("asset:");
       expect(text).not.toContain("blob:");
@@ -100,10 +109,28 @@ describe("image dragged from the preview to the editor (MRK-436)", () => {
       void wsRoot;
       await openInEditAndPreview(screen, tauri, "doc.adoc");
       await dragPreviewImageToEditor(tauri);
-      await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toContain("image::foto.png[foto]");
+      await expect.poll(() => imagesIn(tauri, /image::?foto\.png\[foto\]/g), { timeout: 10_000 }).toBe(2);
       const text = String(await editorText(tauri));
       expect(text).not.toContain("asset:");
       expect(text).not.toContain("blob:");
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: an image beside the folder of the AsciiDoc document shows, and is dropped as it is written",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await expandRow(tauri, "docs");
+      await openInEditAndPreview(screen, tauri, "side.adoc");
+      await expect
+        .poll(
+          () => tauri.evalJs(`(() => document.querySelector('[data-pane-index="0"] article.doc-body img')?.naturalWidth ?? 0)()`),
+          { timeout: 20_000 },
+        )
+        .toBe(60);
+      await dragPreviewImageToEditor(tauri);
+      await expect.poll(() => imagesIn(tauri, /image::?beside\.png\[beside\]/g), { timeout: 10_000 }).toBe(2);
     },
   );
 });

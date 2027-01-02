@@ -287,6 +287,7 @@ describe("the text the drop writes shows the same file", () => {
   const DIRS = [
     "imgs", "imgs/", "./imgs", ".", "./", "{docdir}", "{docdir}/", "{docdir}/imgs", "{docdir}/imgs/", "imgs//",
     "{docdir}/./imgs", "imgs/../pics", "../imgs", "{docdir}/../imgs", "imgs/sub",
+    "{docdir}/..", "{docdir}/x/y/../z",
   ];
   const IMAGES = ["foto%20a.png", "sub/foto.png", "../foto.png", "../../top.png"];
   const show = async (docPath: string, dir: string, line: string) =>
@@ -300,15 +301,14 @@ describe("the text the drop writes shows the same file", () => {
     );
     return { written, wanted: await filePathOf(before, from), shown: written === null ? null : await filePathOf(await show(to, dir, formatImageText("asciidoc", written, "")), to) };
   };
-  it.each([...DIRS, "/imgs", "/imgs/", "a:b"])("AsciiDoc with the imagesdir %s: the drop in the same document shows the same file", async (dir) => {
+  it.each([...DIRS, "{docdir}/../../imgs", "/imgs", "/imgs/", "a:b"])("AsciiDoc with the imagesdir %s: the drop in the same document shows the same file", async (dir) => {
     const none: string[] = [];
     for (const image of IMAGES) {
       const { written, wanted, shown } = await drop("a/b/c/doc.adoc", "a/b/c/doc.adoc", dir, image);
       if (written === null) none.push(`${dir} ${image}`);
       else expect([image, shown]).toEqual([image, wanted]);
     }
-    // The preview takes `{docdir}/../imgs` for `imgs`: from there the folder is not known.
-    expect(none).toEqual(dir === "{docdir}/../imgs" ? IMAGES.slice(0, 3).map((image) => `${dir} ${image}`) : []);
+    expect(none).toEqual([]);
   });
   it.each(DIRS)("AsciiDoc with the imagesdir %s: the drop in another document shows the same file", async (dir) => {
     for (const image of IMAGES) {
@@ -318,7 +318,7 @@ describe("the text the drop writes shows the same file", () => {
       }
     }
   });
-  it.each(["/imgs", "a:b", "{assets}"])("the imagesdir %s writes nothing in another document", async (dir) => {
+  it.each(["/imgs", "a:b", "{assets}", "{docdir}/../../../../imgs"])("the imagesdir %s writes nothing in another document", async (dir) => {
     expect((await drop("a/b/c/doc.adoc", "a/b/d/other.adoc", dir, "foto.png")).written).toBeNull();
   });
 
