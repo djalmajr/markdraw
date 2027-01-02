@@ -81,8 +81,7 @@ describe("keyboard-shortcuts", () => {
     // IN0/Q2 decision (2026-12-16): the documented behaviour of this command
     // is attach-to-chat — the catalog label must match the palette title's
     // message key (`command_add_selection_to_chat` in apps/desktop's
-    // commandCatalog), not the old ambiguous "Inline AI on selection". The
-    // inline overlay is not what this shortcut opens (unmounted, MRK-3).
+    // commandCatalog), not the old ambiguous "Inline AI on selection".
     const inline = SHORTCUTS.find((s) => s.id === "ai.inlineAction")!;
     expect(inline.descriptionKey).toBe("command_add_selection_to_chat");
     expect(shortcutKeys(inline, "mac")).toEqual(["⌘", "I"]);

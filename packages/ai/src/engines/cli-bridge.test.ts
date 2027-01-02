@@ -142,6 +142,57 @@ describe("cli-bridge", () => {
     expect(parts.at(-1)?.type).toBe("done");
   });
 
+  it("a helper agent's message does not say how the reply ended", async () => {
+    // The main reply ends whole; a subagent message (parent_tool_use_id)
+    // that was cut arrives after it and must not flip the reply to cut.
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "AB" }], stop_reason: "end_turn" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        parent_tool_use_id: "toolu_helper",
+        message: { content: [{ type: "text", text: "helper" }], stop_reason: "max_tokens" },
+      }),
+      JSON.stringify({ type: "result", subtype: "success" }),
+    ];
+    const provider = claudeCliEngine.createProvider(resolved, async () => undefined, {
+      cliHost: {
+        streamChat: async (_req, onEvent) => {
+          for (const line of lines) onEvent({ type: "line", line });
+          onEvent({ type: "done" });
+        },
+      },
+    });
+    const parts: AIStreamPart[] = [];
+    for await (const part of provider.chat([{ role: "user", content: "hi" }])) parts.push(part);
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("a main message with a null parent_tool_use_id still says how the reply ended", async () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: { content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" },
+      }),
+      JSON.stringify({ type: "result", subtype: "success" }),
+    ];
+    const provider = claudeCliEngine.createProvider(resolved, async () => undefined, {
+      cliHost: {
+        streamChat: async (_req, onEvent) => {
+          for (const line of lines) onEvent({ type: "line", line });
+          onEvent({ type: "done" });
+        },
+      },
+    });
+    const parts: AIStreamPart[] = [];
+    for await (const part of provider.chat([{ role: "user", content: "hi" }])) parts.push(part);
+    expect(parts.filter((p) => p.type === "incomplete")).toEqual([{ type: "incomplete", reason: "length" }]);
+  });
+
   it.each([
     ["the result says that it was cut, and the message says nothing", null, "max_tokens", true],
     ["the result says that the reply is whole, after a message that was cut", "max_tokens", "end_turn", false],

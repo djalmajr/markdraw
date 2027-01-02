@@ -18,7 +18,6 @@ import {
 import { createAiChatApprovals } from "./create-ai-chat-approvals.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
-import { createAiInlineStore } from "./create-ai-inline-store.ts";
 import { createAiRead, installAiDraftRegistry, type AiRead, type AiReadFile } from "./create-ai-drafts.ts";
 import {
   type AiContextItem,
@@ -1510,8 +1509,7 @@ export function createAppState(config: AppStateConfig) {
   // Multi-chat sidebar: a manager owning N chat-session stores (one per OPEN
   // tab) plus persistent history. The right-panel active tab is an ENCODED
   // string so a chat tab can carry its id: "toc" | "backlinks" | "chat:<id>".
-  // Inline actions (DJA-13) and diagram-from-text (DJA-14) keep their own
-  // ephemeral store. The provider is injected by the host.
+  // The provider is injected by the host.
   const aiApprovals = createAiChatApprovals({
     isOpen: (id) => aiSessions.storeFor(id) !== undefined,
     openFolders: () => roots().keys(),
@@ -1616,11 +1614,6 @@ export function createAppState(config: AppStateConfig) {
   const { sessions: restoredChats, activeId: restoredActive } = runWithOwner(null, () =>
     aiSessions.hydrate(persistedChats),
   );
-
-  // Inline overlay (DJA-13): floating ⌘I widget on the editor selection.
-  const aiInline = createAiInlineStore({
-    getProvider: () => config.createAIProvider?.() ?? null,
-  });
 
   // ── Right-panel tabs (specials + chats) ────────────────────────────────────
   // The strip mixes "special" panes (Outline / References — always mounted,
@@ -3619,7 +3612,6 @@ export function createAppState(config: AppStateConfig) {
     noteFileMoved,
     aiSessions,
     aiApprovals,
-    aiInline,
     aiMode,
     setAiMode,
     // AI live plan (per-app-session, not persisted)

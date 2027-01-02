@@ -81,6 +81,35 @@ describe("mapFullStream", () => {
     ]);
   });
 
+  it("the last end counts: a normal end after a cut is a whole reply", async () => {
+    const out = await collect(
+      mapFullStream(
+        gen([
+          { type: "text-delta", text: "part" },
+          { type: "finish", finishReason: "length" },
+          { type: "text-delta", text: " then whole" },
+          { type: "finish", finishReason: "stop" },
+        ]),
+      ),
+    );
+    expect(out.some((p) => p.type === "incomplete")).toBe(false);
+    expect(out.at(-1)?.type).toBe("done");
+  });
+
+  it("the last end counts: a cut after a normal end is told as cut", async () => {
+    const out = await collect(
+      mapFullStream(
+        gen([
+          { type: "text-delta", text: "part" },
+          { type: "finish", finishReason: "stop" },
+          { type: "text-delta", text: " then cut" },
+          { type: "finish", finishReason: "length", usage: { inputTokens: 3, outputTokens: 512 } },
+        ]),
+      ),
+    );
+    expect(out.filter((p) => p.type === "incomplete")).toEqual([{ type: "incomplete", reason: "length" }]);
+  });
+
   it("a normal stop stays whole: no incomplete part on finish", async () => {
     const out = await collect(
       mapFullStream(gen([{ type: "text-delta", text: "hi" }, { type: "finish", finishReason: "stop" }])),

@@ -10,7 +10,6 @@ preconditions:
 walkable: partial
 coverage:
   - `apps/desktop/src/lib/selection-shortcut.test.ts`
-  - `packages/ui/src/composables/create-ai-inline-store.vtest.ts`
   - `tests/e2e/tauri/add-to-chat-names-its-pane.e2e.ts`
   - `packages/ui/src/components/selection-add-to-chat-per-pane.vtest.tsx`
 files:
@@ -29,7 +28,7 @@ steps:
 Levar o texto selecionado ao chat de IA para pedir correção, tradução ou resumo.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Selecionar um parágrafo e pressionar `Ctrl+I`** → a seleção é anexada ao chat como chip de contexto ("@notes.md:1-2") e o composer do chat ganha o foco; nenhum overlay inline abre sobre a seleção (o componente existe mas não está montado — rastreado pelo MRK-3; se um overlay aparecer, reportar como defeito contra a decisão IN0/Q2 de 2026-12-16).
+1. **Selecionar um parágrafo e pressionar `Ctrl+I`** → a seleção é anexada ao chat como chip de contexto ("@notes.md:1-2") e o composer do chat ganha o foco; nenhum overlay inline abre sobre a seleção (decisão IN0/Q2 de 2026-12-16; o menu inline foi removido).
 2. **Escrever um pedido** — por exemplo "Fix grammar" — e enviar → o chat responde sobre a seleção anexada com o texto do mock de DEV, não uma reescrita real.
 3. Variação: sem seleção, `Ctrl+I` não anexa nada e não muda nada (`Ctrl+L` é a tecla do dia a dia para abrir o chat).
 4. Variação: pressionado de dentro do composer do chat, `Ctrl+I` não faz nada; não reanexa uma seleção antiga (quem recoloca o foco no composer é o `Ctrl+L`).

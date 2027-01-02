@@ -47,6 +47,46 @@ describe("formatChatTranscript", () => {
     expect(formatChatTranscript("T", [{ role: "assistant", content: "fine" }])).toBe("# T\n\n## Assistant\n\nfine\n");
   });
 
+  it("says that a reply cut by the size limit was cut, in a quote", () => {
+    expect(
+      formatChatTranscript("T", [{ role: "assistant", content: "half", incomplete: "length" }]),
+    ).toBe("# T\n\n## Assistant\n\nhalf\n\n> Response cut: the model reached its limit.\n");
+  });
+
+  it("says that a reply the person stopped was stopped, in a quote", () => {
+    expect(
+      formatChatTranscript("T", [{ role: "assistant", content: "half", incomplete: "pending" }]),
+    ).toBe("# T\n\n## Assistant\n\nhalf\n\n> Response stopped.\n");
+    expect(
+      formatChatTranscript("T", [{ role: "assistant", content: "half", interrupted: true }]),
+    ).toBe("# T\n\n## Assistant\n\nhalf\n\n> Response stopped.\n");
+  });
+
+  it("a whole reply, and one saved without the marks, get no cut or stopped line", () => {
+    expect(formatChatTranscript("T", [{ role: "assistant", content: "fine" }])).toBe(
+      "# T\n\n## Assistant\n\nfine\n",
+    );
+    expect(
+      formatChatTranscript("T", [{ role: "assistant", content: "fine", incomplete: undefined }]),
+    ).not.toContain("Response cut");
+    expect(
+      formatChatTranscript("T", [{ role: "assistant", content: "fine", incomplete: undefined }]),
+    ).not.toContain("Response stopped");
+  });
+
+  it("a cut outranks a stop, and a stop hidden by a failure stays hidden", () => {
+    expect(
+      formatChatTranscript("T", [
+        { role: "assistant", content: "half", incomplete: "length", interrupted: true },
+      ]),
+    ).toContain("> Response cut: the model reached its limit.");
+    expect(
+      formatChatTranscript("T", [
+        { role: "assistant", content: "half", interrupted: true, error: { code: "network", message: "offline" } },
+      ]),
+    ).not.toContain("Response stopped");
+  });
+
   it("falls back to a default title when blank", () => {
     expect(formatChatTranscript("   ", [])).toContain("# Chat");
   });
