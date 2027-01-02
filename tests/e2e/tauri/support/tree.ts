@@ -142,6 +142,9 @@ export async function dragRow(tauri: Tauri, from: string, to: string, options: {
       }
       throw new Error('drag did not ' + what + ': ' + ${JSON.stringify(from)} + ' -> ' + ${JSON.stringify(to)});
     };
+    // For some milliseconds after a drop the tree takes no new drag: the label of the one
+    // before is still there.
+    await waitFor(() => document.querySelector('.workspace-root-overlay') === null, 'start: the one before did not end');
     const [sx, sy] = centre(source);
     fire(source, 'pointerdown', sx, sy, 1);
     // The sensor takes its time before a move counts as a drag: the small
