@@ -15,7 +15,12 @@
 // before anything else (a letter, a dot, another backslash) is a path.
 const ESCAPABLE = new Set(["!", '"', "'", "`", "*", "_", "[", "]", "(", ")", "#", ">"]);
 
+// The specification of skills allows 1,024 characters. A sign with no pair is looked for
+// up to the end, so a much longer text of only signs would hold the screen.
+const MAX_LENGTH = 10_000;
+
 export function skillDescriptionPlainText(raw: string): string {
+  if (raw.length > MAX_LENGTH) return raw;
   let out = "";
   let i = 0;
   const atLineStart = (pos: number): boolean => pos === 0 || raw[pos - 1] === "\n";

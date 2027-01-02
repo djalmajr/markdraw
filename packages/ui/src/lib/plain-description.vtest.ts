@@ -8,6 +8,13 @@ describe("skillDescriptionPlainText", () => {
     ).toBe("MANDATORY prerequisite for figma-use and italic and strong");
     expect(skillDescriptionPlainText("## A heading")).toBe("A heading");
     expect(skillDescriptionPlainText("# Title\nBody")).toBe("Title\nBody");
+    expect(skillDescriptionPlainText("> quoted text")).toBe("quoted text");
+  });
+
+  it("a text far longer than a description stays as it is", () => {
+    const text = "*a ".repeat(100_000);
+    expect(skillDescriptionPlainText(text)).toBe(text);
+    expect(skillDescriptionPlainText("**a** ".repeat(1_000))).toBe("a ".repeat(1_000));
   });
 
   it("keeps a link's text and drops the target and the syntax", () => {
