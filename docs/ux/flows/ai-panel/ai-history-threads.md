@@ -52,3 +52,7 @@ Manter conversas separadas e reencontrar as antigas.
 
 ## Resultado esperado
 As conversas persistem entre sessões; arquivar, restaurar, duplicar e apagar refletem no histórico. A exportação depende do diálogo nativo do sistema.
+
+## Onde ficam as conversas (MRK-264)
+
+Cada conversa vive num arquivo próprio (`<app_data_dir>/chats/<id>.json`, o índice em `index.json`), lido num espelho em memória antes do primeiro desenho; o app nunca apaga uma conversa por conta própria — só a pessoa apaga. A primeira abertura depois da mudança traz as conversas do `localStorage` para os arquivos, uma a uma, verificando cada escrita lendo de volta. Voltar para uma versão anterior não mostra as conversas: ela só lê o `localStorage`, que a nova versão já esvaziou.

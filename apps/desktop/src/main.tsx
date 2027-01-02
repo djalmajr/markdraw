@@ -5,6 +5,8 @@ import "@markdraw/ui/styles/index.css";
 import { applyCodeTheme, getStoredCodeTheme } from "@markdraw/core/code-theme.ts";
 import { applyFontPrefs, getStoredFontPrefs } from "@markdraw/core/font-prefs.ts";
 import { isTopWindow } from "./lib/top-window.ts";
+import { setChatStorage } from "@markdraw/core/ai-chat-sessions.ts";
+import { createChatFileStorage, installChatFileStorage } from "./lib/chat-files.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -47,6 +49,13 @@ if (!isTopWindow(window)) {
 
   const root = document.getElementById("root");
   if (root) {
+    // The chats are files: they are read before the first render, so the history
+    // has what is on the disk. What cannot be read is told by `app.tsx`, once there
+    // is a screen, and nothing that goes wrong here stops the render.
+    const chatStorage = createChatFileStorage();
+    installChatFileStorage(chatStorage);
+    setChatStorage(chatStorage);
+    await chatStorage.load().catch(() => {});
     render(() => <App />, root);
   }
 }

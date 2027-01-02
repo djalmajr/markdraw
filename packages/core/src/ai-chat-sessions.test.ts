@@ -1,27 +1,27 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   type ChatSessionsIndex,
+  type ChatStorage,
   type PersistedChatMessage,
   type PersistedChatSessionMeta,
   MAX_MESSAGES_PER_SESSION,
   MAX_MESSAGE_CONTENT_CHARS,
-  MAX_SESSIONS,
   MAX_TOOLS_PER_MESSAGE,
   MAX_TOOL_JSON_BYTES,
   capMessages,
   cappedStringify,
   clearAllChatSessions,
   deleteChatMessages,
-  enforceSessionCap,
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
+  hasChatStorage,
   hasStoredChatMessages,
-  isQuotaError,
   searchChatSessions,
   rewriteChatMessages,
   setChatMessages,
   setChatSessionsIndex,
+  setChatStorage,
   toPersistedTool,
 } from "./ai-chat-sessions.ts";
 import { installLocalStorageMock } from "./test-utils.ts";
@@ -43,61 +43,22 @@ function meta(over: Partial<PersistedChatSessionMeta> = {}): PersistedChatSessio
   };
 }
 
-function quotaError(): unknown {
-  try {
-    return new DOMException("quota exceeded", "QuotaExceededError");
-  } catch {
-    const e = new Error("quota");
-    e.name = "QuotaExceededError";
-    return e;
-  }
-}
-
-/** A localStorage stand-in whose `setItem` can be armed to throw quota errors a
- *  fixed number of times. Lets us drive the eviction path deterministically. */
-function installQuotaMock(): { store: Map<string, string>; armQuota: (n: number) => void; armError: () => void } {
-  const store = new Map<string, string>();
-  let throwTimes = 0;
-  let throwPlain = false;
-  const mock = {
-    clear() {
-      store.clear();
-    },
-    getItem(k: string) {
-      return store.get(k) ?? null;
-    },
-    key(i: number) {
-      return Array.from(store.keys())[i] ?? null;
-    },
-    get length() {
-      return store.size;
-    },
-    removeItem(k: string) {
-      store.delete(k);
-    },
-    setItem(k: string, val: string) {
-      if (throwPlain) throw new Error("boom");
-      if (throwTimes > 0) {
-        throwTimes--;
-        throw quotaError();
-      }
-      store.set(k, val);
-    },
-  };
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: mock });
+function memoryStorage(): ChatStorage & { map: Map<string, string> } {
+  const map = new Map<string, string>();
   return {
-    store,
-    armQuota: (n: number) => {
-      throwTimes = n;
-    },
-    armError: () => {
-      throwPlain = true;
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => void map.set(k, v),
+    removeItem: (k) => void map.delete(k),
+    key: (i) => [...map.keys()][i] ?? null,
+    get length() {
+      return map.size;
     },
   };
 }
 
 beforeEach(() => {
-  // Restore the plain mock between tests (quota tests swap the global).
+  setChatStorage(null);
   installLocalStorageMock();
   localStorage.clear();
 });
@@ -317,11 +278,11 @@ describe("rewriteChatMessages", () => {
     expect(getChatMessages("s1")).toEqual([renamed]);
   });
 
-  it.each(["QuotaExceededError", "SecurityError"])("%s: nothing is evicted, nothing changes, and it does not throw", (name) => {
+  it("a failed write: nothing changes, no other chat is touched, and it does not throw", () => {
     setChatSessionsIndex({ sessions: [meta(), meta({ id: "s2", isArchived: true })], activeId: "s1" });
     setChatMessages("s1", [old]);
     setChatMessages("s2", [renamed]);
-    const restore = refuse(Object.assign(new Error("full"), { name }));
+    const restore = refuse(new Error("disk refused"));
     try {
       expect(rewriteChatMessages("s1", [renamed])).toBe(false);
     } finally {
@@ -424,68 +385,54 @@ describe("capMessages", () => {
   });
 });
 
-describe("isQuotaError", () => {
-  it("is true for a QuotaExceededError DOMException", () => {
-    expect(isQuotaError(quotaError())).toBe(true);
+describe("the installed storage", () => {
+  it("reads and writes through the installed storage, all at once", () => {
+    const installed = memoryStorage();
+    setChatStorage(installed);
+    setChatSessionsIndex({ sessions: [meta()], activeId: "s1" });
+    setChatMessages("s1", [{ role: "user", content: "hi" }]);
+    expect(installed.map.get(INDEX_KEY)).toBeDefined();
+    expect(installed.map.get(msgsKey("s1"))).toBeDefined();
+    expect(localStorage.getItem(INDEX_KEY)).toBeNull();
+    expect(getChatSessionsIndex()!.sessions).toHaveLength(1);
+    expect(getChatMessages("s1")).toEqual([{ role: "user", content: "hi" }]);
+    deleteChatMessages("s1");
+    expect(installed.map.has(msgsKey("s1"))).toBe(false);
+    expect(hasChatStorage()).toBe(true);
   });
 
-  it("is false for a plain Error", () => {
-    expect(isQuotaError(new Error("nope"))).toBe(false);
+  it("uninstalled, localStorage is used again", () => {
+    const installed = memoryStorage();
+    setChatStorage(installed);
+    setChatMessages("s1", [{ role: "user", content: "x" }]);
+    setChatStorage(null);
+    expect(getChatMessages("s1")).toEqual([]);
+    setChatMessages("s1", [{ role: "user", content: "y" }]);
+    expect(localStorage.getItem(msgsKey("s1"))).toContain("y");
+  });
+
+  it("a write failure reaches the caller instead of deleting another chat", () => {
+    const installed = memoryStorage();
+    setChatStorage(installed);
+    setChatMessages("s1", [{ role: "user", content: "old" }]);
+    const setItem = installed.setItem;
+    installed.setItem = (k, v) => {
+      if (k === msgsKey("s1")) throw new Error("disk refused");
+      setItem(k, v);
+    };
+    expect(() => setChatMessages("s1", [{ role: "user", content: "new" }])).toThrow("disk refused");
+    expect(getChatMessages("s1")).toEqual([{ role: "user", content: "old" }]);
   });
 });
 
-describe("enforceSessionCap", () => {
-  it("is a no-op under the cap", () => {
-    const index: ChatSessionsIndex = { sessions: [meta()], activeId: "s1" };
-    expect(enforceSessionCap(index)).toEqual({ index, evictedIds: [] });
-  });
-
-  it("trims to MAX_SESSIONS, evicting archived-oldest first and never the active one", () => {
-    const sessions: PersistedChatSessionMeta[] = [];
-    // 3 over the cap: make some archived + old so they're chosen first.
-    for (let i = 0; i < MAX_SESSIONS + 3; i++) {
-      sessions.push(meta({ id: `s${i}`, lastActiveAt: i, isArchived: i < 3, isOpen: true }));
-    }
-    const active = `s${MAX_SESSIONS + 2}`;
-    const { index, evictedIds } = enforceSessionCap({ sessions, activeId: active });
-    expect(index.sessions).toHaveLength(MAX_SESSIONS);
-    expect(evictedIds).toHaveLength(3);
-    // The three oldest archived sessions are evicted; the active survives.
-    expect(evictedIds).toEqual(["s0", "s1", "s2"]);
-    expect(index.sessions.some((s) => s.id === active)).toBe(true);
-  });
-});
-
-describe("quota guard (eviction)", () => {
-  it("evicts an archived session's blob and retries once", () => {
-    const q = installQuotaMock();
-    // Seed: one archived (old) session with a message blob, plus an active one.
-    setChatSessionsIndex({
-      sessions: [meta({ id: "old", isArchived: true, lastActiveAt: 1 }), meta({ id: "active", lastActiveAt: 9 })],
-      activeId: "active",
-    });
-    setChatMessages("old", [{ role: "user", content: "old msg" }]);
-    expect(q.store.has(msgsKey("old"))).toBe(true);
-
-    // Arm a single quota throw: the next message write fails → evict → retry.
-    q.armQuota(1);
-    setChatMessages("active", [{ role: "user", content: "new msg" }]);
-
-    expect(q.store.has(msgsKey("old"))).toBe(false); // archived blob evicted
-    expect(q.store.has(msgsKey("active"))).toBe(true); // retry succeeded
-    expect(getChatSessionsIndex()!.sessions.some((s) => s.id === "old")).toBe(false);
-  });
-
-  it("gives up silently under persistent quota (never throws)", () => {
-    const q = installQuotaMock();
-    q.armQuota(Number.POSITIVE_INFINITY);
-    expect(() => setChatMessages("s1", [{ role: "user", content: "x" }])).not.toThrow();
-  });
-
-  it("rethrows a non-quota error", () => {
-    const q = installQuotaMock();
-    q.armError();
-    expect(() => setChatMessages("s1", [{ role: "user", content: "x" }])).toThrow();
+describe("no limit on the number of chats", () => {
+  it("keeps 60 sessions in the index, pinned and archived alike", () => {
+    const sessions: PersistedChatSessionMeta[] = Array.from({ length: 60 }, (_, i) =>
+      meta({ id: `s${i}`, lastActiveAt: i, isArchived: i % 3 === 0, isPinned: i % 2 === 0 }));
+    setChatSessionsIndex({ sessions, activeId: "s59" });
+    const read = getChatSessionsIndex()!;
+    expect(read.sessions).toHaveLength(60);
+    expect(read.activeId).toBe("s59");
   });
 });
 
