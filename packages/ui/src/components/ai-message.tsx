@@ -21,9 +21,11 @@ import IconFileText from "~icons/lucide/file-text";
 import IconFolderPlus from "~icons/lucide/folder-plus";
 import IconList from "~icons/lucide/list";
 import IconListChecks from "~icons/lucide/list-checks";
+import IconPenTool from "~icons/lucide/pen-tool";
 import IconPencil from "~icons/lucide/pencil";
 import IconRefreshCw from "~icons/lucide/refresh-cw";
 import IconSearch from "~icons/lucide/search";
+import IconTrash from "~icons/lucide/trash-2";
 import IconTerminal from "~icons/lucide/terminal";
 import type {
   AiChatError,
@@ -172,18 +174,37 @@ function toolRawText(tool: ToolActivity): string {
     : toolDisplayName(tool.toolName);
 }
 
-function toolActivityKind(
-  tool: ToolActivity,
-): "create-file" | "create-folder" | "edit-file" | "read-file" | "read-doc" | "list-files" | "search" | "plan" | "generic" {
+type ToolActivityKind =
+  | "create-file"
+  | "create-folder"
+  | "delete"
+  | "edit-file"
+  | "read-file"
+  | "read-doc"
+  | "list-files"
+  | "search"
+  | "plan"
+  | "drawing"
+  | "generic";
+
+/** One of the app's own tools. Any other one, also when its name has `read_file` in it,
+ *  is of a server, and the app does not know what it does. A call that an older version
+ *  kept has no mark, and has the name. */
+const isOfApp = (tool: ToolActivity): boolean => tool.inApp ?? tool.toolName.startsWith("app__");
+
+function toolActivityKind(tool: ToolActivity): ToolActivityKind {
+  if (!isOfApp(tool)) return "generic";
   const name = toolDisplayName(tool.toolName).toLowerCase();
   if (name.includes("create_file")) return "create-file";
   if (name.includes("create_folder")) return "create-folder";
+  if (name === "delete" || name.startsWith("delete_")) return "delete";
   if (name.includes("edit_file") || name.includes("propose_edit")) return "edit-file";
   if (name.includes("read_active_doc")) return "read-doc";
   if (name.includes("read_file")) return "read-file";
   if (name.includes("list_files")) return "list-files";
   if (name.includes("search")) return "search";
   if (name.includes("update_plan")) return "plan";
+  if (name.includes("excalidraw_write") || name.includes("excalidraw_generate")) return "drawing";
   return "generic";
 }
 
@@ -193,6 +214,8 @@ function toolActivityIcon(tool: ToolActivity): JSX.Element {
       return <IconFilePlus width={13} height={13} />;
     case "create-folder":
       return <IconFolderPlus width={13} height={13} />;
+    case "delete":
+      return <IconTrash width={13} height={13} />;
     case "edit-file":
       return <IconPencil width={13} height={13} />;
     case "read-file":
@@ -205,6 +228,8 @@ function toolActivityIcon(tool: ToolActivity): JSX.Element {
       return <IconSearch width={13} height={13} />;
     case "plan":
       return <IconListChecks width={13} height={13} />;
+    case "drawing":
+      return <IconPenTool width={13} height={13} />;
     case "generic":
       return <IconTerminal width={13} height={13} />;
   }
@@ -223,23 +248,33 @@ function toolTargetPath(tool: ToolActivity): string {
   return typeof path === "string" ? path.trim() : "";
 }
 
-function toolTargetSuffix(tool: ToolActivity): string {
-  const path = toolTargetPath(tool);
-  return path ? ` ${path}` : "";
+function toolSearchQuery(tool: ToolActivity): string {
+  const args = tool.args;
+  if (typeof args !== "object" || args === null) return "";
+  const query = (args as { query?: unknown }).query;
+  return typeof query === "string" ? query.trim() : "";
 }
 
-/** The target a Tool line reads after its verb: the path when the call has
- *  one, else the localized noun for the kind, else the de-namespaced name. */
-function toolActivityTargetLabel(tool: ToolActivity): string {
-  useLocale();
-  const target = toolTargetPath(tool);
-  if (target) return target;
+/** What a line says after its verb: the path when the call has one, the text of a search,
+ *  else what such a tool works on. `display` puts the person's text in the place of a mark,
+ *  before the cut: half a mark would stay on the screen. */
+function toolTarget(tool: ToolActivity, kind: ToolActivityKind, display: (text: string) => string): string {
   const name = toolDisplayName(tool.toolName);
-  switch (toolActivityKind(tool)) {
+  if (kind === "search") {
+    const query = [...display(toolSearchQuery(tool))];
+    if (query.length === 0) return display(name);
+    const text = query.length > 60 ? `${query.slice(0, 60).join("")}…` : query.join("");
+    return useLocale() === "es" ? `«${text}»` : `“${text}”`;
+  }
+  const path = toolTargetPath(tool);
+  if (path) return display(path);
+  switch (kind) {
     case "create-file":
     case "edit-file":
     case "read-file":
       return m.ai_message_tool_file();
+    case "delete":
+      return name.toLowerCase().includes("folder") ? m.ai_message_tool_folder() : m.ai_message_tool_file();
     case "create-folder":
       return m.ai_message_tool_folder();
     case "read-doc":
@@ -248,71 +283,44 @@ function toolActivityTargetLabel(tool: ToolActivity): string {
       return m.ai_message_tool_files();
     case "plan":
       return m.ai_message_tool_plan();
-    default:
-      return name;
+    case "drawing":
+      return m.ai_message_tool_drawing();
+    case "generic":
+      return display(name);
   }
 }
 
-/** Verb-conjugated sentence for one read-only call, used as the
- *  ChainOfThought step title (the caller conjugates, per the element API). */
-function toolStepTitle(tool: ToolActivity): string {
+/** The verbs of a kind: while it runs, when it is done, when it failed, and when the
+ *  person declined it. */
+type Verbs = readonly [running: () => string, done: () => string, failed: () => string, declined: () => string];
+
+const READ: Verbs = [m.ai_message_tool_read_running, m.ai_message_tool_read_done, m.ai_message_tool_read_failed, m.ai_message_tool_read_rejected];
+const CREATE: Verbs = [m.ai_message_tool_create_running, m.ai_message_tool_create_done, m.ai_message_tool_create_failed, m.ai_message_tool_create_rejected];
+const VERBS: Record<ToolActivityKind, Verbs> = {
+  "create-file": CREATE,
+  "create-folder": CREATE,
+  delete: [m.ai_message_tool_delete_running, m.ai_message_tool_delete_done, m.ai_message_tool_delete_failed, m.ai_message_tool_delete_rejected],
+  "edit-file": [m.ai_message_tool_edit_running, m.ai_message_tool_edit_done, m.ai_message_tool_edit_failed, m.ai_message_tool_edit_rejected],
+  "read-file": READ,
+  "read-doc": READ,
+  "list-files": [m.ai_message_tool_list_running, m.ai_message_tool_list_done, m.ai_message_tool_list_failed, m.ai_message_tool_list_rejected],
+  search: [m.ai_message_tool_search_running, m.ai_message_tool_search_done, m.ai_message_tool_search_failed, m.ai_message_tool_search_rejected],
+  plan: [m.ai_message_tool_plan_running, m.ai_message_tool_plan_done, m.ai_message_tool_plan_failed, m.ai_message_tool_plan_rejected],
+  drawing: [m.ai_message_tool_drawing_running, m.ai_message_tool_drawing_done, m.ai_message_tool_drawing_failed, m.ai_message_tool_drawing_rejected],
+  generic: [m.ai_message_tool_running, m.ai_message_tool_ran, m.ai_message_tool_failed, m.ai_message_tool_rejected],
+};
+
+/** The words of one call, the same in a line of its own and in a list of steps. */
+function toolLine(tool: ToolActivity, display: (text: string) => string): { verb: string; target: string } {
   useLocale();
-  const name = toolDisplayName(tool.toolName);
-  const target = toolTargetSuffix(tool);
-  if (tool.status === "interrupted") {
-    return `${m.ai_message_tool_interrupted()} ${toolActivityTargetLabel(tool)}`;
-  }
-  const status = isRejectedTool(tool)
-    ? "rejected"
-    : tool.status === "running"
-      ? "running"
-      : tool.status === "error"
-        ? "failed"
-        : "done";
-  const normalized = name.toLowerCase();
-  if (normalized.includes("read_active_doc")) {
-    return status === "running"
-      ? m.ai_message_step_read_doc_running()
-      : status === "rejected"
-        ? m.ai_message_step_read_doc_rejected()
-        : status === "failed"
-          ? m.ai_message_step_read_doc_failed()
-          : m.ai_message_step_read_doc_done();
-  }
-  if (normalized.includes("list_files")) {
-    return status === "running"
-      ? m.ai_message_step_list_files_running()
-      : status === "rejected"
-        ? m.ai_message_step_list_files_rejected()
-        : status === "failed"
-          ? m.ai_message_step_list_files_failed()
-          : m.ai_message_step_list_files_done();
-  }
-  if (normalized.includes("read_file")) {
-    return status === "running"
-      ? m.ai_message_step_read_file_running({ target })
-      : status === "rejected"
-        ? m.ai_message_step_read_file_rejected({ target })
-        : status === "failed"
-          ? m.ai_message_step_read_file_failed({ target })
-          : m.ai_message_step_read_file_done({ target });
-  }
-  if (normalized.includes("search")) {
-    return status === "running"
-      ? m.ai_message_step_search_running({ name })
-      : status === "rejected"
-        ? m.ai_message_step_search_rejected({ name })
-        : status === "failed"
-          ? m.ai_message_step_search_failed({ name })
-          : m.ai_message_step_search_done({ name });
-  }
-  return status === "running"
-    ? m.ai_message_step_generic_running({ name })
-    : status === "rejected"
-      ? m.ai_message_step_generic_rejected({ name })
-      : status === "failed"
-        ? m.ai_message_step_generic_failed({ name })
-        : m.ai_message_step_generic_done({ name });
+  const kind = toolActivityKind(tool);
+  const [running, done, failed, declined] = VERBS[kind];
+  const verb = tool.status === "interrupted"
+    ? m.ai_message_tool_interrupted
+    : isRejectedTool(tool)
+      ? declined
+      : tool.status === "running" ? running : tool.status === "error" ? failed : done;
+  return { verb: verb(), target: toolTarget(tool, kind, display) };
 }
 
 function contextDisplayLabel(item: ChatTurnContextItem): string {
@@ -452,16 +460,18 @@ function normalizeFileTreePath(path: string): string {
     .join("/");
 }
 
-/** True when the tool itself answered that it did not do it: the app's tools
- *  end with `{ status: "error" }`, which the engine reports as `done`. */
+/** True when the tool itself answered that it did not do it: the app's tools end with
+ *  `{ status: "error" }` or `{ ok: false }`, which the engine reports as `done`. */
 function answeredError(tool: ToolActivity): boolean {
-  const result = tool.result;
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    (result as { status?: unknown }).status === "error"
-  );
+  if (typeof tool.result !== "object" || tool.result === null) return false;
+  const result = tool.result as { ok?: unknown; status?: unknown };
+  return result.status === "error" || result.ok === false;
 }
+
+/** A call as the conversation shows it: one of the app's tools that answered with an error
+ *  failed, and its line cannot say "Edited". */
+const asShown = (tool: ToolActivity): ToolActivity =>
+  tool.status === "done" && isOfApp(tool) && answeredError(tool) ? { ...tool, status: "error" } : tool;
 
 /** Files created/edited in the turn, deduped by normalized path (first
  *  wins). Only `done` calls count: a running, failed or rejected
@@ -623,7 +633,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
     return { text: compact.join(" "), title: raw.join(" · ") };
   };
 
-  const segments = createMemo(() => partitionTools(props.tools ?? []));
+  const segments = createMemo(() => partitionTools((props.tools ?? []).map(asShown)));
   const files = createMemo(() => changedFiles(props.tools ?? [], props.onOpenFile, display));
   const reasoningDurationSeconds = (): number | undefined => {
     if (props.streaming) {
@@ -641,16 +651,6 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   // Reasoning as a reactive read of the `now` signal.
   const liveReasoningSeconds = createMemo(() => reasoningDurationSeconds());
 
-  const toolLabels = () => {
-    useLocale();
-    return {
-      ran: m.ai_message_tool_ran(),
-      running: m.ai_message_tool_running(),
-      failedToRun: m.ai_message_tool_failed(),
-      denied: m.ai_message_tool_rejected(),
-      interrupted: m.ai_message_tool_interrupted(),
-    };
-  };
   const terminalLabels = () => {
     useLocale();
     return {
@@ -689,8 +689,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       const steps = segment.tools.map((tool, index): ChainOfThoughtStep => {
         const raw = raws[index]!;
         const rejected = isRejectedTool(tool);
+        const line = toolLine(tool, display);
         const base: ChainOfThoughtStep = {
-          title: display(toolStepTitle(tool)),
+          title: `${line.verb} ${line.target}`,
           // `pending` is the trace's muted state: a declined step neither
           // succeeded (check) nor failed (alert, counted in the header).
           status: rejected || tool.status === "interrupted"
@@ -768,11 +769,13 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
     // Only a server says its id: the app's name in every row would be noise.
     const source = tool.inApp ? undefined : toolSourceLabel(tool);
     const sourceSuffix = source ? ` · ${source}` : "";
+    const line = toolLine(tool, display);
     return (
       <div>
         <Tool
           state={state}
-          title={`${display(toolActivityTargetLabel(tool))}${sourceSuffix}`}
+          verb={line.verb}
+          title={`${line.target}${sourceSuffix}`}
           icon={toolActivityIcon(tool)}
           streaming={
             rejected || tool.status === "interrupted"
@@ -781,7 +784,6 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
           }
           output={!rejected && tool.status === "done" ? raw : undefined}
           errorText={!rejected && tool.status === "error" ? raw : undefined}
-          labels={toolLabels()}
         />
         <Show when={stack}>{(text) => <StackTrace stack={text()} labels={stackLabels()} />}</Show>
       </div>

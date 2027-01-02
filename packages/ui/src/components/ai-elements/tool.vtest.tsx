@@ -26,6 +26,14 @@ describe("Tool", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("uses the caller's verb instead of the generic labels verb", () => {
+    const { container, getByText } = renderTool(() => (
+      <Tool state="output-available" verb="Read" title="notes.md" output="body" />
+    ));
+    expect(getByText("Read notes.md")).toBeTruthy();
+    expect(container.textContent).not.toContain("Ran notes.md");
+  });
+
   it("renders output-error with the error status and the error text", () => {
     const { container, getByText } = renderTool(() => (
       <Tool

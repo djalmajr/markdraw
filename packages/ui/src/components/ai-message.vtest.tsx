@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 
+import { switchLocale } from "@markdraw/i18n/solid";
 import type { ToolActivity } from "../composables/create-ai-chat-store.ts";
 import { AiMessage, type AiMessageProps } from "./ai-message.tsx";
 
@@ -258,8 +259,8 @@ describe("AiMessage — tools", () => {
       />
     ));
     expect(container.textContent).not.toContain("2 steps");
-    expect(container.textContent).toContain("Ran a.md");
-    expect(container.textContent).toContain("Ran b.md");
+    expect(container.textContent).toContain("Read a.md");
+    expect(container.textContent).toContain("Read b.md");
   });
 
   it("groups three consecutive reads into a ChainOfThought, one step per call", () => {
@@ -273,8 +274,8 @@ describe("AiMessage — tools", () => {
     expect(container.textContent).toContain("3 steps");
     expandAll(container);
     expect(container.querySelectorAll('[data-slot="trace-line"]').length).toBeGreaterThanOrEqual(4);
-    expect(container.textContent).toContain("Read file a.md");
-    expect(container.textContent).toContain("Read file c.md");
+    expect(container.textContent).toContain("Read a.md");
+    expect(container.textContent).toContain("Read c.md");
   });
 
   it("ChainOfThought gains steps as more reads arrive while streaming", () => {
@@ -296,9 +297,9 @@ describe("AiMessage — tools", () => {
     ]);
     flush();
     expandAll(container);
-    expect(container.textContent).toContain("Reading file d.md");
+    expect(container.textContent).toContain("Reading d.md");
     // The new step is listed even though the header only counts at the end.
-    expect(container.textContent).toContain("Read file a.md");
+    expect(container.textContent).toContain("Read a.md");
   });
 
   it("a non-read call breaks a read run", () => {
@@ -321,7 +322,7 @@ describe("AiMessage — tools", () => {
       />
     ));
     expect(container.textContent).not.toContain("steps");
-    expect(container.textContent).toContain("Ran out.md");
+    expect(container.textContent).toContain("Created out.md");
   });
 
   it("renders a shell call as a Terminal", () => {
@@ -364,8 +365,8 @@ describe("AiMessage — tools", () => {
         ]}
       />
     ));
-    expect(container.textContent).toContain("Rejected scratch/denied.md");
-    expect(container.textContent).not.toContain("Ran scratch/denied.md");
+    expect(container.textContent).toContain("Did not create scratch/denied.md");
+    expect(container.textContent).not.toContain("Created scratch/denied.md");
     // No success preview: the would-be file is not a FileTree entry (bare
     // name, exactly once) and the rejected result is not shown as output.
     expect(queryByText("denied.md")).toBeNull();
@@ -398,8 +399,8 @@ describe("AiMessage — tools", () => {
         ]}
       />
     ));
-    expect(container.textContent).toContain("Rejected scratch/denied.md");
-    expect(container.textContent).toContain("Ran scratch/ok.md");
+    expect(container.textContent).toContain("Did not create scratch/denied.md");
+    expect(container.textContent).toContain("Created scratch/ok.md");
     expect(queryByText("denied.md")).toBeNull();
     expect(queryByText("ok.md")).not.toBeNull();
   });
@@ -466,9 +467,9 @@ describe("AiMessage — tools", () => {
     // Step bodies mount only once the outer trace opens; a second pass
     // reaches the rejected step's own collapsible, if it had one.
     expandAll(container);
-    expect(container.textContent).toContain("Read file a.md");
-    expect(container.textContent).toContain("Did not read file b.md");
-    expect(container.textContent).not.toContain("Read file b.md");
+    expect(container.textContent).toContain("Read a.md");
+    expect(container.textContent).toContain("Did not read b.md");
+    expect(container.textContent).not.toContain("Read b.md");
     expect(container.textContent).not.toContain("User rejected");
     expect(container.textContent).not.toContain("rejected");
   });
@@ -694,6 +695,151 @@ describe("AiMessage — tools", () => {
     expect(container.textContent).toContain("sk-realvalue");
     // The failed terminal's command title carries the restored placeholder.
     expect(container.textContent).toContain("deploy sk-realvalue");
+  });
+});
+
+describe("AiMessage — tool verbs", () => {
+  function verbTool(
+    name: string,
+    args: unknown,
+    status: ToolActivity["status"] = "done",
+    extra: Partial<ToolActivity> = {},
+  ): ToolActivity {
+    return {
+      toolCallId: "v1",
+      toolName: name,
+      source: "app",
+      status,
+      args,
+      ...(status === "done" && !extra.result ? { result: "ok" } : {}),
+      ...extra,
+    };
+  }
+
+  function show(tool: ToolActivity, streaming = false): string {
+    const { container } = render(() => (
+      <AiMessage role="assistant" content="done" streaming={streaming} tools={[tool]} />
+    ));
+    return container.textContent ?? "";
+  }
+
+  const rejected = (tool: ToolActivity): ToolActivity => ({
+    ...tool,
+    status: "done",
+    result: { rejected: true, error: "rejected" },
+  });
+
+  it.each([
+    // [label, tool, expected line]
+    ["read_file done with a path", verbTool("app__read_file", { path: "notes.md" }), "Read notes.md"],
+    ["read_file running", verbTool("app__read_file", { path: "notes.md" }, "running"), "Reading notes.md"],
+    ["read_file failed", verbTool("app__read_file", { path: "notes.md" }, "error"), "Failed to read notes.md"],
+    ["read_file rejected", rejected(verbTool("app__read_file", { path: "notes.md" })), "Did not read notes.md"],
+    ["read_file without a path", verbTool("app__read_file", {}), "Read a file"],
+    ["read_active_doc done", verbTool("app__read_active_doc", {}), "Read the active document"],
+    ["create_file done", verbTool("app__create_file", { path: "out.md" }), "Created out.md"],
+    ["create_file running", verbTool("app__create_file", { path: "out.md" }, "running"), "Creating out.md"],
+    ["create_file without a path", verbTool("app__create_file", {}), "Created a file"],
+    ["create_folder done", verbTool("app__create_folder", { path: "docs" }), "Created docs"],
+    ["create_folder without a path", verbTool("app__create_folder", {}), "Created a folder"],
+    ["edit_file done", verbTool("app__edit_file", { path: "doc.md" }), "Edited doc.md"],
+    ["propose_edit without a path", verbTool("app__propose_edit", { find: "a", replace: "b" }), "Edited a file"],
+    ["edit_file failed", verbTool("app__edit_file", { path: "doc.md" }, "error"), "Failed to edit doc.md"],
+    ["delete_file done", verbTool("app__delete_file", { path: "old.md" }), "Deleted old.md"],
+    ["delete_folder without a path", verbTool("app__delete_folder", {}), "Deleted a folder"],
+    ["list_files done", verbTool("app__list_files", {}), "Listed the files"],
+    ["list_files running", verbTool("app__list_files", {}, "running"), "Listing the files"],
+    ["search done with a query", verbTool("app__search_workspace", { query: "needle" }), "Searched for “needle”"],
+    ["search running with a query", verbTool("app__search_workspace", { query: "needle" }, "running"), "Searching for “needle”"],
+    ["search without a query", verbTool("app__search_workspace", {}), "Searched for search_workspace"],
+    ["update_plan done", verbTool("app__update_plan", { items: [] }), "Updated the plan"],
+    ["excalidraw_write done with a path", verbTool("app__excalidraw_write", { path: "a.excalidraw" }), "Drew in a.excalidraw"],
+    ["excalidraw_write without a path", verbTool("app__excalidraw_write", {}), "Drew in a drawing"],
+    ["excalidraw_generate done", verbTool("app__excalidraw_generate", { path: "plan.excalidraw" }), "Drew in plan.excalidraw"],
+    ["create_file interrupted", verbTool("app__create_file", { path: "first.md" }, "interrupted"), "Interrupted first.md"],
+  ])("a single %s line reads %s", (_label, tool, expected) => {
+    expect(show(tool, tool.status === "running")).toContain(expected);
+  });
+
+  it("cuts a long searched text at 60 characters with an ellipsis", () => {
+    expect(show(verbTool("app__search_workspace", { query: "x".repeat(70) }))).toContain(
+      `Searched for “${"x".repeat(60)}…”`,
+    );
+  });
+
+  it("reads the same call the same alone and in a list", () => {
+    const alone = show(readTool("t1", "a.md", "running"), true);
+    expect(alone).toContain("Reading a.md");
+    cleanup();
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content=""
+        streaming
+        tools={[readTool("t1", "a.md", "running"), readTool("t2", "b.md", "running"), readTool("t3", "c.md", "running")]}
+      />
+    ));
+    expandAll(container);
+    expect(container.textContent).toContain("Reading a.md");
+  });
+
+  it("keeps Ran and the name for a server tool, even one named read_file", () => {
+    const tool = verbTool("memory__read_file", {}, "done", { source: "memory", inApp: undefined });
+    const text = show(tool);
+    expect(text).toContain("Ran read_file · memory");
+    expect(text).not.toContain("Read read_file");
+    // With a path, the target is the path, as it was before.
+    expect(show(verbTool("memory__read_file", { path: "a.md" }, "done", { source: "memory" }))).toContain(
+      "Ran a.md · memory",
+    );
+  });
+
+  it("keeps Ran for a server named app, told apart by inApp: false", () => {
+    const tool = verbTool("app__read_file", {}, "done", { source: "app", inApp: false });
+    const text = show(tool);
+    expect(text).toContain("Ran read_file · app");
+    expect(text).not.toContain("Read read_file");
+  });
+
+  it("says that it failed when a tool of the app answered with an error", () => {
+    const failed = { status: "error", message: "not there" };
+    expect(show(verbTool("app__edit_file", { path: "x.md" }, "done", { result: failed }))).toContain("Failed to edit x.md");
+    expect(show(verbTool("app__excalidraw_write", { path: "a.excalidraw" }, "done", { result: { ok: false, error: "no" } }))).toContain("Failed to draw in a.excalidraw");
+    expect(show(verbTool("app__excalidraw_write", { path: "a.excalidraw" }, "done", { result: { ok: true } }))).toContain("Drew in a.excalidraw");
+    // What a server means with the same words is not known.
+    expect(show(verbTool("memory__edit_file", { path: "x.md" }, "done", { result: failed }))).toContain("Ran x.md");
+  });
+
+  it("a mark at the place of the cut is the person's text, not half a mark", () => {
+    const query = `${"a".repeat(55)} [secret-1]`;
+    const { container } = render(() => (
+      <AiMessage role="assistant" content="" displayText={(text) => text.replaceAll("[secret-1]", "real value")} tools={[verbTool("app__search_workspace", { query })]} />
+    ));
+    expect(container.textContent).toContain(`Searched for “${"a".repeat(55)} real…”`);
+  });
+
+  it("uses the Portuguese verbs and quotes", () => {
+    try {
+      switchLocale("pt-BR");
+      expect(show(verbTool("app__read_file", { path: "notes.md" }))).toContain("Leu notes.md");
+      expect(show(verbTool("app__create_file", { path: "out.md" }))).toContain("Criou out.md");
+      expect(show(verbTool("app__search_workspace", { query: "needle" }))).toContain("Buscou “needle”");
+      expect(show(verbTool("app__excalidraw_write", { path: "a.excalidraw" }))).toContain("Desenhou em a.excalidraw");
+    } finally {
+      switchLocale("en");
+    }
+  });
+
+  it("uses the Spanish verbs and « » quotes", () => {
+    try {
+      switchLocale("es");
+      expect(show(verbTool("app__read_file", { path: "notes.md" }))).toContain("Leyó notes.md");
+      expect(show(verbTool("app__create_file", { path: "out.md" }))).toContain("Creó out.md");
+      expect(show(verbTool("app__search_workspace", { query: "needle" }))).toContain("Buscó «needle»");
+      expect(show(verbTool("app__excalidraw_write", { path: "a.excalidraw" }))).toContain("Dibujó en a.excalidraw");
+    } finally {
+      switchLocale("en");
+    }
   });
 });
 

@@ -115,7 +115,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await tab(tauri, 0);
       await expect.poll(async () => (await seen(tauri)).card).toBe("first.md");
       await screen.getByRole("button", "Reject").tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected first.md"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Did not create first.md"]);
       expect(existsSync(join(wsRoot, "first.md"))).toBe(false);
     },
   );
@@ -253,7 +253,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
         );
         await screen.getByRole("menuitem", "Close Workspace").tap();
         await expect.poll(folders).toBe(1);
-        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected never.md"]);
+        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Did not create never.md"]);
         expect((await seen(tauri)).card).toBe(null);
         expect([wsRoot, other].filter((root) => existsSync(join(root, "never.md")))).toEqual([]);
       } finally {

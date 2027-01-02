@@ -819,7 +819,7 @@ function assistantEditor(opts: { parkRead?: () => Promise<void>; failWrite?: boo
     getActiveDoc: () => "",
     getActiveDocPath: () => null,
     getWorkspaceRoots: () => ["/a"],
-    proposeEdit: async () => "noop",
+    proposeEdit: async () => ({ ok: true, message: "noop" }),
     applyExcalidrawMermaid: async (input) => ({ ok: true, mode: input.mode, added: 0, removed: 0 }),
     holdDrawingWrite: drawingFiles.holdQuiet,
   };
