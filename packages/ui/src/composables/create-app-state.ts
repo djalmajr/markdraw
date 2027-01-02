@@ -2491,6 +2491,7 @@ export function createAppState(config: AppStateConfig) {
    * components (and losing expanded state) on directory refresh.
    */
   function reconcileEntries(oldEntries: FSEntry[], newEntries: FSEntry[]): FSEntry[] {
+    if (oldEntries === newEntries) return oldEntries;
     const oldMap = new Map(oldEntries.map((e) => [e.path, e]));
     let changed = oldEntries.length !== newEntries.length;
 

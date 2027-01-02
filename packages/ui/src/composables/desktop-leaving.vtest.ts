@@ -869,6 +869,8 @@ describe("the mounted app, its drawings and its exit", () => {
       const arg = args as Record<string, any>;
       const run = async (action: () => unknown) => { await held.get(command); return action(); };
       switch (command) {
+        // The answer that asks for a whole read: this disk has no reader of a part.
+        case "read_dir_changes": return run(() => ({ whole: true, folders: [] }));
         case "read_dir":
           return run(() => [...disk.keys()].map((path) => path.slice(workspace.length + 1))
             .map((path) => ({ kind: "file", name: path, path })));

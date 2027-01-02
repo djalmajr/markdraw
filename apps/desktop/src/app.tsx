@@ -2210,9 +2210,10 @@ export function App() {
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        const changed = folder.changedIn([...pendingPaths]);
+        const paths = [...pendingPaths];
         pendingPaths.clear();
-        for (const rootId of changed.rootIds) void folder.refreshRoot(rootId);
+        const changed = folder.changedIn(paths);
+        void folder.refreshChangedRoots(paths, changed.rootIds);
         // The tree says nothing of a file that it does not list.
         void navigation.lookAtHistory(changed.names);
       }, 300);
