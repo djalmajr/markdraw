@@ -66,6 +66,20 @@ export interface ChatFileStorage extends ChatStorage {
   setProblemReporter: (reporter: (problem: ChatProblem) => void) => void;
 }
 
+/** The end of the page, or of the app: first what the open chats did not store yet,
+ *  then what the disk does not have. */
+export function createChatSave(
+  sessions: { flushAll: () => void },
+  files: Pick<ChatFileStorage, "flush"> | null,
+): { flush: (limitMs?: number) => Promise<void> } {
+  return {
+    flush: async (limitMs) => {
+      sessions.flushAll();
+      await files?.flush(limitMs);
+    },
+  };
+}
+
 let activeStorage: ChatFileStorage | null = null;
 export function installChatFileStorage(storage: ChatFileStorage): void {
   activeStorage = storage;
@@ -235,9 +249,11 @@ export function createChatFileStorage(deps: ChatFileStorageDeps = {}): ChatFileS
     const name = fileNameForKey(key);
     if (name === null) return;
     memory.delete(name);
-    // Also there, or the next start brings it back.
-    owed.delete(name);
+    // Also there, or the next start brings it back. A chat that got another name
+    // on its way to a file is there with the one it had.
+    const oldKey = owed.get(name);
     source?.removeItem(key);
+    if (oldKey !== undefined) leave(name, oldKey);
     // A file that was not read stays: nobody saw what it has.
     if (!offline && !frozen.has(name)) put(name, null);
   }
@@ -305,7 +321,9 @@ export function createChatFileStorage(deps: ChatFileStorageDeps = {}): ChatFileS
     const places = new Map(metas);
     for (const meta of fromOld?.sessions ?? []) {
       const id = isChatFileName(meta.id) ? meta.id : nameFrom(meta.id);
-      if (!places.has(id)) places.set(id, { ...meta, id });
+      const there = places.get(id);
+      const older = { ...meta, id };
+      if (!there || (!isMeta(there) && isMeta(older))) places.set(id, older);
     }
     const moved: string[] = [];
     const spoiled: string[] = [];

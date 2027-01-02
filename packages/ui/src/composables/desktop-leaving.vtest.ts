@@ -1390,6 +1390,7 @@ describe("the mounted app, its drawings and its exit", () => {
         const ask = vi.fn(async (_losses: Losses) => true);
         const exit = vi.fn(async () => {});
         const { quit } = createQuit({
+          chats: { flush: async () => {} },
           panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
           scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
           ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit,
@@ -3533,6 +3534,7 @@ describe("the mounted app, its drawings and its exit", () => {
       invoke.mockImplementation(async (command) => (command === "read_file" ? "alpha" : undefined));
       const ask = vi.fn(async (_losses: Losses) => false);
       const { quit } = createQuit({
+        chats: { flush: async () => {} },
         panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
         scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
         ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit: async () => {},

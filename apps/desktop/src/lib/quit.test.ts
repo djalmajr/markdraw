@@ -20,6 +20,7 @@ function deps(over: Partial<QuitDeps> = {}): QuitDeps {
     isDialogOpen: () => false,
     showWindow: async () => {},
     isInstalling: () => false,
+    chats: { flush: async () => {} },
     exit: async () => {},
     ...over,
   };
@@ -49,9 +50,5 @@ describe("the chats on the way out", () => {
       chats: { flush: async () => { throw new Error("disk refused"); } },
     }));
     await expect(leaving.quit()).resolves.toBeUndefined();
-  });
-
-  it("without a chats dep, quit is unchanged", async () => {
-    await expect(createQuit(deps()).quit()).resolves.toBeUndefined();
   });
 });

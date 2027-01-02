@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createChatFileStorage, fileNameForKey, isChatFileName } from "./chat-files.ts";
+import { createChatFileStorage, createChatSave, fileNameForKey, isChatFileName } from "./chat-files.ts";
 
 function sourceStorage(seed: Record<string, string> = {}) {
   const map = new Map(Object.entries(seed));
@@ -639,6 +639,61 @@ describe("nothing is lost (MRK-264)", () => {
     expect(source.map.size).toBeGreaterThan(0);
     storage.removeItem("markdraw-ai-chat-msgs-chat-a");
     expect(source.map.has("markdraw-ai-chat-msgs-chat-a")).toBe(false);
+  });
+
+  it("a chat that got another name and is deleted before its file is written does not come back", async () => {
+    // Each one takes another way to the new name: a file with other text, a damaged
+    // file, and an id that cannot name a file.
+    for (const [id, file] of [["chat-a", msgs("in the file")], ["chat-a", "{"], ["chat a", null]] as const) {
+      const source = sourceStorage({
+        "markdraw-ai-chat-sessions": index([meta(id)]),
+        [`markdraw-ai-chat-msgs-${id}`]: msgs("only here"),
+      });
+      const disk = fakeDisk(file === null ? {} : { "chat-a": file });
+      const invoke = fakeInvoke(disk);
+      let isFull = true;
+      const refusing = (cmd: string, args?: Record<string, unknown>) =>
+        isFull && cmd === "chats_write" && String(args?.name).startsWith("chat-moved-")
+          ? Promise.reject(new Error("disk full"))
+          : invoke(cmd, args);
+      const storage = createChatFileStorage({ invoke: refusing, source });
+      await storage.load();
+      await storage.flush();
+      const history = () => JSON.parse(storage.getItem("markdraw-ai-chat-sessions")!).sessions as { id: string }[];
+      const moved = history().find((chat) => chat.id.startsWith("chat-moved-"))!.id;
+      expect(storage.getItem(`markdraw-ai-chat-msgs-${moved}`)).toBe(msgs("only here"));
+      storage.removeItem(`markdraw-ai-chat-msgs-${moved}`);
+      storage.setItem("markdraw-ai-chat-sessions", index(history().filter((chat) => chat.id !== moved)));
+      await storage.flush();
+      expect([...source.map.keys()]).toEqual([]);
+      isFull = false;
+      const next = createChatFileStorage({ invoke, source });
+      await next.load();
+      await next.flush();
+      expect([...disk.files.values()].join()).not.toContain("only here");
+      expect(next.getItem("markdraw-ai-chat-sessions")).not.toContain(moved);
+    }
+  });
+
+  it("an entry of the index of an older version counts when the one on the disk cannot be used", async () => {
+    const source = sourceStorage({ "markdraw-ai-chat-sessions": index([meta("chat-a", { title: "Older title", isPinned: true })]) });
+    const disk = fakeDisk({ index: index([meta("chat-a", { title: "Disk title", mode: "dream" })]), "chat-a": msgs("a text") });
+    const storage = createChatFileStorage({ invoke: fakeInvoke(disk), source });
+    await storage.load();
+    await storage.flush();
+    expect(JSON.parse(disk.files.get("index")!).sessions).toEqual([meta("chat-a", { title: "Older title", isPinned: true })]);
+  });
+
+  it("the end of the app stores what the open chats have, and then waits for the disk", async () => {
+    const disk = fakeDisk();
+    const storage = createChatFileStorage({ invoke: fakeInvoke(disk), source: sourceStorage() });
+    await storage.load();
+    const open = { flushAll: () => storage.setItem("markdraw-ai-chat-msgs-chat-a", msgs("the last words")) };
+    await createChatSave(open, storage).flush(2_000);
+    expect(disk.files.get("chat-a")).toBe(msgs("the last words"));
+    const limits: unknown[] = [];
+    await createChatSave(open, { flush: async (limitMs) => { limits.push(limitMs); return true; } }).flush(2_000);
+    expect(limits).toEqual([2_000]);
   });
 
   it("G8: removeItem then setItem with a failed delete keeps the new text", async () => {

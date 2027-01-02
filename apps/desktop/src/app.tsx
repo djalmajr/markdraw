@@ -206,7 +206,7 @@ import { setupTauriDnd } from "./lib/dnd.ts";
 import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
-import { getChatFileStorage, type ChatProblem } from "./lib/chat-files.ts";
+import { createChatSave, getChatFileStorage, type ChatProblem } from "./lib/chat-files.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion, updateQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
@@ -2276,10 +2276,8 @@ export function App() {
   // What the load found before there was a screen is told now.
   onSettled(() => { chatStorageFiles?.setProblemReporter(showChatProblem); });
   // A reload of the page first saves what waits, as closing a chat does.
-  const flushChatsForUnload = () => {
-    state.aiSessions.flushAll();
-    void chatStorageFiles?.flush();
-  };
+  const chatSave = createChatSave(state.aiSessions, chatStorageFiles);
+  const flushChatsForUnload = () => void chatSave.flush();
   onSettled(() => {
     window.addEventListener("pagehide", flushChatsForUnload);
     window.addEventListener("beforeunload", flushChatsForUnload);
@@ -2310,12 +2308,7 @@ export function App() {
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
-    chats: {
-      flush: async (limitMs) => {
-        state.aiSessions.flushAll();
-        await chatStorageFiles?.flush(limitMs);
-      },
-    },
+    chats: chatSave,
   });
   onSettled(() => listenToSystemQuit(leaving));
 
