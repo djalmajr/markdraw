@@ -156,6 +156,23 @@ describe("applyTreeChanges", () => {
     expect([next[1], next[0]!.children![0]]).toEqual([old[1], old[0]!.children![0]]);
   });
 
+  it("takes the answer of a deep folder alone, with nothing about the folders above it", () => {
+    const old = tree();
+    const entries = [file("d.md", "a/deep/d.md"), file("e.md", "a/deep/e.md")];
+    const next = applyTreeChanges(old, { whole: false, folders: [{ path: "a/deep", entries }] })!;
+    expect(next[0]!.children![1]!.children).toEqual(entries);
+    expect(next[0]!.children![0]).toBe(old[0]!.children![0]!);
+    expect(next[1]).toBe(old[1]!);
+  });
+
+  it("a folder that is read on demand now, or no more, takes the new state", () => {
+    const plain = dir("a", "a", [file("x.md", "a/x.md")]);
+    const onDemand: FSEntry = { ...plain, onDemand: true };
+    for (const [before, after] of [[plain, onDemand], [onDemand, plain]]) {
+      expect(applyTreeChanges([before!], { whole: false, folders: [{ path: "", entries: [after!] }] })).toEqual([after!]);
+    }
+  });
+
   it("random changes at every depth give the tree of a whole read", () => {
     type Disk = { [name: string]: Disk | null };
     let seed = 7;

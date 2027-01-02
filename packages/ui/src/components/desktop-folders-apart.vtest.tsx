@@ -81,6 +81,8 @@ beforeEach(() => {
   const invoke = async (command: string, args: Record<string, never>) => {
     const at = (path: string) => real(path);
     switch (command) {
+      // The answer that asks for a whole read: this disk has no reader of a part.
+      case "read_dir_changes": return { whole: true, folders: [] };
       case "read_dir":
         trees.push(args["path"]!);
         return readDir(args["path"]!, args["includeHiddenEntries"]!);
