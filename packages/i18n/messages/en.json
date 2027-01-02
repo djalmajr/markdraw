@@ -460,6 +460,7 @@
   "ai_composer_send": "Send",
   "ai_composer_stop": "Stop",
   "ai_mention_workspace": "workspace",
+  "ai_mention_more": "{count} more. Type to narrow the list.",
   "ai_mode_label": "Chat mode",
   "ai_mode_ask": "Ask",
   "ai_mode_ask_hint": "Ask: show the approval window before every tool call",

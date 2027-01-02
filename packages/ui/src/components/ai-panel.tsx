@@ -245,6 +245,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   const [input, setInput] = createSignal("");
   let textarea: HTMLTextAreaElement | undefined;
   let highlightEl: HTMLDivElement | undefined;
+  let mentionListEl: HTMLDivElement | undefined;
 
   createEffect(() => props.focusTrigger, () => textarea?.focus());
 
@@ -1272,7 +1273,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   const mentionList = createMemo(() => (mentionOpen() ? props.mentionFiles?.() ?? [] : []));
 
   // Workspace roots (path === "") are pinned: matched separately and NEVER
-  // subject to the 8-entry cap, or files would fill the cap and make the
+  // subject to the limit, or files would fill it and make the
   // roots unreachable in any real workspace. An empty query matches all roots.
   const rootMatches = createMemo(() => {
     const q = mentionQuery();
@@ -1281,7 +1282,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return mentionList().filter((f) => f.path === "" && f.label.toLowerCase().includes(ql));
   });
 
-  const fileMatches = createMemo(() => {
+  const allFileMatches = createMemo(() => {
     const q = mentionQuery();
     if (q === null) return [];
     const ql = q.toLowerCase();
@@ -1293,13 +1294,22 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         (f) =>
           f.path !== "" &&
           (f.label.toLowerCase().includes(ql) || f.path.toLowerCase().includes(ql)),
-      )
-      .slice(0, 8);
+      );
   });
+
+  const MENTION_LIMIT = 50;
+  const fileMatches = createMemo(() => allFileMatches().slice(0, MENTION_LIMIT));
+  const hiddenMentionCount = () => allFileMatches().length - fileMatches().length;
 
   // Roots first (pinned), then files — the keyboard index spans this combined
   // list in visual order.
   const mentionMatches = createMemo(() => [...rootMatches(), ...fileMatches()]);
+
+  // The list scrolls inside of itself, and the row of the keyboard stays in view.
+  createEffect(
+    () => [mentionIndex(), mentionMatches()],
+    () => mentionListEl?.querySelector(".ai-mention-item-active")?.scrollIntoView?.({ block: "nearest" }),
+  );
 
   function syncMention(ta: HTMLTextAreaElement): void {
     if (!props.mentionFiles) {
@@ -1690,7 +1700,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           </div>
         </Show>
         <Show when={mentionQuery() !== null && mentionMatches().length > 0}>
-          <div class="ai-mention-list">
+          <div class="ai-mention-list" ref={mentionListEl}>
             <For each={mentionMatches()}>
               {(file, i) => (
                 <button
@@ -1704,7 +1714,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                     e.preventDefault();
                     selectMention(file);
                   }}
-                  onMouseEnter={() => setMentionIndex(i())}
+                  // Not for a row that the arrow keys bring under a mouse that is still.
+                  onMouseMove={(event) => (event.movementX || event.movementY) && setMentionIndex(i())}
                 >
                   <Show when={file.kind === "dir"} fallback={<IconFileText width={12} height={12} />}>
                     <IconFolder width={12} height={12} />
@@ -1726,6 +1737,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                 </button>
               )}
             </For>
+            <Show when={hiddenMentionCount() > 0}>
+              <div class="ai-mention-more" role="status" aria-live="polite">
+                {(useLocale(), m.ai_mention_more({ count: hiddenMentionCount() }))}
+              </div>
+            </Show>
           </div>
         </Show>
         <Show when={slashQuery() !== null && slashMatches().length > 0}>

@@ -119,6 +119,8 @@ Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador 
 
 12. Variação: **sem nenhum chat aberto, "Add to chat" num arquivo da árvore** → um chat abre, a mensagem enviada nele espera o arquivo, e o arquivo fica nesse chat, mesmo com outro na tela quando a leitura termina.
 13. Variação: **selecionar texto no editor ou na prévia** → o botão "Add to chat" aparece junto do texto, com um painel ou com dois, e anexa a seleção. `Escape` tira o botão e a seleção. O resultado marcado por um passo da busca não mostra o botão. O botão acompanha o fim do texto quando o painel rola, o divisor ou a janela muda de tamanho, ou a barra lateral abre e fecha; se o fim sai da área visível do painel, o botão some e não entra na ordem de `Tab`, e volta com o mesmo texto quando ele torna a aparecer. Uma mudança do arquivo no disco ou na outra aba tira só o botão do texto que mudou, sem apagar o de uma seleção da prévia ou do outro painel.
+14. Variação: **abrir um documento vazio** → ele não tem chip, pois não vai com a mensagem; o chip chega com a primeira letra digitada no documento, sem tirar o foco do chat.
+15. Variação: **digitar `@` numa pasta com muitos arquivos** → a lista mostra até 50 linhas, rola com as setas e diz quantas faltam ("5 more. Type to narrow the list.").
 
 ## Resultado esperado
 Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e vão só com a mensagem e o chat para os quais foram anexados. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.

@@ -1343,20 +1343,71 @@ describe("AiPanel — @-mention workspace roots", () => {
     return ta;
   }
 
-  it("pins the root above the files on '@' even when files fill the 8-entry cap", () => {
+  it("pins the root above the files on '@' even when files fill the 50-file cap", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} mentionFiles={() => mentionEntries(12)} />
+      <AiPanel store={store} mentionFiles={() => mentionEntries(55)} />
     ));
     typeMention(baseElement, "@");
     const items = baseElement.querySelectorAll(".ai-mention-item");
-    // 1 pinned root + the 8-file cap — the root is NOT subject to the cap.
-    expect(items).toHaveLength(9);
+    // 1 pinned root + the 50-file cap — the root is NOT subject to the cap.
+    expect(items).toHaveLength(51);
     expect(items[0]!.classList.contains("ai-mention-root")).toBe(true);
     expect(items[0]!.querySelector(".ai-mention-name")?.textContent).toBe("wksp/");
     // Only the root row carries the workspace badge.
     expect(items[0]!.querySelector(".ai-mention-root-badge")?.textContent).toBe("workspace");
     expect(baseElement.querySelectorAll(".ai-mention-root-badge")).toHaveLength(1);
+    // The 5 files behind the cap are announced by a line that is no option.
+    const more = baseElement.querySelector(".ai-mention-more");
+    expect(more?.textContent).toBe("5 more. Type to narrow the list.");
+    expect(more?.getAttribute("role")).toBe("status");
+    expect(more?.tagName).toBe("DIV");
+  });
+
+  it("shows up to 50 files and no overflow line at exactly 50", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} mentionFiles={() => mentionEntries(50)} />
+    ));
+    typeMention(baseElement, "@");
+    expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(51);
+    expect(baseElement.querySelector(".ai-mention-more")).toBeNull();
+  });
+
+  it("counts the folders in the limit, and keeps the row of the keyboard in view", () => {
+    const scrolled: (string | null | undefined)[] = [];
+    const spy = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+      scrolled.push(this.querySelector(".ai-mention-name")?.textContent);
+    });
+    try {
+      const { baseElement } = render(() => (
+        <AiPanel
+          store={readyStore()}
+          mentionFiles={() => [...mentionEntries(55), { kind: "dir", label: "zzz/", path: "zzz", rootId: "r1" }]}
+        />
+      ));
+      const active = () => baseElement.querySelector(".ai-mention-item-active .ai-mention-name")?.textContent;
+      const ta = typeMention(baseElement, "@");
+      expect(baseElement.querySelector(".ai-mention-more")?.textContent).toBe("6 more. Type to narrow the list.");
+      fire.keyDown(ta, { key: "ArrowDown" });
+      expect(active()).toBe("file-0.md");
+      expect(scrolled.at(-1)).toBe("file-0.md");
+
+      // The list goes under a mouse that is still: the row of the keyboard stays.
+      const row = baseElement.querySelectorAll(".ai-mention-item")[5]!;
+      fire.mouseEnter(row);
+      fire.mouseMove(row);
+      expect(active()).toBe("file-0.md");
+      fire.mouseMove(row, { movementY: 2 });
+      expect(active()).toBe("file-4.md");
+
+      // Other words, and the first row is the one of the keyboard again.
+      typeMention(baseElement, "@zzz");
+      expect(baseElement.querySelector(".ai-mention-more")).toBeNull();
+      expect(scrolled.at(-1)).toBe("zzz/");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("hides roots that don't match a file-only query", () => {

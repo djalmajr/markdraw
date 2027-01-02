@@ -460,6 +460,7 @@
   "ai_composer_send": "Enviar",
   "ai_composer_stop": "Detener",
   "ai_mention_workspace": "área de trabajo",
+  "ai_mention_more": "{count} más. Escribe para filtrar la lista.",
   "ai_mode_label": "Modo del chat",
   "ai_mode_ask": "Preguntar",
   "ai_mode_ask_hint": "Preguntar: muestra la ventana de aprobación antes de cada herramienta",

@@ -2718,6 +2718,12 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
 .ai-mention-item-active {
   background: hsl(var(--bg-selected));
 }
+/* Overflow line of the @ list: not an option — no button, no tab stop. */
+.ai-mention-more {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
 .ai-mention-name {
   flex-shrink: 0;
 }

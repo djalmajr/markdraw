@@ -615,6 +615,14 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
   it("admits a document (md/adoc) as the active-file chip", () => {
     withState((state) => {
       state.setSelectedFile(f("notes.md"));
+      // No text yet: no chip — the document goes with a message only
+      // with text, and the chip follows what is sent.
+      expect(state.activeFileContext()).toBeNull();
+      state.setEditorContent("hello");
+      expect(state.activeFileContext()).toEqual({ label: "notes.md", path: "notes.md" });
+      state.setEditorContent("  \n ");
+      expect(state.activeFileContext()).toBeNull();
+      state.setEditorContent("back again");
       expect(state.activeFileContext()).toEqual({ label: "notes.md", path: "notes.md" });
     });
   });
@@ -642,7 +650,12 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
     // dismissed) has flushed before we read the memo back.
     const state = withState((s) => s);
     state.setSelectedFile(f("a.md"));
+    state.setEditorContent("text");
+    expect(state.activeFileContext()).not.toBeNull();
     state.dismissActiveFileContext();
+    expect(state.activeFileContext()).toBeNull();
+    // Taken out, it stays out while typing in the same document.
+    state.setEditorContent("more text");
     expect(state.activeFileContext()).toBeNull();
     state.setSelectedFile(f("b.excalidraw"));
     expect(state.activeFileContext()).toEqual({ label: "b.excalidraw", path: "b.excalidraw" });
@@ -659,6 +672,7 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
       const state = withState((s) => s);
       const entry = f(name);
       state.setSelectedFile(entry);
+      if (name.endsWith(".md")) state.setEditorContent("text");
       state.dismissActiveFileContext();
       expect(state.activeFileContext()).toBeNull();
       state.reshowActiveFileContext();
@@ -705,7 +719,10 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
       flush();
     };
     settle(() => state.addRoot(root));
-    settle(() => state.setSelectedFile(f("README.md")));
+    settle(() => {
+      state.setSelectedFile(f("README.md"));
+      state.setEditorContent("text");
+    });
     settle(() => state.dismissActiveFileContext());
     expect(state.activeFileContext()).toBeNull();
     const onLoadFile = vi.fn();
@@ -779,6 +796,37 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
           return [];
         },
       }),
+    });
+  });
+});
+
+describe("AppState — word count (C4)", () => {
+  it("the same document counts the same in edit, split and preview, and chat attachments do not change it", () => {
+    withState((state) => {
+      state.setSelectedFile({ name: "notes.md", path: "notes.md", kind: "file" });
+      state.setEditorContent("one two three four");
+      state.setHtml("<p>one two three four</p>");
+      flush();
+      for (const mode of ["edit", "split", "preview"] as const) {
+        state.setEditorMode(mode);
+        flush();
+        expect(state.readingMetrics().words).toBe(4);
+      }
+      // Attaching and taking out a chat file reads no document text: the
+      // counter reads only the open pane's content and converted HTML.
+      state.addAiContext({
+        content: "attached words that must not count",
+        id: "file:r:other.md",
+        kind: "file",
+        label: "other.md",
+        path: "other.md",
+        rootId: "r",
+      });
+      flush();
+      expect(state.readingMetrics().words).toBe(4);
+      state.removeAiContext("file:r:other.md");
+      flush();
+      expect(state.readingMetrics().words).toBe(4);
     });
   });
 });
