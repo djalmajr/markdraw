@@ -3,6 +3,7 @@ import {
   buildContextPreamble,
   excalidrawSceneToOutline,
   excalidrawSelectionToContext,
+  isSameFile,
   type AiContextItem,
 } from "./ai-context.ts";
 
@@ -152,5 +153,23 @@ describe("excalidrawSceneToOutline", () => {
     expect(out).toContain("205 elements");
     expect(lines).toHaveLength(1 + 200 + 1); // header + capped list + tail
     expect(lines.at(-1)).toBe("- (+5 more)");
+  });
+});
+
+describe("isSameFile", () => {
+  const at = (rootId: string | undefined, path: string | undefined) => ({ rootId, path });
+  it.each([
+    ["the same place", at("/w", "a.md"), at("/w", "a.md"), true],
+    ["by a folder and by one inside it", at("/w", "in/a.md"), at("/w/in", "a.md"), true],
+    ["by a folder and by the disk", at("/", "w/a.md"), at("/w", "a.md"), true],
+    ["on Windows", at("C:\\w", "in/a.md"), at("C:\\w\\in", "a.md"), true],
+    ["the same path in two folders", at("/w", "a.md"), at("/w/in", "a.md"), false],
+    ["a folder that only begins with the same letters", at("/w", "in/a.md"), at("/w/i", "a.md"), false],
+    ["a folder not known", at(undefined, "a.md"), at("/w", "a.md"), true],
+    ["a folder not known, and another path", at(undefined, "a.md"), at("/w", "b.md"), false],
+    ["no path", at("/w", undefined), at("/w", undefined), false],
+  ])("%s", (_name, a, b, same) => {
+    expect(isSameFile(a, b)).toBe(same);
+    expect(isSameFile(b, a)).toBe(same);
   });
 });
