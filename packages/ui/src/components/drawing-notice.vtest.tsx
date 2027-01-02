@@ -154,6 +154,7 @@ async function mountApp() {
     });
     const exits: number[] = [];
     const leaving = createQuit({
+      chats: { flush: async () => {} },
       panes: manager.panes, activePane: manager.activePane, scratchHasContent: () => false,
       rootPathOf: (rootId) => rootPaths().get(rootId), rootNameOf: folder.getPathName, disk: folder.documentDisk,
       ask: async ({ files }) => answer(`quit ${files.map((entry) => entry.fileName).join(", ")}`) === "confirm",

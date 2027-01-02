@@ -21,8 +21,8 @@ import {
   type PersistedChatSessionMeta,
   capMessages,
   deleteChatMessages,
-  enforceSessionCap,
   getChatMessages,
+  hasChatStorage,
   hasStoredChatMessages,
   rewriteChatMessages,
   setChatMessages,
@@ -103,6 +103,9 @@ export interface AiChatSessions {
   }) => { sessions: PersistedChatSessionMeta[]; activeId: string | null };
   /** Current persistable state (for tests / external writers). */
   snapshot: () => { sessions: PersistedChatSessionMeta[]; activeId: string | null };
+  /** Save now what the debounces still hold: every open chat's messages
+   *  (including an in-flight partial, as closing does) and the index. */
+  flushAll: () => void;
 }
 
 export interface AiChatSessionsConfig {
@@ -178,6 +181,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
 
   // ── Persistence (debounced, mirrors create-tab-store.ts) ──────────────────
   let indexTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The last write of the index failed. */
+  let indexUnsaved = false;
   const msgTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // A debounced save must not outlive the manager: once its owner is disposed
   // (a test teardown, a hot reload) the page that would read the save is gone.
@@ -188,12 +193,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       msgTimers.clear();
     });
   }
-  const hasStorage = () => typeof localStorage !== "undefined";
+  const hasStorage = () => hasChatStorage();
 
   function schedulePersistIndex(): void {
     if (hydrating) return;
     clearTimeout(indexTimer);
     indexTimer = setTimeout(() => {
+      indexTimer = undefined;
       if (hasStorage()) flushIndex();
     }, 500);
   }
@@ -279,22 +285,17 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   }
 
   function flushIndex(): void {
-    const { index, evictedIds } = enforceSessionCap({ sessions: metas(), activeId: activeId() });
-    for (const id of evictedIds) {
-      // Eviction DELETES the session (cap enforcement) — its parked draft
-      // goes with it (close/archive keep drafts).
-      const wireId = records.get(id)?.store.sessionId ?? wireIds.get(id);
-      records.get(id)?.store.cancel();
-      records.get(id)?.dispose();
-      records.delete(id);
-      config.onSessionClosed?.(id);
-      if (wireId) getAiDraftRegistry().drop(wireId);
-      wireIds.delete(id);
-      closedSentWith.delete(id);
-      deleteChatMessages(id);
+    clearTimeout(indexTimer);
+    indexTimer = undefined;
+    // No session cap and no eviction: every chat stays, and only the person
+    // deletes one (deleteSession). The index is written as it is.
+    try {
+      setChatSessionsIndex({ sessions: metas(), activeId: activeId() });
+      indexUnsaved = false;
+    } catch {
+      // No room: the next change, or a flush, writes it again.
+      indexUnsaved = true;
     }
-    if (evictedIds.length) setMetas((ms) => ms.filter((m) => !evictedIds.includes(m.id)));
-    setChatSessionsIndex(index);
   }
 
   function mapTurns(turns: ChatTurn[]): PersistedChatMessage[] {
@@ -329,20 +330,42 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
    *  not in the store: it waits for its save, or had no room. */
   const unsaved = new Set<string>();
 
-  /** The one place that stores the messages of an open chat. The ordinary write
-   *  makes room by deleting another chat, so it is only for something new: with
-   *  the same words in the store already, at most a file has another name. */
+  /** The one place that stores the messages of an open chat. With the same
+   *  words in the store already, at most a file has another name, so the
+   *  non-destructive rewrite is used; anything new is a plain write. A write
+   *  that fails keeps the chat unsaved: the next change, a flush, or quit
+   *  tries it again — the desktop storage retries the file write too. */
   function writeMessages(id: string, turns: ChatTurn[]): void {
     const messages = capMessages(mapTurns(turns));
-    if (!unsaved.has(id) && hasSameWords(getChatMessages(id), messages)) {
-      rewriteChatMessages(id, messages);
+    const isStored = () => {
+      const stored = getChatMessages(id);
+      return stored.length === messages.length && messages.every((message, i) => isSameMessage(message, stored[i]));
+    };
+    if (!unsaved.has(id)) {
+      // Nobody did anything here. With no message, the store can have a text that this
+      // version cannot read: that chat is not empty, and only the person clears one.
+      if (messages.length === 0 || isStored()) return;
+      if (hasSameWords(getChatMessages(id), messages)) {
+        rewriteChatMessages(id, messages);
+        return;
+      }
+    }
+    try {
+      setChatMessages(id, messages);
+    } catch {
+      unsaved.add(id);
       return;
     }
-    setChatMessages(id, messages);
-    const stored = getChatMessages(id);
-    if (stored.length === messages.length && messages.every((message, i) => isSameMessage(message, stored[i]))) {
-      unsaved.delete(id);
-    }
+    if (isStored()) unsaved.delete(id);
+  }
+
+  /** Save what the debounces still hold, as closing a chat does: every open
+   *  store's messages with its in-flight partial, then the index. */
+  function flushAll(): void {
+    if (!hasStorage()) return;
+    for (const [id, rec] of records) flushMessages(id, durableTurns(rec.store));
+    // Only when it waits: before the chats are on the screen, this index is empty.
+    if (indexTimer !== undefined || indexUnsaved) flushIndex();
   }
 
   /** Whether a rename is all that made `after` out of `before`: it changes the
@@ -815,5 +838,6 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     followMove,
     hydrate,
     snapshot,
+    flushAll,
   };
 }

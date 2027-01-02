@@ -1,8 +1,13 @@
 // Persistence for the multi-chat AI sidebar: a small SESSIONS INDEX plus one
-// MESSAGE BLOB per session, kept in localStorage. Mirrors the tab-session
-// persistence pattern (`tabs.ts` + `schemas.ts`): valibot at the storage
-// boundary, `safeJsonParse` + `tryParse`, normalize-on-write, lenient-on-read
-// (a single bad entry is filtered, never session-fatal).
+// MESSAGE BLOB per session, kept behind one synchronous storage of this
+// module (MRK-264): `localStorage` unless the desktop app installs its
+// file-backed copy, which keeps the same keys in memory and writes each one
+// to a file. Mirrors the tab-session persistence pattern (`tabs.ts` +
+// `schemas.ts`): valibot at the storage boundary, `safeJsonParse` +
+// `tryParse`, normalize-on-write, lenient-on-read (a single bad entry is
+// filtered, never session-fatal). Nothing here deletes a chat: no session
+// cap, no eviction for room — only the person deletes, through
+// `deleteChatMessages`.
 //
 // Core has NO dependency on `@markdraw/ai`/SolidJS (it is the base package the
 // others build on), so the chat message/tool shapes are redeclared structurally
@@ -12,6 +17,36 @@
 import * as v from "valibot";
 import { safeJsonParse, tryParse } from "./schemas.ts";
 
+/** The one storage every read and write below goes through, with the
+ *  `localStorage` shape. The desktop app installs a file-backed copy before
+ *  the first render; without one, `localStorage` is used as today. */
+export interface ChatStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  /** Enumeration, only for `clearAllChatSessions`; a storage without it
+   *  clears the index alone. */
+  key?(index: number): string | null;
+  readonly length?: number;
+}
+
+let installedStorage: ChatStorage | null = null;
+
+/** Install (or, with `null`, uninstall) the storage. Takes effect at once:
+ *  reads after it see the new storage, never a mix. */
+export function setChatStorage(storage: ChatStorage | null): void {
+  installedStorage = storage;
+}
+
+export function hasChatStorage(): boolean {
+  return installedStorage !== null || typeof localStorage !== "undefined";
+}
+
+function chatStorage(): ChatStorage {
+  if (installedStorage) return installedStorage;
+  return localStorage;
+}
+
 // ── Storage keys ────────────────────────────────────────────────────────────
 const SESSIONS_INDEX_KEY = "markdraw-ai-chat-sessions";
 const MESSAGES_KEY_PREFIX = "markdraw-ai-chat-msgs-";
@@ -20,8 +55,8 @@ function messagesKey(sessionId: string): string {
   return `${MESSAGES_KEY_PREFIX}${sessionId}`;
 }
 
-// ── Caps (localStorage is ~5MB; keep the footprint bounded) ─────────────────
-const MAX_SESSIONS = 50;
+// ── Caps (per message, not per chat: there is no limit on the number of
+// chats) ───────────────────────────────────────────────────────────────────
 const MAX_MESSAGES_PER_SESSION = 200;
 const MAX_MESSAGE_CONTENT_CHARS = 50_000;
 const MAX_TOOL_JSON_BYTES = 4_000;
@@ -235,62 +270,10 @@ function capMessages(messages: PersistedChatMessage[]): PersistedChatMessage[] {
   });
 }
 
-// ── Quota handling ──────────────────────────────────────────────────────────
-
-function isQuotaError(e: unknown): boolean {
-  if (typeof DOMException !== "undefined" && e instanceof DOMException) {
-    return e.name === "QuotaExceededError" || e.code === 22 || e.name === "NS_ERROR_DOM_QUOTA_REACHED";
-  }
-  return e instanceof Error && (e.name === "QuotaExceededError" || e.name === "NS_ERROR_DOM_QUOTA_REACHED");
-}
-
-/** Free one session's storage when over quota: the oldest archived session
- *  first, else the oldest non-active session. Never touches the active session.
- *  Deletes the victim's message blob (the big payload) and rewrites the index.
- *  Returns true when something was evicted. */
-function evictOneRound(): boolean {
-  const index = getChatSessionsIndex();
-  if (!index || index.sessions.length === 0) return false;
-
-  const archived = index.sessions.filter((s) => s.isArchived);
-  const pool = archived.length > 0 ? archived : index.sessions.filter((s) => s.id !== index.activeId);
-  if (pool.length === 0) return false;
-
-  let victim = pool[0]!;
-  for (const s of pool) if (s.lastActiveAt < victim.lastActiveAt) victim = s;
-
-  deleteChatMessages(victim.id);
-  const trimmed: ChatSessionsIndex = {
-    sessions: index.sessions.filter((s) => s.id !== victim.id),
-    activeId: index.activeId === victim.id ? null : index.activeId,
-  };
-  try {
-    localStorage.setItem(SESSIONS_INDEX_KEY, JSON.stringify(normalizeIndex(trimmed)));
-  } catch {
-    // The index write itself failed — the freed message blob still helped.
-  }
-  return true;
-}
-
-/** Write `serialized` to `key`, evicting once and retrying on quota. A
- *  persistent quota error is swallowed (best-effort persistence — never throw
- *  out of a debounced timer). Non-quota errors are real bugs and rethrow. */
-function writeWithQuotaGuard(key: string, serialized: string): void {
-  try {
-    localStorage.setItem(key, serialized);
-    return;
-  } catch (e) {
-    if (!isQuotaError(e)) throw e;
-  }
-  // One eviction round, then a single retry.
-  evictOneRound();
-  try {
-    localStorage.setItem(key, serialized);
-  } catch (e) {
-    if (!isQuotaError(e)) throw e;
-    // Give up silently — the in-memory store keeps the data.
-  }
-}
+// Writes go straight to the storage: a failure is the caller's to retry
+// (the desktop copy retries a failed file write on the next change and on
+// quit, and keeps the chat in memory meanwhile). Nothing is evicted for
+// room — chats live in files, and the app never deletes one by itself.
 
 // ── Index read/write ────────────────────────────────────────────────────────
 
@@ -317,7 +300,7 @@ function normalizeIndex(index: ChatSessionsIndex): ChatSessionsIndex {
  * dangling `activeId` (pointing at a filtered-out session) is nulled.
  */
 function getChatSessionsIndex(): ChatSessionsIndex | null {
-  const wrapper = safeJsonParse(localStorage.getItem(SESSIONS_INDEX_KEY), ChatSessionsIndexWrapperSchema);
+  const wrapper = safeJsonParse(chatStorage().getItem(SESSIONS_INDEX_KEY), ChatSessionsIndexWrapperSchema);
   if (!wrapper) return null;
 
   const sessions = wrapper.sessions
@@ -334,41 +317,23 @@ function getChatSessionsIndex(): ChatSessionsIndex | null {
 function setChatSessionsIndex(index: ChatSessionsIndex): void {
   const validated = tryParse(ChatSessionsIndexSchema, normalizeIndex(index));
   if (!validated) throw new Error("setChatSessionsIndex: invalid ChatSessionsIndex");
-  writeWithQuotaGuard(SESSIONS_INDEX_KEY, JSON.stringify(validated));
-}
-
-/** Trim the index to `MAX_SESSIONS`, dropping lowest-priority sessions
- *  (archived-oldest first, then non-active oldest; never the active one).
- *  Pure — returns the trimmed index plus the evicted ids so the caller can
- *  delete their message blobs. */
-function enforceSessionCap(index: ChatSessionsIndex): { index: ChatSessionsIndex; evictedIds: string[] } {
-  if (index.sessions.length <= MAX_SESSIONS) return { index, evictedIds: [] };
-
-  // Rank by eviction priority: archived before open, older before newer; the
-  // active session is never a candidate.
-  const candidates = index.sessions
-    .filter((s) => s.id !== index.activeId)
-    .sort((a, b) => {
-      if (a.isArchived !== b.isArchived) return a.isArchived ? -1 : 1;
-      return a.lastActiveAt - b.lastActiveAt;
-    });
-
-  const dropCount = index.sessions.length - MAX_SESSIONS;
-  const evictedIds = candidates.slice(0, dropCount).map((s) => s.id);
-  const evictedSet = new Set(evictedIds);
-  return {
-    index: {
-      sessions: index.sessions.filter((s) => !evictedSet.has(s.id)),
-      activeId: index.activeId,
-    },
-    evictedIds,
-  };
+  chatStorage().setItem(SESSIONS_INDEX_KEY, JSON.stringify(validated));
 }
 
 // ── Message read/write ──────────────────────────────────────────────────────
 
+/** Whether stored text would lose something on a read: not JSON, not an
+ *  array, or an entry the schema refuses. `getChatMessages` answers `[]`
+ *  (or a shorter list) for all of these, so callers that would write over
+ *  the text must know first. */
+export function isLossyPersistedMessages(text: string): boolean {
+  const list = safeJsonParse(text, ChatMessagesWrapperSchema);
+  if (!list) return true;
+  return list.some((m) => tryParse(PersistedChatMessageSchema, m) === null);
+}
+
 function getChatMessages(sessionId: string): PersistedChatMessage[] {
-  const list = safeJsonParse(localStorage.getItem(messagesKey(sessionId)), ChatMessagesWrapperSchema);
+  const list = safeJsonParse(chatStorage().getItem(messagesKey(sessionId)), ChatMessagesWrapperSchema);
   if (!list) return [];
   return list
     .map((m) => tryParse(PersistedChatMessageSchema, m))
@@ -378,31 +343,31 @@ function getChatMessages(sessionId: string): PersistedChatMessage[] {
 /** Whether something is stored for a session, also when it cannot be read:
  *  `getChatMessages` answers `[]` for that too. */
 function hasStoredChatMessages(sessionId: string): boolean {
-  return localStorage.getItem(messagesKey(sessionId)) !== null;
+  return chatStorage().getItem(messagesKey(sessionId)) !== null;
 }
 
 function setChatMessages(sessionId: string, messages: PersistedChatMessage[]): void {
   if (messages.length === 0) {
-    localStorage.removeItem(messagesKey(sessionId));
+    chatStorage().removeItem(messagesKey(sessionId));
     return;
   }
   const capped = capMessages(messages);
   const validated = tryParse(v.array(PersistedChatMessageSchema), capped);
   if (!validated) throw new Error("setChatMessages: invalid message list");
-  writeWithQuotaGuard(messagesKey(sessionId), JSON.stringify(validated));
+  chatStorage().setItem(messagesKey(sessionId), JSON.stringify(validated));
 }
 
 /** Write the messages of a session again after a file of them got a new name.
- *  No text of the person is new in them, so nothing is lost for it: with no
- *  room, an error, or another number of messages stored (some cannot be read,
- *  or were never saved), what is stored stays as it is, and no other session is
- *  evicted. Never throws. Returns whether the new names are stored. */
+ *  No text of the person is new in them, so nothing is lost for it: with an
+ *  error, or another number of messages stored (some cannot be read, or were
+ *  never saved), what is stored stays as it is. Never throws. Returns whether
+ *  the new names are stored. */
 function rewriteChatMessages(sessionId: string, messages: PersistedChatMessage[]): boolean {
   try {
-    const stored = safeJsonParse(localStorage.getItem(messagesKey(sessionId)), ChatMessagesWrapperSchema);
+    const stored = safeJsonParse(chatStorage().getItem(messagesKey(sessionId)), ChatMessagesWrapperSchema);
     const validated = tryParse(v.array(PersistedChatMessageSchema), capMessages(messages));
     if (!validated || stored?.length !== validated.length) return false;
-    localStorage.setItem(messagesKey(sessionId), JSON.stringify(validated));
+    chatStorage().setItem(messagesKey(sessionId), JSON.stringify(validated));
     return true;
   } catch {
     return false;
@@ -410,18 +375,23 @@ function rewriteChatMessages(sessionId: string, messages: PersistedChatMessage[]
 }
 
 function deleteChatMessages(sessionId: string): void {
-  localStorage.removeItem(messagesKey(sessionId));
+  chatStorage().removeItem(messagesKey(sessionId));
 }
 
-/** Remove every persisted chat (all message blobs + the index). */
+/** Remove every persisted chat (all message blobs + the index). Only the
+ *  person may call this; it is the one bulk delete, and it goes through the
+ *  storage like any other write. */
 function clearAllChatSessions(): void {
+  const storage = chatStorage();
   const toRemove: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i);
-    if (k && k.startsWith(MESSAGES_KEY_PREFIX)) toRemove.push(k);
+  if (typeof storage.key === "function" && typeof storage.length === "number") {
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith(MESSAGES_KEY_PREFIX)) toRemove.push(k);
+    }
   }
-  for (const k of toRemove) localStorage.removeItem(k);
-  localStorage.removeItem(SESSIONS_INDEX_KEY);
+  for (const k of toRemove) storage.removeItem(k);
+  storage.removeItem(SESSIONS_INDEX_KEY);
 }
 
 // ── History grouping + search (pure) ────────────────────────────────────────
@@ -473,7 +443,6 @@ export {
   type PersistedToolActivity,
   MAX_MESSAGES_PER_SESSION,
   MAX_MESSAGE_CONTENT_CHARS,
-  MAX_SESSIONS,
   MAX_TOOLS_PER_MESSAGE,
   MAX_TOOL_JSON_BYTES,
   PersistedChatContextItemSchema,
@@ -483,12 +452,10 @@ export {
   cappedStringify,
   clearAllChatSessions,
   deleteChatMessages,
-  enforceSessionCap,
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
   hasStoredChatMessages,
-  isQuotaError,
   rewriteChatMessages,
   searchChatSessions,
   setChatMessages,

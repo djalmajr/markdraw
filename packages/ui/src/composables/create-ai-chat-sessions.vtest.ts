@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, flush, getOwner, runWithOwner, type Owner } from "solid-js";
 import type { AIProvider } from "@markdraw/ai/types.ts";
-import { getChatMessages, setChatMessages } from "@markdraw/core/ai-chat-sessions.ts";
+import { getChatMessages, getChatSessionsIndex, setChatMessages, setChatStorage } from "@markdraw/core/ai-chat-sessions.ts";
 import { createAiChatSessions, deriveAiChatTitle } from "./create-ai-chat-sessions.ts";
 import { getAiDraftRegistry, resetAiDraftRegistry } from "./create-ai-drafts.ts";
 
@@ -708,12 +708,10 @@ describe("createAiChatSessions — Go session id", () => {
     });
   });
 
-  it("forgets the id of a conversation the history cap evicts", async () => {
+  it("keeps every chat past 50: the oldest and the pinned ones are not deleted", async () => {
     await withRoot(async (create) => {
-      const seen: Array<string | undefined> = [];
       const provider: AIProvider = {
-        async *chat(_messages, opts) {
-          seen.push(opts?.sessionId);
+        async *chat() {
           yield { type: "text-delta", text: "ok" };
           yield { type: "done" };
         },
@@ -733,25 +731,109 @@ describe("createAiChatSessions — Go session id", () => {
         isArchived: false,
         isOpen,
       });
-      // 50 sessions: the cap. Sending touches "victim", so the others are
-      // dated later to keep it the oldest; the next session evicts it.
       const later = Date.now() + 1_000_000;
-      const sessions = [meta("victim", 0, true), ...Array.from({ length: 49 }, (_, i) => meta(`s${i}`, later + i, false))];
+      const sessions = [
+        meta("victim", 0, true),
+        meta("pinned-old", 1, false),
+        ...Array.from({ length: 49 }, (_, i) => meta(`s${i}`, later + i, false)),
+      ];
       mgr.hydrate({ sessions, activeId: "victim" });
       flush();
       await mgr.storeFor("victim")!.sendMessage("first");
-      mgr.activateSession(mgr.createSession()); // 51 sessions; the index save evicts "victim"
+      mgr.setPinned("pinned-old", true);
+      mgr.activateSession(mgr.createSession()); // 52 sessions: no cap, nothing is evicted
       flush();
-      await new Promise((r) => setTimeout(r, 650));
-      expect(mgr.allSessions().some((m) => m.id === "victim")).toBe(false);
-
-      // The same local id coming back is another conversation: a new wire id.
-      mgr.hydrate({ sessions: [meta("victim", 100, true)], activeId: "victim" });
-      flush();
-      await mgr.storeFor("victim")!.sendMessage("again");
-      expect(seen).toHaveLength(2);
-      expect(seen[1]).not.toBe(seen[0]);
+      mgr.flushAll();
+      expect(mgr.allSessions()).toHaveLength(52);
+      expect(mgr.allSessions().some((m) => m.id === "victim")).toBe(true);
+      expect(mgr.allSessions().some((m) => m.id === "pinned-old")).toBe(true);
+      // The index on storage still lists all of them.
+      expect(getChatSessionsIndex()!.sessions).toHaveLength(52);
+      expect(getChatMessages("victim").map((m) => m.content)).toContain("first");
     });
+  });
+
+  it("flushAll keeps a chat whose file this version cannot read whole", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider("ok") }));
+      const id = "chat-unreadable";
+      // One entry the schema refuses: the store opens with the valid one,
+      // but flushing must not rewrite the file and lose the refused entry.
+      const raw = JSON.stringify([{ role: "user", content: "kept" }, { role: "bogus", content: "refused" }]);
+      localStorage.setItem(`markdraw-ai-chat-msgs-${id}`, raw);
+      mgr.hydrate({
+        sessions: [{ id, title: "Unreadable", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true }],
+        activeId: id,
+      });
+      flush();
+      mgr.flushAll();
+      expect(localStorage.getItem(`markdraw-ai-chat-msgs-${id}`)).toBe(raw);
+    });
+  });
+
+  it("flushAll keeps a chat of which this version can read nothing", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider("ok") }));
+      const raw = JSON.stringify([{ role: "bogus", content: "refused" }]);
+      localStorage.setItem("markdraw-ai-chat-msgs-chat-other", raw);
+      mgr.hydrate({
+        sessions: [{ id: "chat-other", title: "Other", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true }],
+        activeId: "chat-other",
+      });
+      flush();
+      mgr.flushAll();
+      expect(localStorage.getItem("markdraw-ai-chat-msgs-chat-other")).toBe(raw);
+    });
+  });
+
+  it("flushAll before the chats are on the screen leaves the history as it is", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider("ok") }));
+      const kept = JSON.stringify({ sessions: [{ id: "chat-a", title: "A", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: false }], activeId: null });
+      localStorage.setItem("markdraw-ai-chat-sessions", kept);
+      mgr.flushAll();
+      expect(localStorage.getItem("markdraw-ai-chat-sessions")).toBe(kept);
+    });
+  });
+
+  it("flushAll writes a chat made inside the debounce window", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider("ok") }));
+      const id = mgr.createSession();
+      flush();
+      await mgr.storeFor(id)!.sendMessage("before the flush");
+      mgr.flushAll();
+      expect(getChatMessages(id).map((m) => m.content)).toContain("before the flush");
+    });
+  });
+
+  it("with no room, the list of the chats waits: its timer throws nothing, and a later flush writes it", async () => {
+    let isFull = true;
+    setChatStorage({
+      getItem: (key) => localStorage.getItem(key),
+      removeItem: (key) => localStorage.removeItem(key),
+      setItem: (key, value) => {
+        if (isFull) throw new DOMException("full", "QuotaExceededError");
+        localStorage.setItem(key, value);
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await withRoot(async (create) => {
+        const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider("ok") }));
+        const id = mgr.createSession();
+        flush();
+        expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+        expect(() => mgr.setMode(id, "plan")).not.toThrow();
+        expect(getChatSessionsIndex()).toBeNull();
+        isFull = false;
+        mgr.flushAll();
+        expect(getChatSessionsIndex()!.sessions.map((m) => [m.id, m.mode])).toEqual([[id, "plan"]]);
+      });
+    } finally {
+      vi.useRealTimers();
+      setChatStorage(null);
+    }
   });
 });
 

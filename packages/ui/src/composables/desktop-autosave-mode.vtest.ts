@@ -164,6 +164,7 @@ it("a text accepted to lose stays out of the autosave until it changes, after an
   const disk = new Map([["/work/notes.md", "old"], ["/work/doc.md", "doc"]]);
   const app = createRoot((dispose) => {
     const quit = createQuit({
+      chats: { flush: async () => {} },
       panes: manager.panes,
       activePane: manager.activePane,
       scratchHasContent: () => false,
@@ -251,6 +252,7 @@ it("the text that waited during an update given up is saved with no new key (MRK
     });
     const folder = createFolder({ state, rootPaths, setRootPaths, watcher, onRootClosed: actions.closeRootTabs });
     const leaving = createQuit({
+      chats: { flush: async () => {} },
       panes: paneManager.panes,
       activePane: paneManager.activePane,
       scratchHasContent: () => false,

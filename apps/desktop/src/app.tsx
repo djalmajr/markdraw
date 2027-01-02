@@ -206,6 +206,7 @@ import { setupTauriDnd } from "./lib/dnd.ts";
 import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
+import { createChatSave, getChatFileStorage, type ChatProblem } from "./lib/chat-files.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion, updateQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
@@ -2250,6 +2251,41 @@ export function App() {
   // Caption buttons the compositor acts on (custom-frame platforms only).
   const [windowCaps, setWindowCaps] = createSignal<WindowCapabilities>(ALL_WINDOW_CAPABILITIES);
 
+  // Chat files (MRK-264): the toast for a chat that could not be read or
+  // saved, once per run; and the flush every way out of the app waits for.
+  const chatStorageFiles = getChatFileStorage();
+  const showChatProblem = (problem: ChatProblem) => {
+    if (problem.kind === "load") {
+      const names = problem.unreadable.join(", ");
+      const description = problem.unreadable.length
+        ? m.chat_files_load_failed_unreadable({
+            names: problem.unreadableMore > 0 ? `${names} ${m.chat_files_load_failed_more({ count: problem.unreadableMore })}` : names,
+          })
+        : undefined;
+      showToast({
+        title: m.chat_files_load_failed(),
+        description,
+        variant: "error",
+        duration: 8000,
+      });
+    } else {
+      showToast({ title: m.chat_files_write_failed(), variant: "error", duration: 8000 });
+    }
+  };
+  // What the load found before there was a screen is told now.
+  onSettled(() => { chatStorageFiles?.setProblemReporter(showChatProblem); });
+  // A reload of the page first saves what waits, as closing a chat does.
+  const chatSave = createChatSave(state.aiSessions, chatStorageFiles);
+  const flushChatsForUnload = () => void chatSave.flush();
+  onSettled(() => {
+    window.addEventListener("pagehide", flushChatsForUnload);
+    window.addEventListener("beforeunload", flushChatsForUnload);
+    return () => {
+      window.removeEventListener("pagehide", flushChatsForUnload);
+      window.removeEventListener("beforeunload", flushChatsForUnload);
+    };
+  });
+
   const leaving = createQuit({
     panes: () => state.paneManager.panes(),
     activePane: () => state.paneManager.activePane(),
@@ -2271,6 +2307,7 @@ export function App() {
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
+    chats: chatSave,
   });
   onSettled(() => listenToSystemQuit(leaving));
 

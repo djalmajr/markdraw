@@ -4021,12 +4021,13 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       return app();
     }
     /** From now on the store takes `room` more characters of chats: with the
-     *  first number, an index with a pin, and not the longer name. */
-    function fill({ room = 35, error = "QuotaExceededError" } = {}): void {
+     *  first number, an index with a pin, and not the longer name. The answer
+     *  gives it room again. */
+    function fill({ room = 35, error = "QuotaExceededError" } = {}): () => void {
       const data = new Map(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key)!]));
       const isChat = (key: string) => key.startsWith("markdraw-ai-chat");
       const size = () => [...data].reduce((sum, [key, value]) => sum + (isChat(key) ? key.length + value.length : 0), 0);
-      const most = size() + room;
+      let most = size() + room;
       vi.stubGlobal("localStorage", {
         getItem: (key: string) => data.get(key) ?? null,
         removeItem: (key: string) => void data.delete(key),
@@ -4041,6 +4042,7 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
         },
       });
       onTestFinished(() => void vi.unstubAllGlobals());
+      return () => void (most = Infinity);
     }
     const words = () => ["c1", "c2", "c3"].map((id) => getChatMessages(id).map(({ content }) => content));
     const ALL = ["c1", "c2", "c3"].map((id) => [`asked in ${id}`, "ok"]);
@@ -4079,22 +4081,25 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(shownFiles()).toEqual([LONG]);
     });
 
-    it("a new message in the open chat is an ordinary write: it makes room, before and after the rename", async () => {
+    it("a new message that has no room takes none from another chat, and is stored when there is room", async () => {
       for (const when of ["before", "after"]) {
         const a = chatsWith("c3");
         await saved();
-        fill();
+        const makeRoom = fill();
         if (when === "after") {
           move(a, "alpha.md", LONG);
           await saved();
-          expect(words()).toEqual(ALL);
         }
         send("a new question");
         if (when === "before") move(a, "alpha.md", LONG);
         await saved();
-        expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok", "a new question"]);
+        expect(words()).toEqual(ALL);
+        expect(said(a)).toContain("a new question");
+        makeRoom();
+        await a.answer("c3");
+        await saved();
+        expect(words()).toEqual([ALL[0], ALL[1], ["asked in c3", "ok", "a new question", "ok"]]);
         expect(nameIn("c3")).toBe(LONG);
-        expect(localStorage.getItem(`${MESSAGES}c1`)).toBeNull();
         vi.unstubAllGlobals();
         cleanup();
         localStorage.clear();
@@ -4179,29 +4184,36 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(words()).toEqual(ALL);
     });
 
-    it("the copy of a renamed chat is a new chat: it is stored, and makes room", async () => {
+    it("the copy of a renamed chat is a new chat: it takes no room from another, and is stored when there is room", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
+      const makeRoom = fill();
       move(a, "alpha.md", LONG);
       act(() => a.state.forkChat("c3"));
       const copy = a.chats.activeId()!;
+      expect(copy).not.toBe("c3");
+      await saved();
+      expect(words()).toEqual(ALL);
+      makeRoom();
+      act(() => a.state.closeChat(copy));
       expect(getChatMessages(copy).map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
       expect(nameIn(copy)).toBe(LONG);
-      expect(getChatMessages("c3")).toHaveLength(2);
     });
 
-    it("the same words sent with another file are not a rename: the new file is stored", async () => {
+    it("the same words sent with another file are not a rename: the new file is stored when there is room", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
+      const makeRoom = fill();
       a.tree({ label: LONG, path: LONG, rootId: "r" });
       button("Edit and resend");
       later();
       enter();
       await a.answer();
       await saved();
-      expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
+      expect(words()).toEqual(ALL);
+      makeRoom();
+      act(() => a.state.closeChat("c3"));
+      expect(words()).toEqual(ALL);
       expect(nameIn("c3")).toBe(LONG);
     });
 
@@ -4224,31 +4236,18 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       ]);
     });
 
-    it("the last words of a chat that is closed after the rename are saved as before", async () => {
-      const a = chatsWith("c3");
-      await saved();
-      fill();
-      move(a, "alpha.md", LONG);
-      send("a new question");
-      act(() => a.state.closeChat("c3"));
-      expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok", "a new question"]);
-    });
-
     it("a message that had no room, then a rename: the close still saves it, when there is room by then", async () => {
       const a = chatsWith("c3");
       await saved();
-      fill();
-      // More than one chat takes: the first save makes room and has not enough.
-      const long = "word ".repeat(80).trim();
-      send(long);
+      const makeRoom = fill();
+      send("a new question");
       await saved();
-      const stored = () => getChatMessages("c3").map(({ content }) => content);
-      expect(stored()).toEqual(["asked in c3", "ok"]);
       move(a, "alpha.md", LONG);
       await saved();
-      act(() => a.state.deleteChat("c2"));
+      expect(words()).toEqual(ALL);
+      makeRoom();
       act(() => a.state.closeChat("c3"));
-      expect(stored()).toEqual(["asked in c3", "ok", long]);
+      expect(words()).toEqual([ALL[0], ALL[1], ["asked in c3", "ok", "a new question"]]);
     });
 
     it("with room, an open chat that is closed has the new name in the store", async () => {

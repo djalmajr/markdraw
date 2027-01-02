@@ -228,6 +228,7 @@ function freshAppState(copiesDir: string): void {
       if (name.startsWith(origin)) rmSync(join(storageDir, name), { force: true });
     }
   }
+  rmSync(join(dataHome, E2E_IDENTITY, "chats"), { recursive: true, force: true });
   rmSync(join(configHome, E2E_IDENTITY, "ai.json"), { force: true });
   if (existsSync(copiesDir)) {
     for (const name of readdirSync(copiesDir)) {

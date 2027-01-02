@@ -51,6 +51,10 @@ export interface QuitDeps {
   /** The update is being installed: the app restarts by itself. */
   isInstalling: () => boolean;
   exit: (code: number) => Promise<void>;
+  /** Save the chats that wait: the debounced messages (with the part of a
+   *  reply being written) and the index, as closing a chat does. Waited for
+   *  at most the same limit as the documents. */
+  chats: { flush: (limitMs: number) => Promise<void> };
 }
 
 /** Tells the system about the end it asked for: `working` while the app writes,
@@ -237,6 +241,10 @@ export function createQuit(deps: QuitDeps) {
     const pass = { over: false };
     saving += 1;
     publish();
+    // The chats and the documents go at the same time, in the same limit:
+    // waiting for the chats first would give the documents no time left.
+    const chatSave = deps.chats.flush(TEXT_LIMIT_MS).catch((error: unknown) =>
+      console.error("Failed to save the chats before leaving:", error));
     const limit = new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS));
     const write = () => Promise.race([
       writeText(pass, accepted).catch((error: unknown) => console.error("Failed to save before leaving:", error)),
@@ -251,6 +259,7 @@ export function createQuit(deps: QuitDeps) {
         await Promise.race([drawingFiles.saveAll(TEXT_LIMIT_MS), limit]);
       }
     });
+    await Promise.race([chatSave, limit]);
     pass.over = true;
     saving -= 1;
     publish();
