@@ -127,6 +127,33 @@ fn root_is_gone(root_path: &str) -> Option<bool> {
     }
 }
 
+/// A date in the future is an index in use. Exactly the retention is not
+/// yet old: 89 days stays, 91 days goes.
+fn is_old(newest: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(newest)
+        .is_ok_and(|age| age > OLD_INDEX_RETENTION)
+}
+
+/// Deletes the index, unless somebody used it since the first look: that one
+/// can be long ago, as a folder of the network can take long to answer. The
+/// look and the deletion are under the lock that `conn_for` takes, so a
+/// connection never lands on a deleted file. `None` is an index that stays.
+fn delete_unused(
+    state: &IndexManager,
+    key: &str,
+    dir: &Path,
+    names: &[String],
+    now: SystemTime,
+) -> Option<std::io::Result<()>> {
+    let stores = state.stores.blocking_lock();
+    let is_folder = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir());
+    let is_unused = newest_use(dir, names).is_some_and(|newest| is_old(newest, now));
+    if stores.contains_key(key) || !is_folder || !is_unused {
+        return None;
+    }
+    Some(std::fs::remove_dir_all(dir))
+}
+
 /// Delete the indexes of gone folders that have gone unused, once.
 /// Returns how many were deleted. A failure leaves its index and the
 /// pass goes on to the next one. It waits for the disk, and a folder of the
@@ -184,13 +211,7 @@ pub(crate) fn cleanup_old_indexes(
             warn_key(&key, "could not be read; left alone");
             continue;
         };
-        // A date in the future is an index in use. Exactly the retention
-        // is not yet old: 89 days stays, 91 days goes.
-        let old_enough = match now.duration_since(newest) {
-            Ok(age) => age > OLD_INDEX_RETENTION,
-            Err(_) => false,
-        };
-        if !old_enough {
+        if !is_old(newest, now) {
             continue;
         }
         // Only now, and only to read `root_path`, is the index opened.
@@ -210,21 +231,7 @@ pub(crate) fn cleanup_old_indexes(
                 continue;
             }
         }
-        // The look at `stores` and the deletion happen under the same
-        // lock `conn_for` takes, for this deletion only: a folder opened
-        // at this moment is kept, and a connection never lands on a
-        // deleted file. No other candidate is read while the lock is held.
-        let deletion = {
-            let stores = state.stores.blocking_lock();
-            if stores.contains_key(&key) {
-                None
-            } else if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
-                Some(std::fs::remove_dir_all(&dir))
-            } else {
-                None
-            }
-        };
-        match deletion {
+        match delete_unused(state, &key, &dir, &names, now) {
             Some(Ok(())) => deleted += 1,
             Some(Err(_)) => warn_key(&key, "could not be deleted; left alone"),
             None => {}
@@ -255,6 +262,24 @@ mod tests {
         drop(conn);
         set_modified(&dir.join("index.sqlite"), when);
         dir
+    }
+
+    #[test]
+    fn an_index_used_after_the_first_look_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let gone = temp.path().join("gone");
+        let key = "0123456789abcdef";
+        let dir = make_index(temp.path(), key, gone.to_str().unwrap(), aged(now, 91));
+        let names = ["index.sqlite".to_string()];
+        // Somebody opened it, here or in another run of the app, and closed it.
+        drop(super::super::open_db(&dir.join("index.sqlite"), gone.to_str().unwrap()).unwrap());
+        assert!(delete_unused(&manager(), key, &dir, &names, now).is_none());
+        assert!(dir.join("index.sqlite").is_file());
+        // The same index, with no use since.
+        set_modified(&dir.join("index.sqlite"), aged(now, 91));
+        assert!(delete_unused(&manager(), key, &dir, &names, now).is_some_and(|it| it.is_ok()));
+        assert!(!dir.exists());
     }
 
     fn manager() -> IndexManager {
