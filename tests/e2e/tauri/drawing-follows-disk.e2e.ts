@@ -180,4 +180,27 @@ describe("open-media-and-diagram-files: another program changes an open drawing 
       await expect.poll(async () => (await board(tauri)).ids, { timeout: 15_000 }).toEqual(["whole"]);
     },
   );
+
+  test(
+    "open-media-and-diagram-files: a diagram written by another program, in the form of the generator, is no undo step",
+    { platforms: ["tauri"] },
+    async ({ tauri, sketch }) => {
+      // A step for the undo, which is saved.
+      await drawRectangle(tauri);
+      await expect.poll(() => elementIds(sketch).length, { timeout: 10_000 }).toBe(2);
+      const shape = (id: string, x: number, versionNonce: number) => JSON.parse(drawing(id)).elements[0] as Record<string, unknown>;
+      const generated = JSON.stringify({
+        type: "excalidraw", version: 2, source: "somebody else", appState: { viewBackgroundColor: "#ffffff" }, files: {},
+        elements: [
+          { ...shape("el-1", 20, 1), x: 20, index: undefined, version: 1, versionNonce: 1 },
+          { ...shape("el-2", 20, 2), x: 200, index: undefined, version: 1, versionNonce: 2 },
+        ],
+      });
+      writeFileSync(sketch, generated);
+      await expect.poll(async () => (await board(tauri)).ids, { timeout: 15_000 }).toEqual(["el-1", "el-2"]);
+      await undo(tauri);
+      expect((await settled(() => board(tauri), { quietMs: 2_000 })).ids).toEqual(["el-1", "el-2"]);
+      expect(readFileSync(sketch, "utf8")).toBe(generated);
+    },
+  );
 });

@@ -6,8 +6,8 @@
 // and the REAL marks that tell which scene a report is of (`createSceneMarks`, there too).
 // The doubles are the disk, in memory, and the page of the board, which does what the
 // guest does (frame repo, app-excalidraw/src/App.tsx): it tells a change 80 ms after
-// it, at once when a pointer goes up, and once more 1 s after a load, and answers in
-// order. A scene of the app takes some time to reach the board, and what the page tells
+// it, at once when a pointer goes up, and a report the app drops goes once more after
+// a short wait, until the app takes it. A scene of the app takes some time to reach the board, and what the page tells
 // until then is of the board before it. A stroke adds a shape, or moves, recolours or edits one that is there. The mounted component is in
 // packages/ui/src/composables/desktop-drawing-files.vtest.ts.
 //
@@ -84,16 +84,12 @@ interface App {
   isDown: boolean;
   timer?: ReturnType<typeof setTimeout>;
   /** The page tells again what it told since the last load. */
-  repeat?: ReturnType<typeof setTimeout>;
-  loadedAt: number;
   delay: number;
   marks: ReturnType<typeof createSceneMarks<DrawingBoard>>;
   /** The pictures of the board. */
   pictures: Record<string, unknown>;
   /** The scene that is on its way to the board. */
   coming?: { scene: Scene; timer: ReturnType<typeof setTimeout> };
-  /** What was told before each report of the last moments. */
-  sent: { at: number; before: Shape[] }[];
   /** The shapes as the person left them, as text. */
   strokes: string[];
   /** The last text that the board showed and the file had. */
@@ -161,25 +157,24 @@ interface Snap {
   refusing: boolean;
 }
 
-/** A report of the page, as `save` of the drawing takes it (excalidraw-frame.tsx). */
-function report(app: App) {
-  // While a generation reloads the canvas, the frame drops its reports
-  // (setExcalidrawSavesSuppressed, app.tsx); the first one is the reload's
-  // own echo, after which the canvas has settled.
-  if (app.suppressing) { app.suppressing = false; return; }
+/** A report of the page, as `save` of the drawing takes it (excalidraw-frame.tsx), and
+ *  whether the next scene has it. While a generation reloads the canvas, the frame drops
+ *  the reports (setExcalidrawSavesSuppressed, app.tsx): here, the first one. */
+function report(app: App): boolean {
+  if (app.suppressing) {
+    app.suppressing = false;
+    return false;
+  }
   const { scene, of, board } = app.marks.read({ elements: app.board, files: app.pictures });
   if (of !== "repeat") app.file.change(text(scene.elements as Shape[]), board);
+  return of === "last";
 }
 
 /** `send` of the guest. */
 function tell(app: App) {
   clearTimeout(app.timer);
-  app.sent = [...app.sent.filter(({ at }) => at > Date.now() - 300), { at: Date.now(), before: app.told }];
-  app.told = app.board;
-  report(app);
-  clearTimeout(app.repeat);
-  const left = app.loadedAt + 1_000 - Date.now();
-  if (left > 0) app.repeat = setTimeout(() => report(app), left);
+  if (report(app)) app.told = app.board;
+  else app.timer = setTimeout(() => tell(app), 400);
 }
 
 async function endTask() {
@@ -191,8 +186,8 @@ const appHost = host<App, Act, void, Snap>({
   open: async (ctx) => {
     const start = [shape("start")];
     const app = {
-      clock: ctx.clock!, disk: text(start), board: start, told: start, isDown: false, loadedAt: 0, saved: text(start),
-      delay: 0, marks: createSceneMarks<DrawingBoard>(), pictures: {}, sent: [],
+      clock: ctx.clock!, disk: text(start), board: start, told: start, isDown: false, saved: text(start),
+      delay: 0, marks: createSceneMarks<DrawingBoard>(), pictures: {},
       strokes: [], known: new Set([text(start)]), count: 0, hasDrawn: false, settled: false, chosen: false, problems: [],
       path: PATH, reads: 0, refusing: false, assistPending: null, lastAssistant: null, changedAfterAssistant: false,
       beforeAssist: [], tried: [], hostTried: [], diskSource: "outside",
@@ -224,7 +219,7 @@ const appHost = host<App, Act, void, Snap>({
     const take = (scene: Scene) => {
       app.coming = undefined;
       const shapes = scene.elements as Shape[];
-      const known = app.sent.find(({ at }) => at > Date.now() - 300)?.before ?? app.told;
+      const known = app.told;
       const own = new Map(app.board.map((one) => [one.id, one]));
       const merged = shapes.map((one) => (has(known, JSON.stringify(one)) && own.get(one.id)) || one);
       const added = app.board.filter(({ id }) => !known.some((one) => one.id === id) && !shapes.some((one) => one.id === id));
@@ -237,9 +232,6 @@ const appHost = host<App, Act, void, Snap>({
       app.saved = text(shapes);
       app.told = shapes;
       app.pictures = { ...scene.files };
-      app.sent = [];
-      app.loadedAt = Date.now();
-      clearTimeout(app.repeat);
       clearTimeout(app.timer);
       if (text(app.board) !== text(shapes)) app.timer = setTimeout(() => tell(app), 80);
     };
@@ -254,14 +246,12 @@ const appHost = host<App, Act, void, Snap>({
       void app.file.read().then((content) => {
         const shapes = shapesIn(content);
         clearTimeout(app.timer);
-        clearTimeout(app.repeat);
         clearTimeout(app.coming?.timer);
         app.coming = undefined;
         app.board = shapes;
         app.told = shapes;
         // The scene has the mark of the board of this read, as `show` of the frame gives it.
         app.pictures = { ...app.marks.give({ elements: shapes }, app.file.board()).files };
-        app.loadedAt = Date.now();
         // The canvas has settled: saves are on again (drawingCanvases.ready).
         app.suppressing = false;
       });
@@ -493,7 +483,6 @@ const appHost = host<App, Act, void, Snap>({
   }),
   close: (app) => {
     clearTimeout(app.timer);
-    clearTimeout(app.repeat);
     clearTimeout(app.coming?.timer);
     app.file.close();
   },

@@ -22,6 +22,10 @@ export interface Scene {
    *  Round-trips through disk so images (pasted, or a Mermaid image fallback)
    *  don't reopen broken. */
   files?: Record<string, unknown>;
+  /** In a scene for the page: whether the assistant wrote it. "disk" is anybody else. */
+  from?: "assistant" | "disk";
+  /** In a report of the page: who made the change. */
+  by?: "assistant" | "person";
 }
 
 /** Where an AI-generated diagram lands relative to existing canvas content.
@@ -213,18 +217,18 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   const marks = createSceneMarks<DrawingBoard>();
   /** Part of the drawing is only in the file, not on the canvas. */
   const [kept, setKept] = createSignal(false);
-  /** Gives the canvas what it may have of a scene. */
-  function show(whole: Scene) {
+  /** Gives the canvas what it may have of a scene that `from` wrote. */
+  function show(whole: Scene, from: Scene["from"]) {
     const taken = guard.take(whole);
     shapes = taken.scene.elements ?? [];
     saved = { ...saved, ...settingsOf(whole.appState) };
     setKept(taken.kept);
-    setScene(marks.give(taken.scene, file?.board()));
+    setScene(marks.give({ ...taken.scene, from }, file?.board()));
   }
   // Not a signal: `save` and the host handle need the value of this moment.
   let state: "loading" | "open" | { problem: string } = "loading";
-  // The shapes the canvas had last, and whether the assistant is changing them:
-  // the canvas reports every change the same way, whoever made it.
+  // The shapes the canvas had last, and whether the assistant is changing them: for a
+  // page that does not say who made a change.
   let shapes: readonly unknown[] = [];
   let assistantWrites = false;
   // The settings that the canvas got or told last. The page tells a setting a moment
@@ -249,7 +253,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     // file, they must not be the ones of the older file.
     const theirs: Settings = { ...NEW_CANVAS, ...settingsOf(next.appState) };
     const isChosen = (key: string) => key in onCanvas && onCanvas[key] !== saved[key];
-    show(forOpenCanvas(next, Object.fromEntries(Object.entries(theirs).filter(([key]) => !isChosen(key)))));
+    show(forOpenCanvas(next, Object.fromEntries(Object.entries(theirs).filter(([key]) => !isChosen(key)))), "disk");
     saved = { ...saved, ...theirs };
   }
 
@@ -283,9 +287,11 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // that must not reset the canvas.
   createEffect(
     () => [host.reloadToken, reloads()],
-    () => {
+    ([token], before) => {
+      // The host rewrites a file only for the assistant.
+      const from = before && before[0] !== token ? "assistant" : "disk";
       if (!file) {
-        show(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} });
+        show(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} }, from);
         state = "open";
         return;
       }
@@ -309,7 +315,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
           state = "open";
           // The canvas keeps a setting that the scene does not have: it can be the one of
           // the text that was there before.
-          show({ ...content.scene, appState: { ...content.scene.appState, ...NEW_CANVAS, ...settingsOf(content.scene.appState) } });
+          show({ ...content.scene, appState: { ...content.scene.appState, ...NEW_CANVAS, ...settingsOf(content.scene.appState) } }, from);
           setProblem(null);
           host.onOpened?.();
         });
@@ -317,11 +323,13 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     },
   );
 
-  // Called by the guest (RPC) on every coalesced change.
-  const save = async (report: Scene) => {
-    const { scene: reported, of, board } = marks.read(report);
+  // Called by the guest (RPC) on every coalesced change. `dropped`: the next scene can be
+  // without the change, so the page keeps it on the canvas and tells it again.
+  const save = async ({ by, ...report }: Scene) => {
     // A stroke made while the host writes stays in the queue: the host can fail.
-    if (state !== "open" || (host.suppressSave && !file?.isTaken())) return { ok: true };
+    // The marks must not have as told what was not taken: it comes again.
+    if (state !== "open" || (host.suppressSave && !file?.isTaken())) return { ok: true, dropped: true };
+    const { scene: reported, of, board } = marks.read(report);
     // Nothing else is of the drawing: the theme on the canvas can be the one of the app.
     const settings = settingsOf(reported.appState);
     const s: Scene = { ...reported, appState: settings };
@@ -329,19 +337,21 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     // writing it to disk. Materialized only on an explicit save-as.
     if (!file) {
       host.onScene?.(guard.giveBack(s));
-      return { ok: true };
+      return { ok: true, dropped: false };
     }
+    const dropped = of !== "last" || Boolean(host.suppressSave);
     // What the last scene replaced, or the person gave up.
-    if (of === "repeat") return { ok: true };
+    if (of === "repeat") return { ok: true, dropped };
     const hasNewSetting = Object.entries(settings).some(([key, value]) => value !== saved[key]);
     if (of === "last") saved = { ...saved, ...settings };
     // The queue adds what the file has and the page does not tell. A stroke over the
     // older board waits there: the page tells it again, on top of the new scene.
     file.change(sceneToFile(guard.giveBack(s)), board);
-    const edited = !assistantWrites && (hasNewSetting || !hasSameShapes(shapes, s.elements ?? []));
+    const isOfPerson = by === undefined ? !assistantWrites : by === "person";
+    const edited = isOfPerson && (hasNewSetting || !hasSameShapes(shapes, s.elements ?? []));
     shapes = s.elements ?? [];
     if (edited) host.onEdit?.();
-    return { ok: true };
+    return { ok: true, dropped };
   };
 
   // The guest ships as a static asset under the app's own origin (see

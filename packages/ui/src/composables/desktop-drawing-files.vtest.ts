@@ -343,7 +343,7 @@ describe("a drawing with fields left empty opens and can be edited", () => {
 });
 
 /** One frame whose path and reload token the test changes. */
-function frame() {
+function frame(onEdit?: () => void) {
   const [path, setPath] = createSignal("/a/one.excalidraw");
   const [token, setToken] = createSignal(0);
   const [suppressed, setSuppressed] = createSignal(false);
@@ -353,6 +353,7 @@ function frame() {
     get filePath() { return path(); },
     get reloadToken() { return token(); },
     get suppressSave() { return suppressed(); },
+    onEdit,
     onFrameApi: (key, api) => { apis.set(key, api); },
   }), host);
   disposers.push(dispose);
@@ -522,6 +523,113 @@ describe("a read that ends late", () => {
     await tell(t.guest(), scene("generated", "drawn"));
     await written();
     expect(onDisk("/a/one.excalidraw")).toEqual(["generated", "drawn"]);
+  });
+});
+
+describe("who wrote a scene, and what a report takes", () => {
+  const fromOf = (t: ReturnType<typeof frame>) => (t.guest().drawingData as Scene | undefined)?.from;
+
+  it("opening is from the disk, and a reload token is from the assistant", async () => {
+    const t = frame();
+    await settle();
+    expect(fromOf(t)).toBe("disk");
+    disk.set("/a/one.excalidraw", text("generated"));
+    t.setToken(1);
+    await settle();
+    expect([t.shapes(), fromOf(t)]).toEqual([["generated"], "assistant"]);
+    disk.set("/a/one.excalidraw", text("theirs"));
+    t.setToken(2);
+    await settle();
+    expect(fromOf(t)).toBe("assistant");
+  });
+
+  it("a report is dropped while the file is being read, and while the canvas has the scene before it", async () => {
+    const late = gate();
+    before = (command, path) => (command === "read_file" && path === "/a/one.excalidraw" ? late.promise : undefined);
+    const t = frame();
+    await settle();
+    const { save } = t.guest();
+    expect(await save(scene("early"))).toEqual({ ok: true, dropped: true });
+    late.open();
+    before = () => {};
+    await settle();
+    const first = (t.guest().drawingData as Scene).files;
+    expect(await save({ ...scene("one", "mine"), files: first })).toEqual({ ok: true, dropped: false });
+
+    // The assistant writes, and the page tells more of the board that it still has: the
+    // new scene has none of it, and the same again is no more in it than before.
+    disk.set("/a/one.excalidraw", text("generated"));
+    t.setToken(1);
+    await settle();
+    const more = { ...scene("one", "mine", "more"), files: first };
+    expect(await save(more)).toEqual({ ok: true, dropped: true });
+    expect(await save(more)).toEqual({ ok: true, dropped: true });
+    const second = (t.guest().drawingData as Scene).files;
+    expect(await save({ ...scene("generated", "more"), files: second })).toEqual({ ok: true, dropped: false });
+  });
+
+  it("a report while the assistant writes the file is dropped", async () => {
+    const t = frame();
+    await settle();
+    t.setSuppressed(true);
+    await settle();
+    expect(await t.guest().save(scene("one", "held"))).toEqual({ ok: true, dropped: true });
+    t.setSuppressed(false);
+    await settle();
+    expect(await t.guest().save(scene("one", "held"))).toEqual({ ok: true, dropped: false });
+  });
+
+  it("a diagram told with `by` does not make the tab the person's, and a stroke in its window does", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    const guest = t.guest();
+    const gateDraw = gate();
+    Object.assign(guest, {
+      applyMermaid: async () => {
+        // The person draws while the assistant draws.
+        await gateDraw.promise;
+        await guest.save({ ...scene("one", "mine"), by: "person" });
+        await guest.save({ ...scene("one", "mine", "diagram"), by: "assistant" });
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    const work = t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await pass(5);
+    gateDraw.open();
+    await work;
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([1, ["one", "mine", "diagram"]]);
+  });
+
+  it("a diagram alone, told with `by`, does not make the tab the person's", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    Object.assign(t.guest(), {
+      applyMermaid: async () => {
+        await t.guest().save({ ...scene("one", "diagram"), by: "assistant" });
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    await t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([0, ["one", "diagram"]]);
+  });
+
+  it("with no `by` ever seen, a diagram still does not make the tab the person's", async () => {
+    const onEdit = vi.fn();
+    const t = frame(onEdit);
+    await settle();
+    Object.assign(t.guest(), {
+      applyMermaid: async () => {
+        await t.guest().save(scene("one", "diagram"));
+        return { ok: true, mode: "append", added: 1, removed: 0 };
+      },
+    });
+    await t.apis.get("/a/one.excalidraw")!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+    await written();
+    expect([onEdit.mock.calls.length, onDisk("/a/one.excalidraw")]).toEqual([0, ["one", "diagram"]]);
   });
 });
 
@@ -1110,7 +1218,7 @@ describe("what stays as it was", () => {
     }), host));
     await settle();
     const guest = host.querySelector("z-frame") as unknown as Guest;
-    expect(guest.drawingData).toEqual({ ...scene("draft"), files: MARKED });
+    expect(guest.drawingData).toEqual({ ...scene("draft"), files: MARKED, from: "disk" });
     await guest.save(scene("draft", "drawn"));
     await written();
     expect(onScene.mock.calls).toEqual([[scene("draft", "drawn")]]);
