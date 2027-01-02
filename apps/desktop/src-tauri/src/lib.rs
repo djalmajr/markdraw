@@ -68,7 +68,7 @@ use model_list::{ai_http_get_json, cli_list_models, codex_models_cache};
 mod ai_index;
 use ai_index::{
     ai_index_delete, ai_index_search, ai_index_staleness, ai_index_status, ai_index_sync,
-    IndexManager,
+    cleanup_old_indexes, IndexManager,
 };
 
 // `markdraw-preview://` custom scheme — serves an HTML file's directory as an
@@ -2750,6 +2750,13 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Ok(data) = handle.path().app_data_dir() {
+                    let now = std::time::SystemTime::now();
+                    cleanup_old_indexes(&data.join("ai-index"), &handle.state::<IndexManager>(), now);
+                }
+            });
             let registry = app
                 .state::<std::sync::Arc<mcp_server::Registry>>()
                 .inner()
