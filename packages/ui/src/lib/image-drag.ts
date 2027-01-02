@@ -1,4 +1,4 @@
-import { imagePath } from "@markdraw/core/image-address.ts";
+import { imagePath, isUrl } from "@markdraw/core/image-address.ts";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
 
 /** The drag type a preview puts on a drag that starts on one of its images.
@@ -44,8 +44,6 @@ export function imageDocumentKind(fileName: string | null | undefined): ImageDoc
   return "other";
 }
 
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-
 /** An address that only the app can load (`media-asset.ts`): Windows has `http:` in it. */
 export function isAppAddress(address: string): boolean {
   return /^(?:asset:|blob:|https?:\/\/asset(?:\.page)?\.localhost(?:[/:]|$))/i.test(address.trim());
@@ -57,10 +55,11 @@ export function isWebAddress(address: string): boolean {
 }
 
 /** An address of a file of the document, as written there: no scheme and
- *  no host. `asset:`, `blob:` and `data:` are not document addresses. */
+ *  no host. `asset:`, `blob:` and `data:` are not document addresses. A `:` in
+ *  a name is, where the preview shows such a file (`isUrl`). */
 export function isDocumentAddress(address: string): boolean {
   const text = address.trim();
-  return text !== "" && !SCHEME.test(text) && !text.startsWith("//");
+  return text !== "" && !isUrl(text) && !isAppAddress(text) && !text.startsWith("//");
 }
 
 /** The path, from the open folder, of the file that `address` names in the
@@ -85,23 +84,27 @@ export function relativeImageAddress(fromDir: string, filePath: string): string 
 }
 
 /** The `:imagesdir:` that holds where an image is dropped: the last one,
- *  as Asciidoctor takes the last. */
+ *  as Asciidoctor takes the last. From the folder of the document, with no `/`
+ *  at the end; the folder itself is `.`. */
 export function parseImagesdir(text: string): string | undefined {
   let imagesdir: string | undefined;
   for (const line of text.split(/\r?\n/)) {
     const match = /^:imagesdir:\s*(.+?)\s*$/.exec(line);
-    if (match) imagesdir = match[1];
+    if (match) imagesdir = match[1]!.replace(/^\{docdir\}(?=\/|$)/, ".").replace(/(?<=.)\/+$/, "");
   }
   return imagesdir;
 }
 
 /** In AsciiDoc a comma, a quote or an `=` makes more attributes of the text (the size of
  *  the image): then it goes in quotes. The block form ends at the last `]` of its line,
- *  and shows a `\` before one; the one in a text ends at the first `]` without it. */
+ *  and shows a `\` before one; the one in a text ends at the first `]` without it. A `\`
+ *  that would take the `]` or the quote after it is written by its number. */
 function asciidocAlt(alt: string, placement: "block" | "inline"): string {
   const text = alt.replace(/\s*\r?\n\s*/g, " ");
-  const line = placement === "inline" ? text.replace(/\]/g, "\\]") : text;
-  return /[,"=]/.test(line) ? `"${line.replace(/"/g, '\\"')}"` : line;
+  const isQuoted = /[,"=]/.test(text);
+  let line = placement === "inline" ? text.replace(/\]/g, "\\]") : text;
+  if (isQuoted || placement === "inline") line = line.replace(/\\+(?="|$)/g, (marks) => "&#92;".repeat(marks.length));
+  return isQuoted ? `"${line.replace(/"/g, '\\"')}"` : line;
 }
 
 /** The alt text as it can stand inside `[ ]` of Markdown: one image, nothing else. */
@@ -222,11 +225,13 @@ export function imageAddressForDrop(
     // it again would put it twice. Take one prefix off for AsciiDoc.
     if (target.kind === "asciidoc") {
       const imagesdir = parseImagesdir(target.docText);
-      if (imagesdir && imagesdir !== "." && payload.address.startsWith(`${imagesdir}/`)) {
-        return payload.address.slice(imagesdir.length + 1);
-      }
-      if (imagesdir === "." && payload.address.startsWith("./")) {
-        return payload.address.slice(2);
+      const isFromRoot = payload.address.startsWith("/") && !imagesdir?.startsWith("/");
+      if (imagesdir === undefined || isFromRoot) return payload.address;
+      // The name of another attribute: where the folder is, only the converter knows.
+      if (imagesdir.includes("{")) return null;
+      // The converter writes no `./` for the folder of the document by its attribute.
+      for (const dir of [imagesdir, imagesdir.replace(/^\.\//, "")]) {
+        if (payload.address.startsWith(`${dir}/`)) return payload.address.slice(dir.length + 1);
       }
     }
     return payload.address;
@@ -246,7 +251,7 @@ export function imageAddressForDrop(
   if (target.kind === "asciidoc") {
     const imagesdir = parseImagesdir(target.docText);
     if (imagesdir !== undefined) {
-      if (SCHEME.test(imagesdir) || imagesdir.startsWith("/")) return null;
+      if (isUrl(imagesdir) || imagesdir.startsWith("/") || imagesdir.includes("{")) return null;
       const base = imagesdir === "." ? fromDir : `${fromDir}/${imagesdir}`.replace(/^\/+/, "");
       return encodeFileAddress(relativeImageAddress(base, filePath));
     }

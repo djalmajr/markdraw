@@ -56,7 +56,7 @@ describe("address kinds", () => {
     "%j is no document address",
     (address) => expect(isDocumentAddress(address)).toBe(false),
   );
-  it.each(["foto.png", "img/foto de teste.png", "../a.png", "/img/a.png"])(
+  it.each(["foto.png", "img/foto de teste.png", "../a.png", "/img/a.png", "a:b.png", "10:30 foto.png"])(
     "%j is a document address",
     (address) => expect(isDocumentAddress(address)).toBe(true),
   );
@@ -273,7 +273,7 @@ describe("the text the drop writes shows the same file", () => {
     expect(await filePathOf(html, docPath)).toBe(`docs/${name}`);
   });
 
-  it.each(["photo, 2026", 'the "old" house', "a=b", "x] y", "a \\ b", "[1] one"])("the text of the image is read back whole: %s", async (alt) => {
+  it.each(["photo, 2026", 'the "old" house', "a=b", "x] y", "a \\ b", "[1] one", "x\\", "a, x\\", "x\\\\", "x]\\", 'x\\" y', "a = \\\\"])("the text of the image is read back whole: %s", async (alt) => {
     const shown = (html: string) => new DOMParser().parseFromString(html, "text/html").querySelector("img")!;
     const one = { fileContent: `${formatImageText("markdown", "a.png", alt)}\n`, filePath: "a.md", ...read };
     expect(shown((await convertMarkdown(one)).html).alt).toBe(alt);
@@ -281,6 +281,30 @@ describe("the text the drop writes shows the same file", () => {
       const img = shown((await convertAdoc({ filePath: "a.adoc", fileContent: `${text}\n`, ...read })).html);
       expect([img.alt, img.getAttribute("width")]).toEqual([alt, null]);
     }
+  });
+
+  // The `src` that the converter gives is what the drag has.
+  it.each(["imgs", "imgs/", "./imgs", ".", "./", "/imgs", "/imgs/", "{docdir}", "{docdir}/imgs", "{docdir}/imgs/", "imgs//"])(
+    "AsciiDoc with the imagesdir %s: the drop in the same document shows the same file", async (dir) => {
+      const docPath = "docs/doc.adoc";
+      const show = async (line: string) =>
+        (await convertAdoc({ filePath: docPath, fileContent: `:imagesdir: ${dir}\n\n${line}\n`, ...read })).html;
+      const before = await show("image::foto%20a.png[]");
+      const address = /<img[^>]*src="([^"]*)"/.exec(before)![1]!;
+      const written = imageAddressForDrop(
+        { address, alt: "", sourcePath: docPath, sourceRootId: "one", sourceTabId: "tab-1", kind: "asciidoc" },
+        { kind: "asciidoc", fileName: "doc.adoc", documentKey: "tab-1", docText: `:imagesdir: ${dir}\n` },
+      );
+      expect(await filePathOf(await show(formatImageText("asciidoc", written!, "")), docPath)).toBe(await filePathOf(before, docPath));
+    },
+  );
+
+  it("an imagesdir made of another attribute writes nothing, but an address from the root stays", () => {
+    const drop = (address: string) => imageAddressForDrop(
+      { address, alt: "", sourcePath: "docs/doc.adoc", sourceRootId: "one", sourceTabId: "tab-1", kind: "asciidoc" },
+      { kind: "asciidoc", fileName: "doc.adoc", documentKey: "tab-1", docText: ":assets: imgs\n:imagesdir: {assets}\n" },
+    );
+    expect([drop("imgs/a.png"), drop("/other/a.png")]).toEqual([null, "/other/a.png"]);
   });
 
   it("AsciiDoc with imagesdir: the written text does not double it", async () => {

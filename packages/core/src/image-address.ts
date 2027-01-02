@@ -25,7 +25,9 @@ function decodeName(part: string): string {
 /** Whether the whole address is a URL or a drive, not a name in the folder. On
  *  Linux and Mac a `:` inside a name (`a:b.png`) is an ordinary letter; a scheme
  *  with `//`, a known URL scheme or a drive letter is not. */
-function isUrl(address: string): boolean {
+export function isUrl(address: string): boolean {
+  const isWindows = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
+  if (isWindows) return /^[a-z][a-z0-9+.-]*:/i.test(address);
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(address)
     || /^(?:https?|ftp|file|data|asset|mailto|tel):/i.test(address)
     || /^[A-Z]:/.test(address)
@@ -40,7 +42,7 @@ function isUrl(address: string): boolean {
  */
 export function imagePath(address: string, documentPath: string): string | null {
   const isWindows = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
-  if (isWindows ? /^[a-z][a-z0-9+.-]*:/i.test(address) : isUrl(address)) return null;
+  if (isUrl(address)) return null;
   let written = address.replace(/[?#].*$/s, "");
   if (!written) return null;
   // No name has a `\` there, and the Markdown converter writes it as `%5C` (a file can
