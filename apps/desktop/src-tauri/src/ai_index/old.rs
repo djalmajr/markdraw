@@ -116,13 +116,19 @@ fn read_root_path(dir: &Path) -> Option<String> {
     .ok()?
 }
 
-/// Gone only when the system says `NotFound`. Every other error — no
-/// permission, a network folder that does not answer, a file in the way —
-/// is a folder that may exist.
+/// Gone only when the system says `NotFound`, and the disk it was on is there:
+/// Windows says the same of a drive or a shared folder that is not connected.
+/// Every other error — no permission, a network folder that does not answer, a
+/// file in the way — is a folder that may exist.
 fn root_is_gone(root_path: &str) -> Option<bool> {
+    let root_path = Path::new(root_path);
     match std::fs::metadata(root_path) {
         Ok(_) => Some(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // `C:\` or `\\server\share\`; `/` on the other systems.
+            let disk = root_path.ancestors().last()?;
+            std::fs::metadata(disk).is_ok().then_some(true)
+        }
         Err(_) => None,
     }
 }
@@ -282,6 +288,24 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    #[test]
+    fn a_folder_is_gone_only_when_its_disk_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = tmp.path().to_string_lossy();
+        assert_eq!(root_is_gone(&here), Some(false));
+        assert_eq!(root_is_gone(&gone_root(&tmp)), Some(true));
+        // A drive with no disk: the folder can be there when it is connected again.
+        #[cfg(windows)]
+        {
+            let is_free = |drive: &String| std::fs::metadata(drive).is_err();
+            let drive = ('D'..='Z')
+                .map(|letter| format!("{letter}:\\"))
+                .find(is_free);
+            assert_eq!(root_is_gone(&format!("{}notes", drive.unwrap())), None);
+            assert_eq!(root_is_gone(r"\\127.0.0.1\no-such-share\notes"), None);
+        }
+    }
+
     fn manager() -> IndexManager {
         IndexManager::default()
     }
@@ -418,7 +442,7 @@ mod tests {
         drop(conn);
         set_modified(&real.join("index.sqlite"), aged(now, 91));
         let link = ai_index_dir.join("fedcba9876543210");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        crate::test_links::link_dir(&real, &link);
         assert_eq!(cleanup_old_indexes(&ai_index_dir, &manager(), now), 0);
         assert!(std::fs::symlink_metadata(&link)
             .unwrap()
@@ -560,7 +584,7 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         assert_eq!(cleanup_old_indexes(&file, &state, SystemTime::now()), 0);
         let link = tmp.path().join("ai-index-link");
-        std::os::unix::fs::symlink(&empty, &link).unwrap();
+        crate::test_links::link_dir(&empty, &link);
         assert_eq!(cleanup_old_indexes(&link, &state, SystemTime::now()), 0);
     }
 
