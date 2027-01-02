@@ -2773,6 +2773,12 @@ describe("AiPanel — joined commands (MRK-258)", () => {
   it.each([
     ["one paragraph less, and the next command changed too", ["/fix a\n\nb", "/summarize x"], "/fix A\n\n/summarize now", "Fix:\n\nA\n\nDone.\n\nSummarize.\n\nnow"],
     ["the next part has the words of a paragraph of the command", ["/fix a\n\nb", "b"], "/fix A\n\nb\n\nb", "Fix:\n\nA\n\nb\n\nDone.\n\nb"],
+    ["a new command before, with the name of a later one", ["/summarize x", "/fix a"], "/fix new\n\n/summarize x\n\n/fix a", "Fix:\n\nnew\n\nDone.\n\nSummarize.\n\nx\n\nFix:\n\na\n\nDone."],
+    ["a new command before messages and a later one of its name", ["first\n\nmore", "again", "/fix a\n\nb"], "/fix new\n\nfirst\n\nmore\n\nagain\n\n/fix a\n\nb", "Fix:\n\nnew\n\nDone.\n\nfirst\n\nmore\n\nagain\n\nFix:\n\na\n\nb\n\nDone."],
+    ["a new command before one that changed", ["/fix a", "other"], "/summarize now\n\n/fix A\n\nother", "Summarize.\n\nnow\n\nFix:\n\nA\n\nDone.\n\nother"],
+    ["the same command twice, and the first one changed", ["note", "/fix a\n\nb", "/fix a\n\nb"], "note\n\n/fix A\n\nb\n\n/fix a\n\nb", "note\n\nFix:\n\nA\n\nb\n\nDone.\n\nFix:\n\na\n\nb\n\nDone."],
+    ["the parts in another order", ["/fix a\n\nb", "other"], "other\n\n/fix a\n\nb", "other\n\nFix:\n\na\n\nb\n\nDone."],
+    ["a new command in the middle, and a message after it", ["note", "/fix a"], "note\n\n/fix new\n\nhello\n\n/fix a", "note\n\nFix:\n\nnew\n\nDone.\n\nhello\n\nFix:\n\na\n\nDone."],
     ["the next part changed, and the one after it did not", ["/fix a\n\nb", "other", "last"], "/fix A\n\nb\n\nOTHER\n\nlast", "Fix:\n\nA\n\nb\n\nDone.\n\nOTHER\n\nlast"],
   ])("E1: %s", async (_, parts, written, expected) => {
     const h = heldPanel();

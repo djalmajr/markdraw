@@ -557,29 +557,41 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (parts.length === 0) return expandIfSlashCommand(text);
     const paragraphs = paragraphsOf(text);
     const slice = (from: number, size: number): string => paragraphs.slice(from, from + size).join("\n\n");
-    const isAt = (part: string | undefined, from: number): boolean =>
-      part !== undefined && slice(from, paragraphsOf(part).length).trim() === part;
+    const isAt = (part: string, from: number): boolean => slice(from, paragraphsOf(part).length).trim() === part;
+    const names = new Set(parts.map(commandName).filter(Boolean));
     const out: string[] = [];
     let left = parts;
     for (let from = 0, size: number; from < paragraphs.length; from += size) {
-      const name = commandName(paragraphs[from]);
+      /** The first place after this one that `is` true of. */
+      const after = (is: (at: number) => boolean): number => {
+        for (let at = from + 1; at < paragraphs.length; at += 1) if (is(at)) return at;
+        return Infinity;
+      };
       const exact = left.findIndex((part) => isAt(part, from));
-      const found = exact >= 0 ? exact : left.findIndex((part) => name !== "" && commandName(part) === name);
-      const part = left[found];
-      left = left.slice(found + 1);
-      size = part === undefined ? 1 : paragraphsOf(part).length;
-      const isCommand = part === undefined ? from === 0 && name !== "" : commandName(part) !== "";
-      if (isCommand && exact < 0) {
-        const ends = paragraphs.map((_, at) => at).filter((at) => at > from);
-        const nextCommand = ends.find((at) => left.some((other) => commandName(other) !== "" && commandName(other) === commandName(paragraphs[at])));
-        if (part === undefined) {
-          size = (ends.find((at) => left.some((other) => isAt(other, at))) ?? nextCommand ?? paragraphs.length) - from;
-        } else if (!isAt(left[0], from + size)) {
-          const end = ends.find((at) => isAt(left[0], at)) ?? Math.min(from + size, nextCommand ?? Infinity);
-          size = end - from;
-        }
+      if (exact >= 0) {
+        const part = left[exact]!;
+        size = paragraphsOf(part).length;
+        // One that is before it in the list, and after it in the text, was moved.
+        left = left.filter((other, i) => i > exact || (i < exact && after((at) => isAt(other, at)) < Infinity));
+        out.push(commandName(part) ? expandIfSlashCommand(slice(from, size)) : slice(from, size));
+        continue;
       }
-      out.push(isCommand ? expandIfSlashCommand(slice(from, size)) : slice(from, size));
+      const name = commandName(paragraphs[from]);
+      if (!name || (from > 0 && !names.has(name))) {
+        out.push(slice(from, (size = 1)));
+        continue;
+      }
+      const same = left.findIndex((part) => commandName(part) === name);
+      const count = same < 0 ? 1 : paragraphsOf(left[same]!).length;
+      const end = after((at) => names.has(commandName(paragraphs[at])) || left.some((part) => isAt(part, at)));
+      // It is the joined one with other words, unless that one, or one before it, comes later.
+      if (same >= 0 && left.slice(0, same + 1).every((part) => after((at) => isAt(part, at)) === Infinity)) {
+        const next = left[same + 1];
+        left = left.slice(same + 1);
+        const nextAt = next === undefined ? Infinity : after((at) => isAt(next, at));
+        size = next !== undefined && isAt(next, from + count) ? count : (nextAt < Infinity ? nextAt : Math.min(from + count, end)) - from;
+      } else size = Math.min(from === 0 ? paragraphs.length : from + count, end) - from;
+      out.push(expandIfSlashCommand(slice(from, size)));
     }
     return out.join("\n\n");
   }
