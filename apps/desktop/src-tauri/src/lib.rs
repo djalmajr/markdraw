@@ -46,6 +46,7 @@ use skill_discovery::skills_discover;
 // Channel (tauri-plugin-http buffers whole responses, so SSE never streamed).
 mod ai_http;
 use ai_http::{ai_http_stream, ai_http_stream_cancel, HttpStreamManager};
+mod dialog_once;
 mod invoke_once;
 
 // The environment of the programs the app starts, cleaned in the AppImage.
@@ -514,6 +515,15 @@ pub(crate) fn read_dir_walk(
 /// The dialogs already asked for: one that is sent again opens no second window.
 #[derive(Default)]
 struct DialogCalls(invoke_once::Once);
+
+/// The calls that act outside the app and do nothing a second time — print,
+/// opening a file in its default program — already sent once. A re-sent call
+/// (same `call_id`, after a page reload) answers as if nothing happened, and
+/// the first call goes on untouched. Commands that only read do not claim
+/// here, so the ones the page calls hundreds of times a second never pass
+/// through this lock.
+#[derive(Default)]
+struct OnceCalls(invoke_once::Once);
 
 #[tauri::command]
 async fn open_directory_dialog<R: Runtime>(
@@ -2452,8 +2462,25 @@ fn set_dev_dock_badge() {
     }
 }
 
+/// Whether this print may go on: the first call with its id, or any call
+/// with no id (an older page). A re-sent call is answered as if nothing
+/// happened, and the first print is never cancelled or shortened.
+fn print_may_go(calls: &OnceCalls, call_id: Option<&str>) -> bool {
+    match call_id {
+        None | Some("") => true,
+        Some(id) => calls.0.claim(id),
+    }
+}
+
 #[tauri::command]
-fn print_webview(webview: tauri::Webview) -> Result<(), String> {
+fn print_webview(
+    webview: tauri::Webview,
+    calls: tauri::State<'_, OnceCalls>,
+    call_id: Option<String>,
+) -> Result<(), String> {
+    if !print_may_go(&calls, call_id.as_deref()) {
+        return Ok(());
+    }
     webview.print().map_err(|e| e.to_string())
 }
 
@@ -2489,16 +2516,19 @@ fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 /// the browser does not get the variables of the package: the plugin starts it
 /// with the whole environment of the app and has no option for that. Folders
 /// need nothing: the app asks the file manager over D-Bus and does not start it.
+///
+/// Everywhere, a numbered `open_url` or `reveal_item_in_dir` is claimed once:
+/// a call sent again after a page reload answers as if nothing happened, and
+/// the first one goes on to the plugin (and its scope check) untouched.
 fn link_opener<R: Runtime>() -> Box<dyn tauri::plugin::Plugin<R>> {
     let plugin = tauri_plugin_opener::init();
     #[cfg(target_os = "linux")]
-    if child_env::in_appimage() {
-        return Box::new(link_opener::clean_links(plugin));
-    }
-    Box::new(plugin)
+    let appimage = child_env::in_appimage();
+    #[cfg(not(target_os = "linux"))]
+    let appimage = false;
+    Box::new(link_opener::clean_links(plugin, appimage))
 }
 
-#[cfg(target_os = "linux")]
 mod link_opener {
     use std::sync::{Arc, Mutex};
     use tauri::ipc::{CommandScope, Invoke, InvokeBody, ScopeValue};
@@ -2506,22 +2536,39 @@ mod link_opener {
     use tauri::{Manager, Runtime, State};
 
     /// Takes `open_url` and leaves everything else to `opener`, the real plugin.
+    /// With `appimage`, plain links go through `child_env`; without it, only
+    /// the once-guard applies, and the plugin keeps its own scope check.
     pub fn clean_links<R: Runtime>(
         opener: impl Plugin<R> + 'static,
+        appimage: bool,
     ) -> TauriPlugin<R, serde_json::Value> {
         let script = opener.initialization_script_2().map(|script| script.script);
         let opener = Arc::new(Mutex::new(opener));
         let to_start = opener.clone();
+        let once = Arc::new(crate::invoke_once::Once::default());
         let mut builder = Builder::<R, serde_json::Value>::new("opener")
             .setup(move |app, api| {
-                // Read here: the `GlobalScope` of a command of this crate is
-                // that of the app, not that of the plugin.
-                app.manage(api.scope::<ScopeEntry>()?);
+                if appimage {
+                    // Read here: the `GlobalScope` of a command of this crate is
+                    // that of the app, not that of the plugin.
+                    app.manage(api.scope::<ScopeEntry>()?);
+                }
                 let mut opener = to_start.lock().map_err(|e| e.to_string())?;
                 opener.initialize(app, api.config().clone())
             })
             .invoke_handler(move |invoke| {
-                if is_plain_link(&invoke) {
+                // A re-sent call with the same id does nothing: the plugin
+                // is not touched at all, so no browser or file manager opens
+                // a second time. The first call is claimed and forwarded, so
+                // its scope check and its work go on as today.
+                if is_numbered_opener_call(&invoke)
+                    && crate::invoke_once::claim_numbered(&once, invoke.message.payload())
+                        == Some(false)
+                {
+                    invoke.resolver.respond(Ok::<(), tauri::ipc::InvokeError>(()));
+                    return true;
+                }
+                if appimage && is_plain_link(&invoke) {
                     let open: fn(Invoke<R>) -> bool = tauri::generate_handler![open_url];
                     return open(invoke);
                 }
@@ -2533,6 +2580,12 @@ mod link_opener {
             builder = builder.js_init_script(script);
         }
         builder.build()
+    }
+
+    /// An `open_url` or `reveal_item_in_dir` the page numbered, so a re-send
+    /// can be told from a new request with the same content.
+    fn is_numbered_opener_call<R: Runtime>(invoke: &Invoke<R>) -> bool {
+        matches!(invoke.message.command(), "open_url" | "reveal_item_in_dir")
     }
 
     /// A link for the default program, not for one that the page names.
@@ -2858,7 +2911,7 @@ pub fn run() {
             let _ = app;
             Ok(())
         })
-        .plugin(tauri_plugin_dialog::init())
+        .plugin_boxed(dialog_once::dialog_plugin())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -2881,6 +2934,7 @@ pub fn run() {
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
         .manage(DialogCalls::default())
+        .manage(OnceCalls::default())
         .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
@@ -3250,6 +3304,16 @@ mod tests {
 
     fn mtime(path: &Path) -> std::time::SystemTime {
         fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn a_re_sent_print_is_answered_without_printing() {
+        let calls = OnceCalls::default();
+        assert!(print_may_go(&calls, Some("call-1")), "the first print goes on");
+        assert!(!print_may_go(&calls, Some("call-1")), "the re-send does not");
+        assert!(print_may_go(&calls, None), "a call with no id still runs");
+        assert!(print_may_go(&calls, Some("")), "an empty id counts as no id");
+        assert!(print_may_go(&calls, Some("call-2")), "another print is another call");
     }
 
     #[test]
@@ -8120,6 +8184,71 @@ mod tests {
         .map(drop)
     }
 
+    /// A plugin with the name of a real one, that only tells what reaches it.
+    #[cfg(target_os = "linux")]
+    fn telling_plugin(
+        name: &'static str,
+        told: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> tauri::plugin::TauriPlugin<tauri::test::MockRuntime> {
+        let told = told.clone();
+        tauri::plugin::Builder::new(name)
+            .invoke_handler(move |invoke| {
+                let command = invoke.message.command().to_string();
+                told.lock().unwrap().push(command);
+                invoke.resolver.respond(Ok::<_, tauri::ipc::InvokeError>("done"));
+                true
+            })
+            .build()
+    }
+
+    /// The same call sent twice, as a page that loads again does, for each plugin
+    /// that has the guard: the first one reaches the plugin, and the second one is
+    /// answered with no error and does not. Without a number, or with another one,
+    /// it is a new request.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_numbered_call_reaches_its_plugin_once() {
+        use serde_json::{json, Value};
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = tauri::test::mock_builder()
+            .plugin(link_opener::clean_links(telling_plugin("opener", &told), false))
+            .plugin(dialog_once::wrap(telling_plugin("dialog", &told)))
+            .build(tauri_context())
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let call = |command: &str, id: Option<&str>| -> Result<Value, Value> {
+            let mut body = json!({ "url": "https://example.com", "paths": ["/a"], "message": "a" });
+            if let Some(id) = id {
+                body["callId"] = json!(id);
+            }
+            let request = tauri::webview::InvokeRequest {
+                cmd: format!("plugin:{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            let answer = tauri::test::get_ipc_response(&window, request)?;
+            Ok(answer.deserialize().unwrap())
+        };
+        for command in ["opener|open_url", "opener|reveal_item_in_dir", "dialog|message"] {
+            let name = command.split_once('|').unwrap().1;
+            let id = Some(command);
+            assert_eq!(call(command, id), Ok(json!("done")), "{command}, the first");
+            assert_eq!(call(command, id), Ok(Value::Null), "{command}, again");
+            assert_eq!(std::mem::take(&mut *told.lock().unwrap()), [name]);
+            for id in [Some("another"), None, None] {
+                let id = id.map(|id| format!("{id} {command}"));
+                assert_eq!(call(command, id.as_deref()), Ok(json!("done")), "{command}, a new one");
+            }
+            assert_eq!(std::mem::take(&mut *told.lock().unwrap()).len(), 3);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "runs as the app of the tests below"]
@@ -8218,7 +8347,7 @@ mod tests {
             let script = plugin.initialization_script_2().expect("a script");
             (script.script, script.for_main_frame_only)
         };
-        let ours = link_opener::clean_links::<Runtime>(tauri_plugin_opener::init());
+        let ours = link_opener::clean_links::<Runtime>(tauri_plugin_opener::init(), false);
         assert_eq!(ours.name(), "opener");
         let theirs = tauri_plugin_opener::init::<Runtime>();
         assert_eq!(script(&ours), script(&theirs));

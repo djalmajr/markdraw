@@ -20,7 +20,9 @@ export type OpenDefaultReason =
 /** What the command answered: the result, and the real path when the
  *  disk was looked at. */
 export interface OpenDefaultAnswer {
-  result: "opened" | OpenDefaultReason;
+  /** `"duplicate"` is a call sent again after a page reload: the first one
+   *  already opened (or refused) the file, and this one did nothing. */
+  result: "opened" | "duplicate" | OpenDefaultReason;
   path: string | null;
 }
 
@@ -64,16 +66,26 @@ export function createOpenInDefaultApp(deps: OpenDefaultDeps) {
   async function askOnce(request: OpenDefaultRequest, approved: string[]): Promise<OpenDefaultAnswer> {
     const roots = deps.rootPaths();
     const base = request.rootId ? [...roots.keys()].indexOf(request.rootId) : -1;
+    // A fresh id for each ask: a re-send of this one (same id, after a page
+    // reload) is refused in Rust, while the next question of the loop, with
+    // a new `approved` list, is a new request and gets a new id.
     return deps.invoke<OpenDefaultAnswer>("open_in_default_app", {
-      roots: [...roots.values()],
-      base: base < 0 ? null : base,
-      link: request.path,
-      approved,
+      request: {
+        roots: [...roots.values()],
+        base: base < 0 ? null : base,
+        link: request.path,
+        approved,
+      },
+      callId: crypto.randomUUID(),
     });
   }
 
   function tell(answer: OpenDefaultAnswer, request: OpenDefaultRequest): void {
-    if (answer.result === "opened" || answer.result === "outside") return;
+    if (
+      answer.result === "opened" ||
+      answer.result === "outside" ||
+      answer.result === "duplicate"
+    ) return;
     const name = visiblePath(openDefaultName(answer.path ?? request.path));
     deps.notify?.({
       reason: answer.result,
@@ -94,6 +106,9 @@ export function createOpenInDefaultApp(deps: OpenDefaultDeps) {
       for (;;) {
         const answer = await askOnce(request, approved);
         if (answer.result === "opened") return true;
+        // Sent again after a page reload: the first call already acted.
+        // Nothing happened, and nothing is told.
+        if (answer.result === "duplicate") return false;
         if (answer.result !== "outside") {
           tell(answer, request);
           return false;

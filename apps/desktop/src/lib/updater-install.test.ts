@@ -7,7 +7,11 @@ mock.module("@tauri-apps/api/core", () => ({
   // bun shares module mocks across test files: keep every export a module
   // under test may import, or a later file fails to link.
   convertFileSrc: (path: string) => path,
-  invoke: async () => undefined,
+  invoke: async (cmd: string, args?: { message?: string }) => {
+    // The updater's notices go through `plugin:dialog|message` with a
+    // `callId`; record the text the way the dialog mock used to.
+    if (cmd === "plugin:dialog|message" && args?.message) messageCalls.push(args.message);
+  },
   Resource: class {},
   Channel: class {},
 }));
@@ -23,11 +27,6 @@ mock.module("@tauri-apps/plugin-process", () => ({
 const installCalls: number[] = [];
 const install = async () => { installCalls.push(1); };
 const messageCalls: string[] = [];
-mock.module("@tauri-apps/plugin-dialog", () => ({
-  message: async (text: string) => {
-    messageCalls.push(text);
-  },
-}));
 
 import { installUpdate, isUpdating, useDownloadProgress } from "./updater.ts";
 import type { DownloadEvent, DownloadOptions } from "@tauri-apps/plugin-updater";

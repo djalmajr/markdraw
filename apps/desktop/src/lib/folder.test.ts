@@ -111,11 +111,6 @@ mock.module("@tauri-apps/plugin-clipboard-manager", () => ({
   writeText: async () => {},
 }));
 let revealCalls: string[] = [];
-mock.module("@tauri-apps/plugin-opener", () => ({
-  revealItemInDir: async (path: string) => {
-    revealCalls.push(path);
-  },
-}));
 // Same defensive mocks the file-loader.test.ts ships — the
 // plugin-clipboard-manager and other Tauri plugins pull in
 // `@tauri-apps/api/core` which exports `Resource`. Stubbing core
@@ -124,7 +119,10 @@ mock.module("@tauri-apps/api/core", () => ({
   // bun shares module mocks across test files: keep every export a module
   // under test may import, or a later file fails to link.
   convertFileSrc: (path: string) => path,
-  invoke: async () => undefined,
+  invoke: async (cmd: string, args?: { paths?: string[] }) => {
+    // Reveal goes through the numbered `plugin:opener|reveal_item_in_dir`.
+    if (cmd === "plugin:opener|reveal_item_in_dir") revealCalls.push(...(args?.paths ?? []));
+  },
   Resource: class {},
   // Channel — see updater-drain.test.ts: plugin-updater statically
   // imports it from this module and the mock must expose it for
