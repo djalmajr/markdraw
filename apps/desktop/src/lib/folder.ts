@@ -14,7 +14,8 @@ import {
 import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
-import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
+import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, readTreeChanges, renameFile, trashPath, writeFile } from "./fs.ts";
+import { applyTreeChanges } from "./tree-changes.ts";
 import { keepMovedTabsClosed } from "./safe-opening.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
@@ -431,6 +432,40 @@ export function createFolder(deps: FolderDeps) {
     };
   }
   const rootsWith = (paths: readonly string[]) => changedIn(paths).rootIds;
+  /** The paths of an event from each open folder that has them, by the path of the
+   *  folder. `whole` when one is there by another name only (a link, also one that was
+   *  opened inside it), or is the folder itself or one above it. Nothing for an event with many paths: to ask about each
+   *  file once costs less then. */
+  function placesOf(paths: readonly string[]): Map<string, { files: string[]; whole: boolean }> | undefined {
+    if (paths.length > 100) return undefined;
+    const places = new Map<string, { files: string[]; whole: boolean }>();
+    /** Each open folder above a link that was opened, and where the link leads. */
+    const through: { root: string; real: string }[] = [];
+    for (const link of everyRoot().values()) {
+      const real = realFolder(link);
+      if (pathFrom(link, real) === "") continue;
+      for (const root of rootPaths().values()) if (pathFrom(root, link)) through.push({ root, real });
+    }
+    const placeOf = (root: string) => {
+      const place = places.get(root) ?? { files: [], whole: false };
+      places.set(root, place);
+      return place;
+    };
+    for (const path of paths) {
+      for (const rootId of rootsWith([path])) {
+        const root = rootPaths().get(rootId)!;
+        const inside = pathFrom(root, path);
+        if (inside) placeOf(root).files.push(inside);
+        else placeOf(root).whole = true;
+      }
+      for (const { root, real } of through) {
+        if (pathFrom(root, path)) continue;
+        const names = [path, realPathOf(path)];
+        if (names.some((name) => pathFrom(real, name) !== null || pathFrom(name, real) !== null)) placeOf(root).whole = true;
+      }
+    }
+    return places;
+  }
 
   /** A text of an earlier page is of a folder that did not open in this one. */
   function adoptClosedRoot(rootId: string, path: string): void {
@@ -801,6 +836,22 @@ export function createFolder(deps: FolderDeps) {
    *  request answered by a newest read that worked is silent (MRK-397). */
   const readsAsked = new Set<string>();
 
+  /** Changed paths (relative to their root) that a request asked about and
+   *  no read has published yet. A request that is overtaken — by another
+   *  read, a rename or move, or a folder opening or closing — leaves its
+   *  paths here, and the next request for the root asks for them again,
+   *  or a whole read that began after them covers them. */
+  const pendingChanges = new Map<string, Set<string>>();
+  /** Roots that wait for a whole read: an option changed, a folder was opened, the
+   *  app renamed. A change on the disk does not take its place with a part of it. */
+  const wholeReadsDue = new Set<string>();
+  function clearPendingChanges(rootId: string, asked: ReadonlySet<string>): void {
+    const pending = pendingChanges.get(rootId);
+    if (!pending) return;
+    for (const path of asked) pending.delete(path);
+    if (pending.size === 0) pendingChanges.delete(rootId);
+  }
+
   /** One read of a root. The last request wins: every read supersedes
    *  the ones still in flight, so an older answer (without a folder
    *  opened since, or with an option that has changed) never publishes
@@ -815,8 +866,13 @@ export function createFolder(deps: FolderDeps) {
     const rootPath = rootPaths().get(rootId);
     if (!rootPath) {
       readsAsked.delete(rootId);
+      pendingChanges.delete(rootId);
       return Promise.resolve(false);
     }
+    // The paths asked about before this whole read: it began after them,
+    // so publishing it covers them.
+    const askedPending = new Set(pendingChanges.get(rootId) ?? []);
+    wholeReadsDue.add(rootId);
     // The ask outlives this read: the newest read answers for it.
     if (told) readsAsked.add(rootId);
     // Pin the per-doc target BEFORE the await so the cleanup below
@@ -844,6 +900,8 @@ export function createFolder(deps: FolderDeps) {
         const entries = closeOnDemand(read, (path) => !open.has(path));
         const shown = targetPane.selectedFile();
         state.updateRootEntries(rootId, entries);
+        wholeReadsDue.delete(rootId);
+        clearPendingChanges(rootId, askedPending);
         await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
         // The newest read answered: whatever the person had asked is told
         // by this success — by saying nothing.
@@ -875,6 +933,108 @@ export function createFolder(deps: FolderDeps) {
    *  options as they are now. */
   function refreshRoot(rootId: string): Promise<boolean> {
     return refreshRootOnce(rootId, state.showHiddenEntries(), state.respectGitignore());
+  }
+
+  /** The changed paths relative to `rootId`, by the text of the root and
+   *  by where it really is (a root opened by a link). `whole` when a path
+   *  is the root itself or one above it: no relative path names it. */
+  function relativeChangesFor(rootId: string, paths: readonly string[]): { changed: string[]; whole: boolean } {
+    const root = rootPaths().get(rootId);
+    if (!root) return { changed: [], whole: true };
+    const rootText = normalizeEventPath(root);
+    const real = normalizeEventPath(realFolder(root));
+    const changed = new Set<string>();
+    let whole = false;
+    for (const raw of paths) {
+      const plain = normalizeEventPath(raw);
+      const candidates = [plain, realPathOf(plain)];
+      let found: string | null = null;
+      for (const candidate of candidates) {
+        found = pathFrom(rootText, candidate) ?? pathFrom(real, candidate);
+        if (found !== null) break;
+      }
+      if (found !== null) {
+        if (found === "") whole = true;
+        else changed.add(found);
+        continue;
+      }
+      if (candidates.some((candidate) => pathFrom(candidate, rootText) !== null || pathFrom(candidate, real) !== null)) {
+        whole = true;
+      }
+    }
+    return { changed: [...changed], whole };
+  }
+
+  /** One partial read of a root after a change on the disk: only the
+   *  folders holding a changed path are re-read, and the answer is put
+   *  in the tree the page has. Anything the answer cannot say safely
+   *  (`whole`, a command failure, a folder the page does not have or
+   *  has `unread`) falls back to a whole read, as `refreshRootOnce`
+   *  does. The paths asked about go into `pendingChanges` first, so an
+   *  overtaken request loses nothing. */
+  function refreshRootChanges(rootId: string, changed: readonly string[]): Promise<boolean> {
+    const rootPath = rootPaths().get(rootId);
+    if (!rootPath) {
+      readsAsked.delete(rootId);
+      pendingChanges.delete(rootId);
+      return Promise.resolve(false);
+    }
+    const pending = pendingChanges.get(rootId) ?? new Set<string>();
+    for (const path of changed) pending.add(path);
+    pendingChanges.set(rootId, pending);
+    const asked = new Set(pending);
+    const targetPane = state.paneManager.activePane();
+    supersedeTreeReads(rootId);
+    const generation = treeGeneration(rootId);
+    const wasUnsaved = showsOneUnsavedNow(targetPane);
+    let promise!: Promise<boolean>;
+    promise = (async (): Promise<boolean> => {
+      let answer: Awaited<ReturnType<typeof readTreeChanges>>;
+      try {
+        answer = await readTreeChanges(
+          rootPath,
+          state.showHiddenEntries(),
+          state.respectGitignore(),
+          openedFoldersOf?.(rootId) ?? [],
+          [...asked],
+        );
+      } catch (e) {
+        console.error("Failed to refresh root:", e);
+        if (generation !== treeGeneration(rootId)) {
+          const newest = inflightReads.get(rootId);
+          if (newest && newest !== promise) await newest.catch(() => false);
+          return false;
+        }
+        return refreshRootOnce(rootId, state.showHiddenEntries(), state.respectGitignore());
+      }
+      if (generation !== treeGeneration(rootId)) {
+        const newest = inflightReads.get(rootId);
+        return newest && newest !== promise ? await newest : false;
+      }
+      const current = state.rootsList().find((candidate) => candidate.id === rootId)?.entries;
+      const applied = current ? applyTreeChanges(current, answer) : null;
+      if (applied === null) {
+        return refreshRootOnce(rootId, state.showHiddenEntries(), state.respectGitignore());
+      }
+      const open = new Set(openedFoldersOf?.(rootId));
+      const entries = closeOnDemand(applied, (path) => !open.has(path));
+      const shown = targetPane.selectedFile();
+      if (entries !== current) state.updateRootEntries(rootId, entries);
+      clearPendingChanges(rootId, asked);
+      await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
+      return true;
+    })();
+    inflightReads.set(rootId, promise);
+    return promise;
+  }
+
+  /** The roots of a change on the disk, each read the cheap way when the changed
+   *  paths name places in it. Whole when they do not, or when a whole read is due. */
+  async function refreshChangedRoots(paths: readonly string[], rootIds = changedIn(paths).rootIds): Promise<void> {
+    await Promise.allSettled(rootIds.map((rootId) => {
+      const { changed, whole } = relativeChangesFor(rootId, paths);
+      return !whole && changed.length > 0 && !wholeReadsDue.has(rootId) ? refreshRootChanges(rootId, changed) : refreshRoot(rootId);
+    }));
   }
 
   /**
@@ -919,6 +1079,9 @@ export function createFolder(deps: FolderDeps) {
         // A pending ask for a reading died with the folder: no notice is
         // owed for a root that is not open any more.
         readsAsked.delete(rootId);
+        // A reopen reads the whole folder, so its changes need no keeping.
+        pendingChanges.delete(rootId);
+        wholeReadsDue.delete(rootId);
         // The expansion store prunes the closed root itself (AppShell).
         state.removeRoot(rootId);
         if (next.size === 0) void watcher.destroy();
@@ -2260,9 +2423,11 @@ export function createFolder(deps: FolderDeps) {
     savedRootIds: () => Array.from(new Set([...desiredRoots().keys(), ...pendingRoots()])),
     refreshAllRoots,
     refreshRoot,
+    refreshChangedRoots,
     openUnreadFolder,
     collapseOnDemand,
     changedIn,
+    placesOf,
     rootsWith,
   };
 }

@@ -71,6 +71,8 @@ export function installE2eWebMock(): void {
     const a = (args ?? {}) as Record<string, unknown>;
     const str = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : "");
     switch (cmd) {
+      case "read_dir_changes":
+        return { whole: true, folders: [] };
       case "read_dir": {
         servedOnce(cmd);
         return entriesAt(relOf(str("path")));

@@ -159,7 +159,18 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   }
 
   return (
-    <Popover open={open()} onOpenChange={setOpen} placement="bottom-start" gutter={4}>
+    <Popover
+      open={open()}
+      onOpenChange={(next) => {
+        // Every opening starts clean: a query typed in a previous session
+        // (Esc, a choice, a press outside, the manage button) must not
+        // filter the list that opens next.
+        if (next) setQuery("");
+        setOpen(next);
+      }}
+      placement="bottom-start"
+      gutter={4}
+    >
       <PopoverTrigger
         as="button"
         class={["ai-mp-trigger", {

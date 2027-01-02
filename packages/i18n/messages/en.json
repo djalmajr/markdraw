@@ -211,6 +211,7 @@
   "tree_name_too_long": "“{name}” is too long. Type a shorter name.",
   "tree_name_denied": "The system did not allow “{name}” here. Check the permissions of the folder.",
   "tree_name_failed": "“{name}” could not be saved. Check the disk and try again.",
+  "entry_gone": "“{name}” is no longer in its place, or is a different file. Nothing was changed.",
   "tree_move_failed": "“{name}” could not be moved.",
   "tree_delete_failed": "“{name}” could not be deleted.",
   "tree_exists_there": "“{name}” already exists there.",
@@ -1122,5 +1123,6 @@
   "crash_recovery_message": "\"{name}\" lost its name in a crash during a save. Both versions are still here.",
   "crash_recovery_recover": "Recover",
   "crash_recovery_not_now": "Not now",
-  "crash_recovery_failed": "Couldn't recover “{name}”: {error}"
+  "crash_recovery_failed": "Couldn't recover “{name}”: {error}",
+  "window_controls": "Window"
 }

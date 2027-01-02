@@ -211,6 +211,7 @@
   "tree_name_too_long": "“{name}” é longo demais. Digite um nome mais curto.",
   "tree_name_denied": "O sistema não permitiu “{name}” aqui. Verifique as permissões da pasta.",
   "tree_name_failed": "Não foi possível gravar “{name}”. Verifique o disco e tente de novo.",
+  "entry_gone": "“{name}” já não está no lugar, ou é outro arquivo. Nada foi alterado.",
   "tree_move_failed": "Não foi possível mover “{name}”.",
   "tree_delete_failed": "Não foi possível excluir “{name}”.",
   "tree_exists_there": "“{name}” já existe lá.",
@@ -1122,5 +1123,6 @@
   "crash_recovery_message": "\"{name}\" perdeu o nome num encerramento inesperado durante uma gravação. As duas versões ainda estão aqui.",
   "crash_recovery_recover": "Recuperar",
   "crash_recovery_not_now": "Agora não",
-  "crash_recovery_failed": "Não foi possível recuperar “{name}”: {error}"
+  "crash_recovery_failed": "Não foi possível recuperar “{name}”: {error}",
+  "window_controls": "Janela"
 }

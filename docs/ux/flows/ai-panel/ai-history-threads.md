@@ -55,4 +55,10 @@ As conversas persistem entre sessões; arquivar, restaurar, duplicar e apagar re
 
 ## Onde ficam as conversas (MRK-264)
 
-Cada conversa vive num arquivo próprio (`<app_data_dir>/chats/<id>.json`, o índice em `index.json`), lido num espelho em memória antes do primeiro desenho; o app nunca apaga uma conversa por conta própria — só a pessoa apaga. A primeira abertura depois da mudança traz as conversas do `localStorage` para os arquivos, uma a uma, verificando cada escrita lendo de volta. Voltar para uma versão anterior não mostra as conversas: ela só lê o `localStorage`, que a nova versão já esvaziou.
+Cada conversa vive num arquivo próprio (`<app_data_dir>/chats/<id>.json`, e a lista em `index.json`), lido antes do primeiro desenho. Não há limite de conversas, e o app nunca apaga uma por conta própria: só a pessoa apaga.
+
+- **Versão anterior:** a primeira abertura leva as conversas do `localStorage` para os arquivos. Cada texto só sai do `localStorage` depois que o arquivo dele foi lido de volta. Quem volta para uma versão antiga não vê as conversas, porque ela só lê o `localStorage`.
+- **A pasta não responde em 5 segundos:** o app abre com um aviso. O que a pessoa escreve fica no `localStorage`, e a próxima abertura leva para os arquivos.
+- **Um arquivo não abre:** o aviso diz quais conversas faltam. O arquivo não é alterado nem apagado, nem quando a pessoa apaga essa conversa.
+- **Um arquivo estragado, ou com algo que esta versão não lê:** ele é guardado com outro nome antes da primeira gravação por cima.
+- **Não foi possível gravar:** o app avisa uma vez, mantém a conversa na tela e tenta de novo na próxima mudança e ao sair.

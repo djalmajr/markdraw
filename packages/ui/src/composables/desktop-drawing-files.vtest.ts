@@ -2911,13 +2911,13 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     /** Where the strokes are: in the file, or in a change that the person is asked about. */
     const told = () => drawingFiles.heldChanges().map(({ path, scene: held }) => [path, (JSON.parse(held) as { elements: { id: string }[] }).elements.map(({ id }) => id)]);
 
-    it("a stroke of each, one after the other: the first is in the file, and the person is asked about the second", async () => {
+    it("a stroke of each, one after the other: the second joins with the first, with no question", async () => {
       const { left, right } = await twoNames();
       left.stroke("a");
       await pass(1_500);
       right.stroke("b");
       await pass(1_500);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+      expect([onDisk(PATH), told()]).toEqual([["one", "a", "b"], []]);
     });
 
     it("each stroke after the other pane was told of the last one: all are in the file, with no question", async () => {
@@ -2934,24 +2934,24 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect([onDisk(PATH), left.ids(), right.ids(), told()]).toEqual([["one", "a", "b"], ["one", "a", "b"], ["one", "a", "b"], []]);
     });
 
-    it("a stroke of each at the same moment: the second waits for the first, and the person is asked", async () => {
+    it("a stroke of each at the same moment: the second waits for the first, and joins with it", async () => {
       const { left, right } = await twoNames();
       left.stroke("a");
       right.stroke("b");
       await pass(3_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+      expect([onDisk(PATH), told()]).toEqual([["one", "a", "b"], []]);
     });
 
-    it("the text that one read comes after the other wrote: it reads again, and the person is asked", async () => {
+    it("the text that one read comes after the other wrote: it reads again, and joins with it", async () => {
       const { left, right } = await twoNames();
       late = LINK;
       left.stroke("a");
       right.stroke("b");
       await pass(3_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+      expect([onDisk(PATH), told()]).toEqual([["one", "a", "b"], []]);
     });
 
-    it("the disk refused both, and the app saves both at the end: one is in the file, and the other is still here", async () => {
+    it("the disk refused both, and the app saves both at the end: both are in the file, joined", async () => {
       const { left, right } = await twoNames();
       refused = "one";
       left.stroke("a");
@@ -2962,48 +2962,43 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       refused = undefined;
       void drawingFiles.saveAll(2_000);
       await pass(2_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+      expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "one"], []]);
     });
 
-    it("the file is gone, and each pane makes it again at the same moment: one makes it, and the person is asked", async () => {
+    it("the file is gone, and each pane makes it again at the same moment: both are made, joined", async () => {
       const { left, right } = await twoNames();
       disk.delete(PATH);
       left.stroke("a");
       right.stroke("b");
       await pass(3_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+      expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "one"], []]);
     });
 
-    it.each([["left", 0], ["right", 1]] as const)("the %s pane closes while a stroke of each waits: the first is in the file, and the person is asked about the other", async (_, closed) => {
+    it.each([["left", 0], ["right", 1]] as const)("the %s pane closes while a stroke of each waits: both strokes are in the file, joined", async (_, closed) => {
       const { panes, left, right } = await twoNames();
       left.stroke("a");
       right.stroke("b");
       await pass(100);
       panes[closed].dispose();
       await pass(3_000);
-      const names = [[PATH, "a"], [LINK, "b"]] as const;
-      const [first, second] = [names[closed], names[1 - closed]!];
-      expect([onDisk(PATH), told()]).toEqual([["one", first[1]], [[second[0], ["one", second[1]]]]]);
+      expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "one"], []]);
     });
 
-    it("Keep mine in one while a stroke of the other is being written: what the person chose is in the file", async () => {
+    it("a stroke in one while the other is being written: both join, with no Keep mine to press", async () => {
       const { left, right } = await twoNames();
       left.stroke("a");
       await pass(1_500);
       right.stroke("b");
       await pass(1_500);
-      expect(told()).toEqual([[LINK, ["one", "b"]]]);
+      expect(told()).toEqual([]);
       const slow = gate();
       before = (command) => (command === "write_file" ? slow.promise : undefined);
       left.stroke("c");
       await pass(600);
       before = () => {};
-      const kept = drawingFiles.keep(LINK);
-      await pass(100);
       slow.open();
       await pass(1_500);
-      await kept;
-      expect([onDisk(PATH), told()]).toEqual([["one", "b"], []]);
+      expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "c", "one"], []]);
     });
 
     it.each([["by a link to the file, with another name", FILE_LINK, true], ["and the system does not tell where the names lead", LINK, false]])("a stroke of each at the same moment, %s: the same", async (_, name, isTold) => {
@@ -3022,7 +3017,13 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect(onDisk(PATH)).toEqual(["one"]);
       slow.open();
       await pass(1_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[name, ["one", "b"]]]]);
+      if (isTold) {
+        // The disk said one file: the second joins with the first.
+        expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "one"], []]);
+      } else {
+        // The disk does not tell: no join, and the person is asked.
+        expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "one"], [[name, ["one", "b"]]]]);
+      }
     });
 
     it.each([["in two folders", "/b/one.excalidraw", true], ["in one folder", "/a/two.excalidraw", true], ["in one folder, and the system does not tell where the names lead", "/a/two.excalidraw", false]])("two drawings with the same text are two, %s: a write that hangs does not hold the other one", async (_, other, isTold) => {
@@ -3040,7 +3041,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect([onDisk(PATH), onDisk(other), told()]).toEqual([["one", "a"], ["one", "b"], []]);
     });
 
-    it("the first write fails for good: the second one is saved, and the first is asked about", async () => {
+    it("the first write fails for good: the second one is saved, and the first joins with it on retry", async () => {
       const { left, right } = await twoNames();
       refused = '"a"';
       left.stroke("a");
@@ -3049,7 +3050,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect([onDisk(PATH), drawingFiles.isUnsaved(PATH)]).toEqual([["one", "b"], true]);
       refused = undefined;
       await pass(6_000);
-      expect([onDisk(PATH), told()]).toEqual([["one", "b"], [[PATH, ["one", "a"]]]]);
+      expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["a", "b", "one"], []]);
     });
 
     describe("the disk answers late, or never", () => {
@@ -3102,7 +3103,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         await pass(20);
         return { hold, result };
       }
-      it("the stroke waits for the assistant, and the person is asked", async () => {
+      it("the stroke waits for the assistant, and joins with what it wrote", async () => {
         const { right } = await twoNames();
         const { hold, result } = await generate(PATH);
         right.stroke("b");
@@ -3111,7 +3112,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         hold.open();
         await pass(1_500);
         expect(await result).toMatchObject({ ok: true });
-        expect([onDisk(PATH), told()]).toEqual([["one", "generated"], [[LINK, ["one", "b"]]]]);
+        expect([[...onDisk(PATH)!.sort()], told()]).toEqual([["b", "generated", "one"], []]);
         });
       it("the stroke is being written: the assistant adds to it", async () => {
         const { right } = await twoNames();
@@ -3143,16 +3144,16 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       }
       const names = [{ from: PATH, to: "/a/new.excalidraw" }, { from: LINK, to: "/l/new.excalidraw" }];
 
-      it("drawn before it: one is in the file, and the person is asked about the other, by its new name", async () => {
+      it("drawn before it: both are in the file under the new names, joined", async () => {
         const { left, right } = await twoNames();
         left.stroke("a");
         right.stroke("b");
         await pass(100);
         await rename(names);
-        expect([onDisk(PATH), onDisk("/a/new.excalidraw"), told()]).toEqual([null, ["one", "a"], [["/l/new.excalidraw", ["one", "b"]]]]);
+        expect([onDisk(PATH), [...onDisk("/a/new.excalidraw")!.sort()], told()]).toEqual([null, ["a", "b", "one"], []]);
         });
 
-      it("drawn while it runs: the same", async () => {
+      it("drawn while it runs: both are in the file under the new names, joined", async () => {
         const { left, right } = await twoNames();
         await rename(names, () => {
           for (const [page, id] of [[left, "a"], [right, "b"]] as const) {
@@ -3160,7 +3161,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
             page.tell();
           }
         });
-        expect([onDisk(PATH), onDisk("/a/new.excalidraw"), told()]).toEqual([null, ["one", "a"], [["/l/new.excalidraw", ["one", "b"]]]]);
+        expect([onDisk(PATH), [...onDisk("/a/new.excalidraw")!.sort()], told()]).toEqual([null, ["a", "b", "one"], []]);
         });
 
       it.each([["left", false], ["right", true]])("both names become one, and each pane had seen another text of the file: no stroke is lost, the last one from the %s", async (_, isRightLast) => {
@@ -3169,7 +3170,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         await pass(1_500);
         right.stroke("b");
         await pass(1_500);
-        expect([onDisk(PATH), told()]).toEqual([["one", "a"], [[LINK, ["one", "b"]]]]);
+        expect([onDisk(PATH), told()]).toEqual([["one", "a", "b"], []]);
         // The folder of the link itself goes away: its documents stay open by the other one.
         await rename([names[0]!, { from: LINK, to: "/a/new.excalidraw" }], () => {
           left.stroke("c");

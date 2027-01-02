@@ -27,10 +27,16 @@
 // app has from the other (drawing-join.ts), and the other canvas follows the save. While
 // a change is held or refused by the disk, both show that change.
 //
-// A link of the disk gives one file two names, and here each name is a file of its own
-// (MRK-363). Two writes that start from the same text, by two names, go one after the
-// other: the second one then finds the first, and asks the person, as with any other
-// program. They are not joined: only then does the queue ask if the two are one file.
+// A link of the disk gives one file two names (MRK-363, MRK-374, MRK-433). The
+// names are one file when the disk says so — `real` gives one real path, or the
+// disk itself says two names are one file — and then they are one drawing: a
+// write by one name joins with the text the other name wrote, a turn of the
+// host covers every name, and the canvases of the other names follow a write.
+// When the disk does not tell, or says two files, each name stays a file of its
+// own, as with any other program. A join needs the last text this app wrote by
+// another name, with the disk saying that name is this file, compared whole.
+// A hard link is not followed: only a link the disk resolves through `real` or
+// `sameFile` can join two names.
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -40,7 +46,7 @@ import * as m from "@markdraw/i18n";
 import { hasSameShapes, isRecord, isSameScene, joinDrawings } from "./drawing-join.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
-import { NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
+import { entryGoneText, isGoneError, NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
 
 const WRITE_DELAY_MS = 400;
 const RETRY_DELAY_MS = 400;
@@ -423,13 +429,26 @@ interface Relocation extends LeavingName {
 /** The host is writing a file, in place of the canvases. */
 interface Takeover {
   path: string;
-  /** The names of the file: `path`, and the one it has until a move to `path` ends. */
+  /** The names of the file: `path`, the one it has until a move to `path` ends, and
+   *  every other live name that the disk says is of this file. Until the disk
+   *  answers, `names` also holds every live name that may be of this file: a
+   *  write under such a name waits for the answer, and then only for this turn
+   *  when the answer says it is this file. */
   names: string[];
-  /** What the canvases showed when the host asked for the file, and what they saved
-   *  since. A canvas can read another text while the host waits: the one who asked did
-   *  not know it. */
-  known: string[];
+  /** What the canvases of each name showed when the host asked for the file,
+   *  and what they saved since (`landed` adds). A canvas can read another
+   *  text while the host waits: the one who asked did not know it, and
+   *  `compare` uses only this snapshot, for the names that stay. */
+  known: Map<string, string[]>;
   done: Promise<void>;
+  /** Resolves when `names` has been pruned to the names that are of this file. */
+  identityDone: Promise<void>;
+  /** Whether `names` has been pruned yet. */
+  namesSettled: boolean;
+  /** The changes `look` gave the host, with what they were then: only those,
+   *  unchanged, are dropped when the host writes. A stroke drawn after `look`
+   *  is saved after, joined with what the host wrote. */
+  included?: Map<Change, { order: number; scene: string }>;
 }
 
 /** What the host does with a file that it took over. */
@@ -475,6 +494,52 @@ export function createDrawingFiles(disk: {
   /** What the host wrote last in a file: a canvas that does not show it yet is not
    *  behind somebody else. */
   const hostWrote = new Map<string, string>();
+  /** The last text this app put on the disk, one for each name, newest last,
+   *  at most 8 names in all. A text found in a file is joined only when it is
+   *  the last text of another name of the same file (see `joinWithDisk`).
+   *  They stay when a name is closed, and go when no drawing is open and
+   *  nothing waits. */
+  const WRITTEN_LIMIT = 8;
+  const writtenByApp = new Map<string, string>();
+  /** Whether two names are of two files, as the disk last said. Kept only for
+   *  answers the disk gave (a real path, or `sameFile`); forgotten on any
+   *  rename or move, and when a name is closed, because a link can change. */
+  const identityCache = new Map<string, boolean>();
+  const identityKey = (a: string, b: string) => [a, b].sort().join("\0");
+  function forgetIdentities(path: string) {
+    for (const key of [...identityCache.keys()]) {
+      if (key.split("\0").includes(path)) identityCache.delete(key);
+    }
+  }
+  /** Forget answers about any name under `from` (and, after a move, `to`). */
+  function forgetIdentitiesUnder(from: string, to: string | null) {
+    for (const key of [...identityCache.keys()]) {
+      const [a, b] = key.split("\0");
+      if (isWithin(a!, from) || isWithin(b!, from) || (to !== null && (isWithin(a!, to) || isWithin(b!, to)))) identityCache.delete(key);
+    }
+  }
+  function rememberWritten(path: string, content: string) {
+    writtenByApp.delete(path);
+    writtenByApp.set(path, content);
+    while (writtenByApp.size > WRITTEN_LIMIT) {
+      const oldest = writtenByApp.keys().next().value;
+      if (oldest === undefined) break;
+      writtenByApp.delete(oldest);
+    }
+  }
+  /** Forget written texts when no drawing is open and nothing waits. */
+  function maybeForgetWritten() {
+    if (open.size === 0 && changes.size === 0 && running.size === 0 && takeovers.size === 0) writtenByApp.clear();
+  }
+  /** Every path that is live: a canvas, a change, or a write on its way. */
+  function livePaths(): string[] {
+    const paths = new Set<string>();
+    for (const file of open) paths.add(file.path);
+    for (const path of changes.keys()) paths.add(path);
+    for (const { path } of running) paths.add(path);
+    for (const takeover of takeovers) paths.add(takeover.path);
+    return [...paths];
+  }
   let lastOrder = 0;
   /** Questions that are open, or about to be: see `silence`. */
   let quiet = 0;
@@ -493,7 +558,7 @@ export function createDrawingFiles(disk: {
   const relocationOf = (path: string) =>
     [...relocations].find(({ from, to }) => isWithin(path, from) || (to !== null && isWithin(path, to)));
 
-  const takeoverOf = (path: string) => [...takeovers].find((takeover) => takeover.path === path);
+  const takeoverOf = (path: string) => [...takeovers].find((takeover) => takeover.names.includes(path));
 
   /** Ends with the last write of the files that `matches` accepts. */
   async function writesEnd(matches: (path: string) => boolean): Promise<void> {
@@ -511,6 +576,7 @@ export function createDrawingFiles(disk: {
     running.add(write);
     try {
       await work;
+      rememberWritten(path, content);
     } finally {
       running.delete(write);
     }
@@ -528,9 +594,15 @@ export function createDrawingFiles(disk: {
     return JSON.stringify({ type: "excalidraw", elements, appState: one.scene.appState, files: one.scene.files });
   }
 
-  /** Whether two names are of two files. When the disk does not tell, a link most often
-   *  goes to a folder, and the file has the same name in both. */
-  async function areTwoFiles(a: string, b: string): Promise<boolean> {
+  /** Whether two names are of two files, and whether the disk said so. When
+   *  the disk does not tell, a link most often goes to a folder, and the file
+   *  has the same name in both: that guess is not definitive, and a turn does
+   *  not claim the other name on it. */
+  async function areTwoFilesChecked(a: string, b: string): Promise<{ two: boolean; definitive: boolean }> {
+    if (a === b) return { two: false, definitive: true };
+    const key = identityKey(a, b);
+    const cached = identityCache.get(key);
+    if (cached !== undefined) return { two: cached, definitive: true };
     let real: (string | null)[] = [];
     const ask = async (path: string) => await disk.real?.(path).catch(() => null) ?? null;
     await endsInTime(Promise.all([ask(a), ask(b)]).then((found) => { real = found; }));
@@ -541,10 +613,50 @@ export function createDrawingFiles(disk: {
     const apart = disk.caseInsensitive ? one!.toLowerCase() !== two!.toLowerCase() : one !== two;
     // On Linux, an exFAT or SMB folder has one file behind such a pair: ask the disk,
     // and there only. What it does not answer keeps the two files of today.
-    if (!apart || !isTold || !disk.sameFile || one!.toLowerCase() !== two!.toLowerCase()) return apart;
+    if (!apart || !isTold || !disk.sameFile || one!.toLowerCase() !== two!.toLowerCase()) {
+      // Only an answer the disk gave is kept: without `real`, the names alone
+      // say nothing about a link.
+      if (isTold) identityCache.set(key, apart);
+      return { two: apart, definitive: isTold };
+    }
     let oneFile = false;
-    await endsInTime(disk.sameFile(one!, two!).then((found) => { oneFile = found; }, () => {}));
-    return !oneFile;
+    let answered = false;
+    let errored = false;
+    await endsInTime(disk.sameFile(one!, two!).then((found) => { oneFile = found; answered = true; }, () => { errored = true; }));
+    // An error is an answer that these are two files, kept while the names
+    // are open; a timeout keeps nothing, and asks again.
+    if (answered || errored) identityCache.set(key, !oneFile);
+    return { two: !oneFile, definitive: answered || errored };
+  }
+
+  async function areTwoFiles(a: string, b: string): Promise<boolean> {
+    return (await areTwoFilesChecked(a, b)).two;
+  }
+
+  /** Starts pruning `takeover.names` to the names the disk says are of the
+   *  file, keeping the relocation counterpart without asking. Resolves in the
+   *  time of one question to the disk. */
+  function resolveNames(takeover: Takeover, always: readonly string[]): Promise<void> {
+    const candidates = takeover.names.filter((name) => name !== takeover.path && !always.includes(name));
+    const before = new Set(takeover.names);
+    // Asked again for each turn: a link can lead to another file by now, and the
+    // host drops the changes of every name of its file.
+    forgetIdentities(takeover.path);
+    return (async () => {
+      const kept = await Promise.all(candidates.map(async (name) => {
+        const { two, definitive } = await areTwoFilesChecked(takeover.path, name);
+        return [name, definitive && !two] as const;
+      }));
+      takeover.names = [takeover.path, ...always, ...kept.filter(([, isOne]) => isOne).map(([name]) => name)];
+      takeover.namesSettled = true;
+      // A name let go is of another file: what waited for it is done. Give
+      // its change back, and let its canvases look again.
+      for (const name of before) {
+        if (takeover.names.includes(name)) continue;
+        if (changes.has(name)) handBack(name);
+        for (const file of canvasesOf(name)) void follow(file);
+      }
+    })();
   }
 
   /** `read` gives the text of `path`, and `writer` is about to write over it. While
@@ -587,6 +699,7 @@ export function createDrawingFiles(disk: {
     if (!isCurrent(change)) return;
     changes.delete(change.path);
     publish();
+    maybeForgetWritten();
   }
 
   /** Forgets a change that did not reach the file: told again, it is one again. */
@@ -636,6 +749,31 @@ export function createDrawingFiles(disk: {
       telling = false;
       tell();
     });
+  }
+
+  /** When a write would be held because the file has the last text this app
+   *  wrote by another name of the same file, join the change with that text,
+   *  from the text the change was drawn over, and write the joined one. The
+   *  name must be another one, the disk must say it is of this file, and the
+   *  text is compared whole. Only the newest text of the file counts, by any
+   *  of its names: an older one was put back by another program (a checkout),
+   *  and what it does not have was not erased by a person here. A copy of one
+   *  drawing over another is not this file. A text of another program stays a
+   *  question, and so does one that the disk does not tell about. */
+  async function joinWithDisk(change: Change, found: FileOnDisk): Promise<boolean> {
+    if ("error" in found || change.over.seen === undefined) return false;
+    for (const [name, text] of [...writtenByApp].reverse()) {
+      const { two, definitive } = await areTwoFilesChecked(change.path, name);
+      if (definitive && two) continue;
+      if (!definitive || name === change.path || text !== found.raw) return false;
+      const joined = joinDrawings(change.over.seen, change.scene, found.raw);
+      change.scene = joined.scene;
+      // `verdictOf` may already have cached the unjoined content.
+      change.content = undefined;
+      setBase(change, found.raw);
+      return true;
+    }
+    return false;
   }
 
   /** What to do with a change when the file has `found`. */
@@ -689,6 +827,18 @@ export function createDrawingFiles(disk: {
     share(change.path);
   }
 
+  /** The canvases of the other names of a file follow a write, as the
+   *  second canvas of one name does. Only names the disk says are of the
+   *  file: `follow` itself leaves a canvas with a change of its own. */
+  async function followSiblings(path: string): Promise<void> {
+    const seen = new Set<string>();
+    for (const file of [...open]) {
+      if (file.path === path || seen.has(file.path)) continue;
+      seen.add(file.path);
+      if (!(await areTwoFiles(path, file.path))) void follow(file);
+    }
+  }
+
   /** The file has `content` now, with `scene`, for every canvas that knew the text it replaced;
    *  for all of them when the person chose it. */
   function landed(change: Change, content: string, scene: string) {
@@ -696,7 +846,13 @@ export function createDrawingFiles(disk: {
     drawnHere.add(change.path);
     hostTried.delete(change.path);
     hostWrote.delete(change.path);
-    for (const { known, names } of takeovers) if (names.includes(change.path)) known.push(content);
+    for (const { known, names } of takeovers) {
+      if (names.includes(change.path)) {
+        const list = known.get(change.path) ?? [];
+        list.push(content);
+        known.set(change.path, list);
+      }
+    }
     const before = change.over.seen;
     for (const file of canvasesOf(change.path)) {
       for (const board of file.boards) if (change.chosen || before === undefined || board.seen === before) board.seen = content;
@@ -712,6 +868,7 @@ export function createDrawingFiles(disk: {
     change.chosen = false;
     if (change.held) publish();
     change.held = false;
+    void followSiblings(change.path);
   }
 
   async function write(change: Change) {
@@ -741,8 +898,10 @@ export function createDrawingFiles(disk: {
             return tryLater(change);
           }
           const verdict = verdictOf(change, found);
-          if (verdict === "hold") return hold(change);
-          if (verdict === "same") {
+          if (verdict === "hold") {
+            // Another name of the same file wrote this text: join with it.
+            if (!(await joinWithDisk(change, found))) return hold(change);
+          } else if (verdict === "same") {
             change.dirty = false;
             landed(change, contentOf(change), change.scene);
             return forget(change);
@@ -810,10 +969,24 @@ export function createDrawingFiles(disk: {
   }
 
   /** Ends when nobody else acts on the file: no rename, move or delete, and no write
-   *  of the host. */
+   *  of the host. A turn whose names are not settled yet is waited for only
+   *  until the disk answers which names are of the file: a name that is of
+   *  another file is let go then, and a name of this file waits for the turn. */
   async function released(change: Change): Promise<void> {
-    const other = () => relocationOf(change.path) ?? takeoverOf(change.path);
-    for (let action = other(); action; action = other()) await action.done;
+    for (;;) {
+      const relocation = relocationOf(change.path);
+      if (relocation) {
+        await relocation.done;
+        continue;
+      }
+      const takeover = takeoverOf(change.path);
+      if (!takeover) return;
+      if (!takeover.namesSettled) {
+        await takeover.identityDone;
+        continue;
+      }
+      await takeover.done;
+    }
   }
 
   /** Like `writeNow`, but a file on its way to another name is written there, and
@@ -873,6 +1046,22 @@ export function createDrawingFiles(disk: {
     for (const file of open) {
       // A change that was being written can be over after the look.
       if (matches(file.path)) void Promise.resolve(looks.get(file.path)).then(() => follow(file));
+    }
+    // A watcher names the file by one spelling: the canvases of the other
+    // names of the same file follow it too.
+    const named = [...changes.keys(), ...[...open].map((file) => file.path)].filter(matches);
+    if (named.length > 0) {
+      void (async () => {
+        for (const file of [...open]) {
+          if (matches(file.path)) continue;
+          for (const name of named) {
+            if (!(await areTwoFiles(name, file.path))) {
+              void follow(file);
+              break;
+            }
+          }
+        }
+      })();
     }
   }
 
@@ -1007,24 +1196,49 @@ export function createDrawingFiles(disk: {
    *  has a change: "held" then, and they choose. Without a change, only a host that
    *  `replaces` the drawing loses a text that a canvas does not show, or did not when
    *  the host asked: "unseen", and the canvases read it, so a second call goes on. */
-  function compare({ known, path }: Takeover, raw: string, replaces: boolean): "ours" | "held" | "unseen" {
-    if (hostWrote.get(path) !== raw) hostWrote.delete(path);
-    const change = changes.get(path);
-    if (change) {
-      learn(change, raw);
-      if (!change.chosen && verdictOf(change, { raw, text: raw }) === "hold") {
-        hold(change);
-        return "held";
+  async function compare(takeover: Takeover, raw: string, replaces: boolean): Promise<"ours" | "held" | "unseen"> {
+    for (const name of takeover.names) if (hostWrote.get(name) !== raw) hostWrote.delete(name);
+    const found = takeover.names.map((name) => changes.get(name)).filter((change): change is Change => change !== undefined);
+    if (found.length > 0) {
+      let held = false;
+      for (const change of found) {
+        learn(change, raw);
+        if (!change.chosen && verdictOf(change, { raw, text: raw }) === "hold") {
+          // Another name wrote this text: join as in a save, in place of
+          // the answer "held" (E9).
+          if (!(await joinWithDisk(change, { raw, text: raw }))) {
+            hold(change);
+            held = true;
+          }
+        }
+        // The file has the old text again: if the host fails, the change is saved.
+        if (change.held) change.dirty = true;
       }
-      // The file has the old text again: if the host fails, the change is saved.
-      if (change.held) change.dirty = true;
-      return "ours";
+      return held ? "held" : "ours";
     }
-    if (!replaces || hostWrote.has(path) || hostTried.get(path)?.startsWith(raw)) return "ours";
-    const behind = canvasesOf(path).filter(({ board }) => isBehind(board.seen, raw));
+    if (!replaces || takeover.names.some((name) => hostWrote.has(name) || hostTried.get(name)?.startsWith(raw))) return "ours";
+    const behind = takeover.names.flatMap((name) => canvasesOf(name)).filter(({ board }) => isBehind(board.seen, raw));
     for (const file of behind) file.reload();
+    // Only what the canvases showed when the turn was asked, and what they
+    // saved since: a text read in between is not known to the host.
+    const known = takeover.names.flatMap((name) => takeover.known.get(name) ?? []);
     const isNew = known.length > 0 && !known.some((text) => isSameDrawing(text, raw));
     return isNew || behind.length > 0 ? "unseen" : "ours";
+  }
+
+  /** The unsaved text of every name of a turn, joined when more than one
+   *  name has a change. Starts from the text the file has, joins each change
+   *  over it, and puts the result into that text, so what the file has
+   *  besides what the pages told (MRK-294) is kept. */
+  function unsavedOf(takeover: Takeover, raw: string | null): string | undefined {
+    const found = takeover.names.map((name) => changes.get(name)).filter((change): change is Change => change !== undefined);
+    if (found.length === 0) return undefined;
+    if (found.length === 1) return contentOf(found[0]!);
+    let text = raw ?? found[0]!.over.seen ?? contentOf(found[0]!);
+    for (const change of found) {
+      text = joinDrawings(change.over.seen ?? text, change.scene, text).scene;
+    }
+    return raw !== null && disk.into ? disk.into(raw, text) : text;
   }
 
   const isUntried = ({ dirty, failed, held, tried, waits, writing }: Change) =>
@@ -1117,10 +1331,12 @@ export function createDrawingFiles(disk: {
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
       },
-      isTaken: () => takeoverOf(file.path) !== undefined,
+      // Only the host's own name, or a name the disk has settled: a "maybe"
+      // says nothing about another file yet.
+      isTaken: () => [...takeovers].some((takeover) => takeover.path === file.path || (takeover.namesSettled && takeover.names.includes(file.path))),
       discard() {
         const change = changes.get(file.path);
-        if (!change || takeoverOf(file.path)) return;
+        if (!change || [...takeovers].some((takeover) => takeover.path === file.path || (takeover.namesSettled && takeover.names.includes(file.path)))) return;
         clearTimeout(change.timer);
         if (change.failed || change.held) change.dirty = false;
         else drop(change);
@@ -1129,6 +1345,10 @@ export function createDrawingFiles(disk: {
         if (!open.delete(file)) return;
         const change = changes.get(file.path);
         if (change && !change.waits) void saveAgain(change);
+        // The answers about this name go, also with a change on its way: the
+        // write re-asks the disk. What was written stays, for the other name.
+        forgetIdentities(file.path);
+        maybeForgetWritten();
       },
     };
   }
@@ -1164,9 +1384,12 @@ export function createDrawingFiles(disk: {
     const affected = () => [...changes.values()].filter(({ path }) => nameOf(path));
     const isTouched = (path: string) => nameOf(path) !== undefined || names.some(({ to }) => to !== null && isWithin(path, to));
     // Only the ones from before: a later one waits for this relocation.
-    const taken = [...takeovers].filter(({ path }) => isTouched(path));
+    const taken = [...takeovers].filter(({ names }) => names.some((name) => isTouched(name)));
     const written = async () => {
-      await Promise.all(taken.map(({ done }) => done));
+      // A turn not settled yet waits only until the disk answers which names
+      // are of its file; a name of another file is let go.
+      await Promise.all(taken.map((takeover) => takeover.identityDone));
+      await Promise.all(taken.filter((takeover) => takeover.names.some((name) => isTouched(name))).map(({ done }) => done));
       await Promise.all(affected().map(writeNow));
       await writesEnd(isTouched);
     };
@@ -1208,9 +1431,18 @@ export function createDrawingFiles(disk: {
         if (name.to === null) open.delete(file);
         else file.path = name.to + file.path.slice(name.from.length);
       }
+      // What was written under the old names, in the order it was written.
+      const texts = [...writtenByApp];
+      writtenByApp.clear();
+      for (const [path, content] of texts) {
+        const name = nameOf(path);
+        if (!name) rememberWritten(path, content);
+        else if (name.to !== null) rememberWritten(name.to + path.slice(name.from.length), content);
+      }
       return result;
     } finally {
       for (const relocation of own) relocations.delete(relocation);
+      for (const { from, to } of names) forgetIdentitiesUnder(from, to);
       const kept = [...changes.values()].filter(({ path }) => isTouched(path));
       for (const change of kept) void writeNow(change);
       finish();
@@ -1247,19 +1479,37 @@ export function createDrawingFiles(disk: {
   function takeOver(path: string): HostTakeover {
     // Only the ones from before: a later one waits for this one.
     const move = relocationOf(path);
-    const earlier = [...[...takeovers].filter((other) => other.path === path), move];
-    const names = move?.to && isWithin(path, move.to) ? [path, move.from + path.slice(move.to.length)] : [path];
-    const known = [...open].flatMap(({ path: name, board: { seen } }) => names.includes(name) && seen !== undefined ? [seen] : []);
+    const earlier = [...takeovers, move];
+    const always = move?.to && isWithin(path, move.to) ? [move.from + path.slice(move.to.length)] : [];
+    const names = [path, ...always, ...livePaths().filter((name) => name !== path && !always.includes(name))];
+    const known = new Map<string, string[]>();
+    for (const { path: name, board: { seen } } of open) {
+      if (seen === undefined) continue;
+      const list = known.get(name) ?? [];
+      list.push(seen);
+      known.set(name, list);
+    }
     let finish = () => {};
-    const takeover: Takeover = { path, names, known, done: new Promise((resolve) => { finish = resolve; }) };
+    const takeover: Takeover = {
+      path, names, known, done: new Promise((resolve) => { finish = resolve; }), identityDone: Promise.resolve(), namesSettled: false,
+    };
+    takeover.identityDone = resolveNames(takeover, always);
     const before = async () => {
-      await Promise.all(earlier.map((other) => other?.done));
-      await writesEnd((other) => other === path);
+      await takeover.identityDone;
+      // Wait for the answer about the names first, then only for the earlier
+      // turns of this file: a long turn on another file must not refuse this
+      // one. `earlier` was taken before this turn was added.
+      const earlierTurns = earlier.filter((other): other is Takeover => other !== undefined && "names" in other);
+      await Promise.all(earlierTurns.map((other) => other.identityDone));
+      const overlapping = earlier.filter((other) => other !== undefined && (other === move || ("names" in other && other.names.some((name) => takeover.names.includes(name)))));
+      await Promise.all(overlapping.map((other) => other?.done));
+      await writesEnd((other) => takeover.names.includes(other));
     };
     takeovers.add(takeover);
     return {
       ready: endsInTime(before()),
       async look(read, replaces) {
+        await takeover.identityDone;
         let raw: string | null = null;
         const work = takeText(takeover, path, read, (text) => text).then((text) => {
           raw = text;
@@ -1267,20 +1517,53 @@ export function createDrawingFiles(disk: {
           if (!takeovers.has(takeover)) leaveText(takeover);
         });
         if (!(await endsInTime(work))) return "silent";
-        const found = raw === null ? "ours" : compare(takeover, raw, replaces);
-        return found === "ours" ? { text: unsaved(path) ?? raw, isMissing: raw === null } : found;
+        const found = raw === null ? "ours" : await compare(takeover, raw, replaces);
+        if (found === "ours") {
+          takeover.included = new Map(takeover.names.flatMap((name) => {
+            const change = changes.get(name);
+            return change ? [[change, { order: change.order, scene: change.scene }] as const] : [];
+          }));
+          return { text: unsavedOf(takeover, raw) ?? raw, isMissing: raw === null };
+        }
+        return found;
       },
       end({ wrote, tried }) {
-        if (!takeovers.delete(takeover)) return;
-        leaveText(takeover);
-        if (wrote) {
-          replaced(path);
-          if (tried !== undefined) hostWrote.set(path, tried);
-        } else {
-          if (tried !== undefined) hostTried.set(path, tried);
-          handBack(path);
-        }
-        finish();
+        if (!takeovers.has(takeover)) return;
+        // At once when the names are settled, as before. Only a turn ended
+        // before the disk answered waits for that answer, so a change under
+        // another file is never dropped as if it were this one.
+        const apply = () => {
+          if (!takeovers.delete(takeover)) return;
+          leaveText(takeover);
+          if (wrote) {
+            // By this name only: to a change under another one it is the text of another name.
+            if (tried !== undefined) rememberWritten(path, tried);
+            for (const name of takeover.names) {
+              if (tried !== undefined) hostWrote.set(name, tried);
+              const change = changes.get(name);
+              const seen = change ? takeover.included?.get(change) : undefined;
+              if (!change || name === path || (seen && seen.order === change.order && seen.scene === change.scene)) {
+                replaced(name);
+              } else if (change) {
+                // Drawn after `look`, so the host did not write it: save it
+                // after, joined with what the host wrote.
+                handBack(name);
+              }
+            }
+            // The canvases of the other names follow the host's write.
+            for (const name of takeover.names) {
+              if (name === path) continue;
+              hostWrote.delete(name);
+              for (const file of canvasesOf(name)) void follow(file);
+            }
+          } else {
+            if (tried !== undefined) for (const name of takeover.names) hostTried.set(name, tried);
+            for (const name of takeover.names) handBack(name);
+          }
+          finish();
+        };
+        if (takeover.namesSettled) apply();
+        else void takeover.identityDone.then(apply);
       },
     };
   }
@@ -1296,23 +1579,33 @@ export function createDrawingFiles(disk: {
    *  Unlike `takeOver` this turn composes nothing: what the canvases hold
    *  waits for it and is written after, as today. */
   async function holdQuiet(path: string): Promise<{ end: () => void } | undefined> {
-    for (;;) {
-      const running = [...takeovers].filter((other) => other.path === path);
-      if (running.length === 0) break; // the check and the take below have no await between them
-      if (!(await endsInTime(Promise.all(running.map((other) => other.done))))) return undefined;
-    }
+    // Take the turn at once, with every live name as a maybe: writes under a
+    // name that may be this file wait for the disk's answer, and only then
+    // for the turns already running on this file. The earlier turns are
+    // taken before this one is added, so two calls at once do not wait for
+    // each other: each waits only for the ones that were there before it.
+    const earlier = [...takeovers];
     let finish = () => {};
-    const hold: Takeover = { path, names: [path], known: [], done: new Promise<void>((resolve) => { finish = resolve; }) };
-    takeovers.add(hold);
-    let ended = false;
-    return {
-      end: () => {
-        if (ended) return;
-        ended = true;
-        takeovers.delete(hold);
-        finish();
-      },
+    const hold: Takeover = {
+      path, names: [path, ...livePaths().filter((name) => name !== path)], known: new Map(),
+      done: new Promise<void>((resolve) => { finish = resolve; }), identityDone: Promise.resolve(), namesSettled: false,
     };
+    hold.identityDone = resolveNames(hold, []);
+    takeovers.add(hold);
+    await hold.identityDone;
+    await Promise.all(earlier.map((other) => other.identityDone));
+    const blockers = earlier.filter((other) => other.names.some((name) => hold.names.includes(name)));
+    const end = () => {
+      if (!takeovers.delete(hold)) return;
+      // A write that was reading the file when the turn began gave up for it.
+      for (const name of hold.names) handBack(name);
+      finish();
+    };
+    if (blockers.length > 0 && !(await endsInTime(Promise.all(blockers.map((other) => other.done))))) {
+      end();
+      return undefined;
+    }
+    return { end };
   }
 
   /** Every change that is not on the disk: it waits, is being written, was refused
@@ -1511,6 +1804,7 @@ export function withOpenDrawings(deps: {
   const { folder } = deps;
   const reasonOf = (error: unknown, { name }: FSEntry): string | null => {
     if (error instanceof DrawingBusyError) return error.hasOther ? m.tree_still_busy() : m.save_failed_no_answer();
+    if (isGoneError(error)) return entryGoneText(name);
     // What the app itself refuses, as a folder dropped on itself, is no news. The disk
     // refuses that one when the folder is dropped by another open folder.
     if (typeof error !== "string" || error === "cannot move a folder into itself") return null;

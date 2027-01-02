@@ -211,6 +211,7 @@
   "tree_name_too_long": "“{name}” es demasiado largo. Escribe un nombre más corto.",
   "tree_name_denied": "El sistema no permitió “{name}” aquí. Revisa los permisos de la carpeta.",
   "tree_name_failed": "No se pudo guardar “{name}”. Revisa el disco e inténtalo de nuevo.",
+  "entry_gone": "“{name}” ya no está en su lugar, o es otro archivo. No se cambió nada.",
   "tree_move_failed": "No se pudo mover “{name}”.",
   "tree_delete_failed": "No se pudo eliminar “{name}”.",
   "tree_exists_there": "“{name}” ya existe allí.",
@@ -1122,5 +1123,6 @@
   "crash_recovery_message": "\"{name}\" perdió su nombre en un cierre inesperado durante un guardado. Las dos versiones siguen aquí.",
   "crash_recovery_recover": "Recuperar",
   "crash_recovery_not_now": "Ahora no",
-  "crash_recovery_failed": "No se pudo recuperar “{name}”: {error}"
+  "crash_recovery_failed": "No se pudo recuperar “{name}”: {error}",
+  "window_controls": "Ventana"
 }

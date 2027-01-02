@@ -81,7 +81,6 @@ describe("bugbash ST8/ST9 skills descriptions", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST9 app defect: descriptions render as plain text, so '**MANDATORY**' style source markdown reaches the user verbatim",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

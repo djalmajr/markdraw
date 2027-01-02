@@ -213,6 +213,7 @@ describe.each(USES)("the name field of a $what", (use) => {
     ["no permission", "Permission denied (os error 13)", "The system did not allow “x.md” here. Check the permissions of the folder."],
     ["too long", "File name too long (os error 36)", "“x.md” is too long. Type a shorter name."],
     ["refused by the system", "Argumento inválido (os error 22)", "The system does not accept the name “x.md”. Type another name."],
+    ["gone", "The file was renamed, moved or deleted before it was saved", "“x.md” is no longer in its place, or is a different file. Nothing was changed."],
     ["another failure", "No space left on device (os error 28)", "“x.md” could not be saved. Check the disk and try again."],
   ])("disk, %s: stays open with the text, the focus and the reason", async (_what, message, expected) => {
     shell.host.answer = errors(message);
