@@ -74,9 +74,16 @@ pub(crate) fn list_at(folder: &std::path::Path) -> Result<Vec<String>, String> {
         Ok(found) if !found.is_dir() => return Err(NOT_FOLDER.to_owned()),
         Ok(_) => {}
     }
+    let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
+    chats_among(entries.map(|entry| entry.map(|entry| entry.file_name()))).map_err(|e| e.to_string())
+}
+
+fn chats_among(
+    files: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
+) -> std::io::Result<Vec<String>> {
     let mut names = vec![];
-    for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
-        let file = entry.map_err(|e| e.to_string())?.file_name();
+    for file in files {
+        let file = file?;
         let name = file.to_str().and_then(|file| file.strip_suffix(SUFFIX));
         names.extend(name.filter(|name| name_ok(name)).map(str::to_owned));
     }
@@ -229,10 +236,10 @@ pub(crate) async fn set_aside_at(
             }
             for n in 1u32.. {
                 let aside = folder.join(format!("{name}{SET_ASIDE}{n}{SUFFIX}"));
-                // The first free one, never over another: `rename` would
-                // silently replace what is there.
-                if fs::symlink_metadata(&aside).is_err() {
-                    return fs::rename(&path, &aside).map_err(|e| e.to_string());
+                // The first free one, never over another.
+                match crate::safe_write::rename_new(&path, &aside) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    answer => return answer.map_err(|e| e.to_string()),
                 }
             }
             // The number ran out: no name to give.
@@ -446,6 +453,33 @@ mod tests {
     }
 
     // ---- F1: chats_read ----
+
+    #[test]
+    fn a_listing_that_stops_in_the_middle_is_an_error() {
+        let found = |name: &str| Ok(name.into());
+        let all = chats_among([found("index.json"), found("chat-a.json")].into_iter());
+        assert_eq!(all.unwrap(), ["chat-a", "index"]);
+        let stopped = std::io::Error::other("the disk went away");
+        let error = chats_among([found("chat-a.json"), Err(stopped), found("index.json")].into_iter());
+        assert_eq!(error.unwrap_err().to_string(), "the disk went away");
+    }
+
+    /// The system refuses the listing itself.
+    #[test]
+    #[cfg(unix)]
+    fn a_folder_that_cannot_be_listed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let folder = folder_of(dir.path());
+        write(&folder, "index", "text").unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+        let is_refused = fs::read_dir(&folder).is_err();
+        let listed = list_at(&folder);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root is refused nothing.
+        assert!(listed.is_err() || !is_refused, "{listed:?}");
+        assert_eq!(list_at(&folder).unwrap(), ["index"]);
+    }
 
     #[test]
     fn no_folder_yet_is_an_empty_answer_and_a_read_creates_nothing() {
