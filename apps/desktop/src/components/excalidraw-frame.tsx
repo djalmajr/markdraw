@@ -144,6 +144,32 @@ function Frame(props: Record<string, unknown> & { name: string; src: string }): 
     else el.setAttribute(name, String(value));
   };
 
+  // The z-frame drops a value that it gets after it answered the page and before the page is
+  // ready: a file that took longer to read than the page to load was a blank canvas
+  // (MRK-449). What came in that moment is given again when the page is ready.
+  let opening: "waiting" | "answered" | "ready" = "waiting";
+  const late = new Set<string>();
+  const answered = () => {
+    if (opening === "waiting") opening = "answered";
+  };
+  const hello = ({ data, source }: MessageEvent) => {
+    const page = el.querySelector("iframe")?.contentWindow;
+    if (page && source === page && (data as { type?: unknown } | null)?.type === "__CHILD_HELLO__") answered();
+  };
+  window.addEventListener("message", hello);
+  // It answers the load too. The event of the iframe does not bubble.
+  el.addEventListener("load", answered, true);
+  el.addEventListener("ready", () => {
+    opening = "ready";
+    for (const key of late) give(key, (el as unknown as Record<string, unknown>)[key]);
+    late.clear();
+  });
+  onCleanup(() => window.removeEventListener("message", hello));
+  const give = (key: string, value: unknown) => {
+    if (opening === "answered") late.add(key);
+    (el as unknown as Record<string, unknown>)[key] = value;
+  };
+
   // Set `sandbox`/`pathname` BEFORE `src`: the z-frame builds the iframe when
   // `src` lands (reading `pathname` to form the final URL), so setting them
   // afterwards forces a wasteful iframe recreation on mount. Render effects
@@ -178,7 +204,7 @@ function Frame(props: Record<string, unknown> & { name: string; src: string }): 
     (entries) => {
       for (const [key, value] of entries) {
         if (RESERVED.has(key) || isEventKey(key)) continue;
-        (el as unknown as Record<string, unknown>)[key] = value;
+        give(key, value);
       }
     },
   );

@@ -361,6 +361,91 @@ function frame(onEdit?: () => void) {
   return { apis, dispose, guest, message: () => host.querySelector(".media-message")?.textContent ?? null, setPath, setSuppressed, setToken, shapes: () => guest().drawingData?.elements.map(({ id }) => id) };
 }
 
+// The z-frame answers the hello of the page, or its load, with what it has then, and drops
+// what it gets until the page is ready.
+describe("a file that is read while the page of the drawing opens (MRK-449)", () => {
+  // The z-frame is the real one, and answers to it.
+  const PAGE = { postMessage: () => {} } as unknown as Window;
+  /** What the page gets, and the moments of its opening. The read ends with `read`. */
+  async function opening() {
+    const reading = Promise.withResolvers<void>();
+    before = (command) => (command === "read_file" ? reading.promise : undefined);
+    const t = frame();
+    await pass();
+    const page = t.guest();
+    const iframe = page.querySelector("iframe")!;
+    Object.defineProperty(iframe, "contentWindow", { configurable: true, get: () => PAGE });
+    // happy-dom asks for it at each event, and the z-frame makes a function of any name.
+    Object.defineProperty(page, "onready", { value: undefined });
+    const sent: (string[] | undefined)[] = [];
+    let now: Guest["drawingData"];
+    Object.defineProperty(page, "drawingData", {
+      configurable: true, get: () => now,
+      set: (next: Guest["drawingData"]) => { now = next; sent.push(next?.elements.map(({ id }) => id)); },
+    });
+    return {
+      t, sent,
+      hello: (source = PAGE) => window.dispatchEvent(new MessageEvent("message", { data: { type: "__CHILD_HELLO__" }, source })),
+      load: () => iframe.dispatchEvent(new Event("load")),
+      ready: () => page.dispatchEvent(new CustomEvent("ready")),
+      read: async () => { reading.resolve(); await pass(); },
+    };
+  }
+
+  for (const moment of ["hello", "load"] as const) {
+    it(`after the ${moment}: it is given again when the page is ready`, async () => {
+      const page = await opening();
+      page[moment]();
+      await page.read();
+      expect(page.sent).toEqual([["one"]]);
+      page.ready();
+      expect(page.sent).toEqual([["one"], ["one"]]);
+      page.ready();
+      expect(page.sent).toHaveLength(2);
+    });
+  }
+
+  it("before the hello: it is in the answer, and is given once", async () => {
+    const page = await opening();
+    await page.read();
+    page.hello();
+    page.load();
+    page.ready();
+    expect(page.sent).toEqual([["one"]]);
+  });
+
+  it("after the page is ready: once", async () => {
+    const page = await opening();
+    page.hello();
+    page.ready();
+    await page.read();
+    page.ready();
+    expect(page.sent).toEqual([["one"]]);
+  });
+
+  it("the hello of another page is not the one of this drawing", async () => {
+    const page = await opening();
+    page.hello({ postMessage: () => {} } as unknown as Window);
+    await page.read();
+    page.hello();
+    page.ready();
+    expect(page.sent).toEqual([["one"]]);
+  });
+
+  it("two scenes in that moment: the page gets the last one", async () => {
+    const page = await opening();
+    page.hello();
+    await page.read();
+    disk.set("/a/one.excalidraw", text("one", "b"));
+    page.t.setToken(1);
+    await pass();
+    const before = page.sent.length;
+    expect(page.sent.at(-1)).toEqual(["one", "b"]);
+    page.ready();
+    expect(page.sent.slice(before)).toEqual([["one", "b"]]);
+  });
+});
+
 describe("a read that ends late", () => {
   it("does not reach the drawing that took its place", async () => {
     const late = gate();
