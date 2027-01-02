@@ -129,6 +129,20 @@ describe("edits, and what comes back unsent (MRK-238)", () => {
       tokens: word("1"),
     });
   });
+
+  it("keeps every part, in order, as the text was joined from (MRK-258)", () => {
+    const joined = joinDrafts(draft("/fix a\n\nb"), draft("other"));
+    expect(joined.text).toBe("/fix a\n\nb\n\nother");
+    expect(joined.parts).toEqual(["/fix a\n\nb", "other"]);
+    // A part that is itself joined keeps its parts, ahead of the new one.
+    expect(joinDrafts(joined, draft("last")).parts).toEqual(["/fix a\n\nb", "other", "last"]);
+    expect(joinDrafts(draft("first"), joined).parts).toEqual(["first", "/fix a\n\nb", "other"]);
+    // A lone part needs no mark.
+    expect(joinDrafts(draft("a"), draft("  ")).parts).toBeUndefined();
+    expect(joinDrafts(draft(""), draft("b")).parts).toBeUndefined();
+    // An empty side keeps the parts of the other.
+    expect(joinDrafts(joined, draft("  ")).parts).toEqual(["/fix a\n\nb", "other"]);
+  });
 });
 
 describe("the app-level draft registry (install/get/reset)", () => {
