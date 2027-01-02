@@ -29,6 +29,10 @@ const test = base.extend<{ wsRoot: string }>({
       writeFileSync(join(root, "foto.png"), picture(40));
       writeFileSync(join(root, "doc.md"), "# Doc\n\n![foto](foto.png)\n\nText.\n");
       writeFileSync(join(root, "doc.adoc"), "= Doc\n\nimage::foto.png[foto]\n\nText.\n");
+      // The images are beside the folder of the document (MRK-446).
+      for (const folder of ["docs", "imgs"]) mkdirSync(join(root, folder));
+      writeFileSync(join(root, "imgs", "beside.png"), picture(60));
+      writeFileSync(join(root, "docs", "side.adoc"), "= Side\n:imagesdir: {docdir}/../imgs\n\nimage::beside.png[beside]\n\nText.\n");
       await app.clearState();
       await tauri.evalJs(
         `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
@@ -104,6 +108,27 @@ describe("image dragged from the preview to the editor (MRK-436)", () => {
       const text = String(await editorText(tauri));
       expect(text).not.toContain("asset:");
       expect(text).not.toContain("blob:");
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: an image beside the folder of the AsciiDoc document shows, and is dropped as it is written",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("navigation").getByText("docs").tap();
+      await openInEditAndPreview(screen, tauri, "side.adoc");
+      await expect
+        .poll(
+          () => tauri.evalJs(`(() => document.querySelector('[data-pane-index="0"] article.doc-body img')?.naturalWidth ?? 0)()`),
+          { timeout: 20_000 },
+        )
+        .toBe(60);
+      await dragPreviewImageToEditor(tauri);
+      // The one of the document, and the one that came with the drag.
+      await expect
+        .poll(async () => String(await editorText(tauri)).split("image::beside.png[beside]").length - 1, { timeout: 10_000 })
+        .toBe(2);
     },
   );
 });

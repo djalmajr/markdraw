@@ -482,6 +482,38 @@ describe("second round: what the macros lost", () => {
     expect(await hrefs("include::p.adoc[]", "doc.adoc", { "p.adoc": "See <<a--b.adoc,Go>>." })).toEqual([["a--b.html", "Go"]]);
   });
 
+  // The document is `a/b/doc.adoc`: the address is from `a/b`, as the other ones are.
+  for (const [header, target, expected] of [
+    [":imagesdir: {docdir}/../imgs", "a.png", "../imgs/a.png"],
+    ["", "{docdir}/../imgs/a.png", "../imgs/a.png"],
+    [":imagesdir: ../imgs", "a.png", "../imgs/a.png"],
+    [":imagesdir: {docdir}/../../imgs", "a.png", "../../imgs/a.png"],
+    ["", "{docdir}/../../imgs/a.png", "../../imgs/a.png"],
+    [":imagesdir: {docdir}/..", "a.png", "../a.png"],
+    [":imagesdir: {docdir}/imgs", "../a.png", "a.png"],
+    [":imagesdir: {docdir}/imgs", "../../a.png", "../a.png"],
+    [":imagesdir: {docdir}/x/../imgs", "a.png", "imgs/a.png"],
+    [":imagesdir: {docdir}", "a.png", "a.png"],
+    [":imagesdir: {docdir}/", "a.png", "a.png"],
+    [":imagesdir: {docdir}", "../a.png", "../a.png"],
+    [":imagesdir: {docdir}/../imgs", "https://e.com/a.png", "https://e.com/a.png"],
+    [":imagesdir: imgs", "{docdir}/a.png", "a.png"],
+    [":imagesdir: imgs", "{docdir}/../a.png", "../a.png"],
+    ["", "{docdir}/a b.png", "a%20b.png"],
+  ] as const) {
+    it(`an image ${target} with "${header}" is at ${expected}`, async () => {
+      for (const image of [`image::${target}[]`, `text image:${target}[] text`, `video::${target}[]`, `|===\na| image::${target}[]\n|===`]) {
+        const html = await htmlOf(`${header}\n\n${image}`.trimStart(), "a/b/doc.adoc");
+        expect(/<(?:img|video)[^>]* src="([^"]*)"/.exec(html)?.[1]).toBe(expected);
+      }
+    });
+  }
+
+  it("an image in an included file is from the folder of the document too", async () => {
+    const files = { "a/b/sub/p.adoc": "image::{docdir}/../imgs/a.png[]" };
+    expect(await htmlOf("include::sub/p.adoc[]", "a/b/doc.adoc", files)).toContain('src="../imgs/a.png"');
+  });
+
   it("B5: an example with {docdir} keeps it, and a link with it is of the open folder", async () => {
     expect(await htmlOf("----\nlink:{docdir}/b.adoc[]\n----")).toContain("link:{docdir}/b.adoc[]");
     expect(await htmlOf("....\nlink:{docdir}/b.adoc[]\n....")).toContain("link:{docdir}/b.adoc[]");
