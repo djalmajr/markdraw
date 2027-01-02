@@ -433,11 +433,17 @@ export function holdsDocument(pane: PaneStore): boolean {
   return pane.tabs.tabs().some((tab) => tab.filePath && !tab.needsLoad);
 }
 
-export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
+/** The mode of the pane for the buttons of the toolbar, also while its file is read: a
+ *  press on a mode then counts when the text arrives (MRK-444). */
+export function toolbarPaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
   const file = pane.selectedFile();
   const kind = file ? fileKind(file.name) : null;
   if (kind === "image" || kind === "pdf") return "preview";
-  const mode = kind === "other" && pane.html() !== UNSUPPORTED_CONTENT ? "edit" : pane.editorMode();
+  return kind === "other" && pane.html() !== UNSUPPORTED_CONTENT ? "edit" : pane.editorMode();
+}
+
+export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
+  const mode = toolbarPaneEditorMode(pane);
   // Keep the preview's loading/error display available without mounting an
   // editor on a restored tab whose working buffer has not been read yet.
   if (mode !== "preview" && pane.tabs.getActiveTab()?.needsLoad) return "preview";
@@ -596,6 +602,7 @@ export function createAppState(config: AppStateConfig) {
   // ── Editor state ────────────────────────────────────────────────────────
 
   const editorMode = createMemo(() => effectivePaneEditorMode(paneManager.activePane()));
+  const toolbarEditorMode = createMemo(() => toolbarPaneEditorMode(paneManager.activePane()));
   const setEditorMode = ((value: unknown) =>
     (paneManager.activePane().setEditorMode as (v: unknown) => unknown)(value)) as Setter<"edit" | "split" | "preview">;
   const editorVisible = () => editorMode() !== "preview";
@@ -894,7 +901,8 @@ export function createAppState(config: AppStateConfig) {
   const isUnsupported = () => html() === UNSUPPORTED_CONTENT;
 
   const canEdit = () => {
-    if (isUnsupported() || paneManager.activePane().tabs.getActiveTab()?.needsLoad) return false;
+    // Also while the file is read: a mode chosen then counts when the text arrives.
+    if (isUnsupported()) return false;
     const k = viewerKind();
     return k === "document" || k === "html" || k === "other";
   };
@@ -3669,6 +3677,7 @@ export function createAppState(config: AppStateConfig) {
     editorContent,
     editorFindTrigger,
     editorMode,
+    toolbarEditorMode,
     editorSearchOpen,
     editorVisible,
     editorWidth,

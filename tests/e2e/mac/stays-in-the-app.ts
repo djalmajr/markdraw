@@ -73,10 +73,6 @@ async function stays(program: string, root: string, stranger: Stranger): Promise
     await press(app, "button", "Split editor");
     await until("two panes", 10_000, async () => (await app.read(`return document.querySelectorAll("[data-pane-index]").length;`)) === 2);
     await press(app, "nav *", "page.html");
-    // The new pane took Edit from the first one. While the file is read the app shows
-    // Preview as the mode in use, and a press on it then does nothing (MRK-444).
-    await until("the text of the page", 20_000, () => app.read(`return [...document.querySelectorAll('[data-pane-index="1"] .cm-content')]
-      .some((el) => el.getClientRects().length > 0 && el.textContent.toLowerCase().includes("<!doctype html>"));`));
     await press(app, '[role="tab"]', "Preview");
     await stillOpen(app);
 

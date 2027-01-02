@@ -96,6 +96,7 @@ describe("nameRefusalOf", () => {
     ["destination escapes workspace root", "outside"],
     ["rename source escapes workspace root", "outside"],
     ["rename destination escapes workspace root", "outside"],
+    ["The file was renamed, moved or deleted before it was saved", "gone"],
     ["Root not found", "failed"],
   ] as const)("our own %p is %s, for a name and for a path", (message, reason) => {
     for (const windows of [false, true]) {

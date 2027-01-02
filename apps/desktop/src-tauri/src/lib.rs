@@ -126,11 +126,13 @@ mod crash_recovery;
 mod chats;
 use chats::{chats_delete, chats_list, chats_read, chats_set_aside, chats_write};
 mod folder_watch;
+mod tree_changes;
+use tree_changes::read_dir_changes;
 pub use folder_watch::{ALWAYS_IGNORED_DIRS, HIDDEN_TOOL_DIRS, ReadDirOptions};
 pub(crate) use folder_watch::{
     FolderAction, FolderEntry, FsDebouncer, GitignoreStack, TreeWatchRequest, TreeWatcherSlot,
-    gitignore_layers, is_closed_to_us, new_debouncer, new_tree_debouncer, read_folder_entries,
-    watch_paths_into,
+    gitignore_layers, is_closed_to_us, new_debouncer, new_tree_debouncer,
+    read_folder_entries_with_limit, watch_paths_into,
 };
 #[cfg(test)]
 pub(crate) use folder_watch::{
@@ -188,6 +190,12 @@ pub struct DirEntry {
     /// page-only change (it goes back to `unread`, no disk read).
     #[serde(rename = "onDemand", skip_serializing_if = "is_false")]
     pub on_demand: bool,
+    /// Only in a `read_dir_changes` answer: a folder the tree reads that
+    /// no changed path asked about. It comes with no `children`: the page
+    /// keeps what it has for the folder and its inside. A folder that was
+    /// read always carries its entries instead of this mark.
+    #[serde(skip_serializing_if = "is_false")]
+    pub kept: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -207,6 +215,7 @@ fn unread_dir(name: String, path: String) -> DirEntry {
         children: None,
         unread: true,
         on_demand: false,
+        kept: false,
     }
 }
 
@@ -218,6 +227,7 @@ fn file_entry(name: String, path: String) -> DirEntry {
         children: None,
         unread: false,
         on_demand: false,
+        kept: false,
     }
 }
 
@@ -229,6 +239,7 @@ fn on_demand_dir(name: String, path: String, children: Vec<DirEntry>) -> DirEntr
         children: Some(children),
         unread: false,
         on_demand: true,
+        kept: false,
     }
 }
 
@@ -240,6 +251,21 @@ fn read_dir_entry(name: String, path: String, children: Vec<DirEntry>) -> DirEnt
         children: Some(children),
         unread: false,
         on_demand: false,
+        kept: false,
+    }
+}
+
+/// A folder a `read_dir_changes` answer leaves to the page: read by the
+/// tree, asked by no changed path, no `children` on the wire.
+fn kept_dir(name: String, path: String) -> DirEntry {
+    DirEntry {
+        name,
+        kind: "directory".into(),
+        path,
+        children: None,
+        unread: false,
+        on_demand: false,
+        kept: true,
     }
 }
 
@@ -324,24 +350,82 @@ pub fn read_dir_recursive(
     let opened: std::collections::HashSet<&str> =
         options.opened.iter().map(String::as_str).collect();
     let stack = gitignore_layers(dir, None);
-    read_dir_walk(dir, base, options, &stack, &opened)
+    read_dir_walk(
+        dir,
+        base,
+        options,
+        &stack,
+        &opened,
+        WalkMode::All,
+        folder_watch::HIDDEN_ENTRY_LIMIT,
+    )
 }
 
-fn read_dir_walk(
+/// How `read_dir_walk` treats the folders below the folder whose list it
+/// reads. The two reads of the tree (`read_dir` and `read_dir_changes`)
+/// share the walk; only this says how deep it goes and what a folder that
+/// went away under the event does.
+pub(crate) enum WalkMode<'a> {
+    /// The whole read of `read_dir`: every folder the tree reads is walked
+    /// along with it, and a folder that cannot be read fails the read.
+    All,
+    /// The whole read inside a complete folder of a partial answer: walked
+    /// as `All`, but a folder that went away mid-answer is absent instead
+    /// of taking the request down.
+    AllTolerant,
+    /// A partial answer of `read_dir_changes`: a walked folder comes `kept`,
+    /// without children, unless its path is in `full` — a folder that is
+    /// itself in `changed`, or one that must be re-decided (a big dot
+    /// folder, or a folder that holds one). Inside a full folder the read
+    /// is the whole read, tolerant like `AllTolerant`.
+    Changes {
+        full: &'a std::collections::HashSet<&'a str>,
+    },
+}
+
+impl WalkMode<'_> {
+    /// Whether this folder of the list comes complete (`true`) or `kept`.
+    fn complete(&self, rel_path: &str) -> bool {
+        match self {
+            WalkMode::All | WalkMode::AllTolerant => true,
+            WalkMode::Changes { full } => full.contains(rel_path),
+        }
+    }
+
+    /// Whether a folder that went away under the event is answered by
+    /// absence (partial answer) instead of taking the request down.
+    fn tolerates_gone(&self) -> bool {
+        !matches!(self, WalkMode::All)
+    }
+
+    /// The mode for a folder below this one, once it is known to come
+    /// complete: a partial answer stays tolerant all the way down.
+    fn descend(&self) -> WalkMode<'static> {
+        match self {
+            WalkMode::All => WalkMode::All,
+            WalkMode::AllTolerant | WalkMode::Changes { .. } => WalkMode::AllTolerant,
+        }
+    }
+}
+
+pub(crate) fn read_dir_walk(
     dir: &Path,
     base: &Path,
     options: &ReadDirOptions,
     stack: &GitignoreStack,
     opened: &std::collections::HashSet<&str>,
+    mode: WalkMode,
+    hidden_entry_limit: usize,
 ) -> Result<Vec<DirEntry>, String> {
     let mut entries = Vec::new();
     let mut failed: Option<String> = None;
-    let result = read_folder_entries(
+    let result = read_folder_entries_with_limit(
         dir,
         base,
         options,
         stack,
         opened,
+        hidden_entry_limit,
         &mut |entry| {
             if failed.is_some() {
                 return;
@@ -356,6 +440,9 @@ fn read_dir_walk(
                 } => match action {
                     FolderAction::Hidden => {}
                     FolderAction::Closed => entries.push(unread_dir(name.to_string(), rel_path)),
+                    FolderAction::OneLevel if !mode.complete(&rel_path) => {
+                        entries.push(kept_dir(name.to_string(), rel_path))
+                    }
                     FolderAction::OneLevel => {
                         // An opened folder the system refuses comes read and
                         // empty, as the others do — not unread for ever.
@@ -366,6 +453,11 @@ fn read_dir_walk(
                             opened,
                         ) {
                             Ok(children) => children,
+                            // The folder went away under the event: it is
+                            // simply absent from the answer.
+                            Err(_) if mode.tolerates_gone() && !entry_path.is_dir() => {
+                                return;
+                            }
                             Err(_) if is_closed_to_us(entry_path) => Vec::new(),
                             Err(error) => {
                                 failed = Some(error);
@@ -374,6 +466,9 @@ fn read_dir_walk(
                         };
                         entries.push(on_demand_dir(name.to_string(), rel_path, children));
                     }
+                    FolderAction::Walk if !mode.complete(&rel_path) => {
+                        entries.push(kept_dir(name.to_string(), rel_path))
+                    }
                     FolderAction::Walk => {
                         let children = match read_dir_walk(
                             entry_path,
@@ -381,8 +476,15 @@ fn read_dir_walk(
                             options,
                             &child_stack,
                             opened,
+                            mode.descend(),
+                            hidden_entry_limit,
                         ) {
                             Ok(children) => children,
+                            // The folder went away under the event: it is
+                            // simply absent from the answer.
+                            Err(_) if mode.tolerates_gone() && !entry_path.is_dir() => {
+                                return;
+                            }
                             // One folder that the system does not let the person read
                             // comes with nothing in it; it does not take the others along.
                             Err(_) if is_closed_to_us(entry_path) => Vec::new(),
@@ -1026,11 +1128,22 @@ pub fn rename_file_impl(root: &Path, old_relative: &str, new_relative: &str) -> 
     if exists && !renames_onto_itself(&from, &to, &to_parent_canon) {
         return Err("destination already exists".into());
     }
-
-    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-    if exists && has_entry(&to_parent_canon, to.file_name()) == Some(false) {
-        rename_in_two_steps(&from, &to, || {})?;
+    if exists {
+        // The destination is the entry itself, under other capitals or accents: an
+        // exclusive rename would refuse it as taken, and the plain one has nothing
+        // to replace. Only where it changes nothing is a name in between needed.
+        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        if has_entry(&to_parent_canon, to.file_name()) == Some(false) {
+            rename_in_two_steps(&from, &to, || {})?;
+        }
+        return Ok(());
     }
+    // Exclusive: a file another program makes under `to` between the
+    // look above and here is refused, not replaced.
+    safe_write::rename_new(&from, &to).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "destination already exists".to_string(),
+        _ => e.to_string(),
+    })?;
     Ok(())
 }
 
@@ -1051,15 +1164,19 @@ fn rename_in_two_steps(from: &Path, to: &Path, meanwhile: impl FnOnce()) -> Resu
     if !is_free(&between) {
         return Err("destination already exists".into());
     }
-    std::fs::rename(from, &between).map_err(|e| e.to_string())?;
+    safe_write::rename_new(from, &between).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "destination already exists".to_string(),
+        _ => e.to_string(),
+    })?;
     meanwhile();
-    let renamed = if is_free(to) {
-        std::fs::rename(&between, to).map_err(|e| e.to_string())
-    } else {
-        Err("destination already exists".into())
-    };
+    // Exclusive: a name another program made in between is refused,
+    // not replaced; the file goes back under `from`.
+    let renamed = safe_write::rename_new(&between, to).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => "destination already exists".to_string(),
+        _ => e.to_string(),
+    });
     if renamed.is_err() && is_free(from) {
-        let _ = std::fs::rename(&between, from);
+        let _ = safe_write::rename_new(&between, from);
     }
     renamed
 }
@@ -1369,6 +1486,20 @@ pub fn move_path_impl(
     dst_root: &Path,
     dst_rel: &str,
 ) -> Result<(), String> {
+    move_path_with(src_root, src_rel, dst_root, dst_rel, &|_| ())
+}
+
+/// `move_path_impl` with one seam for the tests: `between` runs after the
+/// checks and the parent folders, when the destination's name was still
+/// free. A test that puts an entry in the name there is the other program
+/// acting in the moment of the rename.
+fn move_path_with(
+    src_root: &Path,
+    src_rel: &str,
+    dst_root: &Path,
+    dst_rel: &str,
+    between: &dyn Fn(&Path),
+) -> Result<(), String> {
     let from = src_root.join(src_rel);
     let src_root_canon = std::fs::canonicalize(src_root).map_err(|e| e.to_string())?;
     let from_canon = std::fs::canonicalize(&from).map_err(|e| e.to_string())?;
@@ -1386,10 +1517,18 @@ pub fn move_path_impl(
         return Err("cannot move a folder into itself".into());
     }
     let to = parent.create()?;
+    between(&to);
 
-    // Fast path: a plain rename. Falls back to copy+remove across filesystems.
-    if std::fs::rename(&from_canon, &to).is_ok() {
-        return Ok(());
+    // Fast path: an exclusive rename. Falls back to copy+remove across
+    // filesystems, but a taken name does not fall back: the copy would
+    // refuse it too, and the source must stay whole. Other answers keep
+    // the fallback of today (on Windows a file open for an instant).
+    match safe_write::rename_new(&from_canon, &to) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err("destination already exists".into());
+        }
+        Err(_) => {}
     }
     // The source goes only after every copy is on the disk: a copy that
     // fails takes away what this move had copied and leaves the source whole.
@@ -2752,6 +2891,7 @@ pub fn run() {
             save_file_dialog,
             save_file_copy,
             read_dir,
+            read_dir_changes,
             read_file,
             are_one_file,
             read_file_relative,
@@ -4071,6 +4211,28 @@ mod tests {
         fs::write(dir.path().join("sub/a.md"), b"y").unwrap();
         let err = move_path_impl(dir.path(), "a.md", dir.path(), "sub/a.md").unwrap_err();
         assert_eq!(err, "destination already exists");
+    }
+
+    /// A name another program took between the check and the rename is
+    /// refused, not replaced, and does not fall to the copy: the source
+    /// and what the program made both stay as they were.
+    #[test]
+    fn move_refuses_a_name_taken_between_the_check_and_the_rename() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.md"), b"mine").unwrap();
+        let result = move_path_with(dir.path(), "a.md", dir.path(), "b.md", &|to| {
+            fs::write(to, b"theirs").unwrap();
+        });
+        assert_eq!(result.unwrap_err(), "destination already exists");
+        assert_eq!(fs::read(dir.path().join("a.md")).unwrap(), b"mine");
+        assert_eq!(fs::read(dir.path().join("b.md")).unwrap(), b"theirs");
+        // Control: nothing made in between, the move happens.
+        move_path_with(dir.path(), "a.md", dir.path(), "b.md", &|_| ()).unwrap_err();
+        let again = tempdir().unwrap();
+        fs::write(again.path().join("a.md"), b"mine").unwrap();
+        move_path_with(again.path(), "a.md", again.path(), "b.md", &|_| ()).unwrap();
+        assert!(!again.path().join("a.md").exists());
+        assert_eq!(fs::read(again.path().join("b.md")).unwrap(), b"mine");
     }
 
     #[test]
@@ -7408,6 +7570,46 @@ mod tests {
             .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect();
         assert!(all.contains(&"mine".to_string()), "{all:?}");
+    }
+
+    /// Every kind the other program can have made in between is refused
+    /// and stays as it was, and the file goes back under `from`.
+    #[test]
+    fn rename_in_two_steps_refuses_every_kind_made_in_between() {
+        for kind in ["file", "link", "broken", "folder"] {
+            let dir = tempdir().unwrap();
+            // Not only other capitals: on macOS and Windows that is the same name.
+            let (from, to) = (dir.path().join("a.md"), dir.path().join("b.md"));
+            write_file(&from, "mine");
+            let outside = dir.path().join("outside.md");
+            let result = match kind {
+                "file" => rename_in_two_steps(&from, &to, || write_file(&to, "theirs")),
+                "folder" => rename_in_two_steps(&from, &to, || fs::create_dir(&to).unwrap()),
+                "link" => {
+                    fs::write(&outside, "theirs").unwrap();
+                    rename_in_two_steps(&from, &to, || crate::test_links::link_file(&outside, &to))
+                }
+                "broken" => rename_in_two_steps(&from, &to, || {
+                    crate::test_links::link_file(dir.path().join("gone.md"), &to)
+                }),
+                other => unreachable!("{other}"),
+            };
+            assert!(result.unwrap_err().contains("destination already exists"), "{kind}");
+            assert_eq!(fs::read_to_string(&from).unwrap(), "mine", "{kind}");
+            match kind {
+                "file" => assert_eq!(fs::read_to_string(&to).unwrap(), "theirs", "{kind}"),
+                "folder" => assert!(to.is_dir(), "{kind}"),
+                "link" => {
+                    assert!(fs::symlink_metadata(&to).unwrap().is_symlink(), "{kind}");
+                    assert_eq!(fs::read_to_string(&outside).unwrap(), "theirs", "{kind}");
+                }
+                "broken" => {
+                    assert!(fs::symlink_metadata(&to).unwrap().is_symlink(), "{kind}");
+                    assert!(!dir.path().join("gone.md").exists(), "{kind}");
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Q3 on a disk that tells capitals apart, with the two names of one file:

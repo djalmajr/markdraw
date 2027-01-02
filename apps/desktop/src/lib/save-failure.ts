@@ -109,8 +109,15 @@ export function saveFailureText(fileName: string, error: unknown, platform: stri
 /** The app itself renamed, moved or deleted the file before this save: fs.ts and
  *  file_queue.rs answer with the same words. The tab has the new name, and the
  *  next save uses it. */
-const isRefused = (error: unknown) =>
+const isRefused = (error: unknown) => isGoneError(error);
+
+/** `file_queue::GONE`, also as a plain string from `fs.ts`: the file is not
+ *  in its place any more, or is another one. The same words for a rename,
+ *  a move or a delete; the save notice keeps its own words. */
+export const isGoneError = (error: unknown) =>
   messageOf(error) === "The file was renamed, moved or deleted before it was saved";
+
+export const entryGoneText = (name: string): string => m.entry_gone({ name });
 
 /** "Save and close" wrote nothing because two panes hold different texts of the
  *  file (close-unsaved-tabs.ts): the disk refused nothing. */
