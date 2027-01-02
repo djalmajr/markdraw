@@ -77,6 +77,22 @@ describe("dragging an image of the preview", () => {
     expect([...dt.values.values()].join("\n")).not.toMatch(/asset:|blob:/);
   });
 
+  it("also in a file that has just opened, when the preview was empty until its text came", async () => {
+    const pages = { one: await markdown("![one](one.png)\n\nthe end"), two: await markdown("![two](two.png)\n\nthe end") };
+    const [shown, setShown] = createSignal<{ html: string; path: string }>({ html: "", path: "docs/one.md" });
+    const { container } = render(() => (
+      <Preview {...previewDefaults} currentFilePath={shown().path} html={shown().html} resolveImageSrc={resolveImageSrc} />
+    ));
+    for (const name of ["one", "two", "one"] as const) {
+      setShown({ html: "", path: `docs/${name}.md` });
+      await waitFor(() => expect(container.querySelector("article img")).toBeNull());
+      setShown({ html: pages[name], path: `docs/${name}.md` });
+      await waitFor(() => expect(container.querySelector(`article img[alt="${name}"]`)).not.toBeNull());
+      const data = JSON.parse(dragStart(container.querySelector("article img")!).getData(IMAGE_DRAG_TYPE) || "null");
+      expect(data).toMatchObject({ address: `${name}.png`, sourcePath: `docs/${name}.md` });
+    }
+  });
+
   it("AsciiDoc carries the block form, and the imagesdir stays in the address", async () => {
     const article = await showPreview(await adoc(":imagesdir: imgs\n\nimage::a.png[um]\n\nthe end"), "docs/doc.adoc");
     const dt = dragStart(article.querySelector("img")!);

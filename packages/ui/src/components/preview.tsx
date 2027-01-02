@@ -508,9 +508,7 @@ function escapeDragAttribute(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
 
-const imageDragContainers = new WeakSet<HTMLElement>();
-
-/** One listener on the container, for every image it holds: a drag that
+/** One listener on the article, for every image it will hold: a drag that
  *  starts on the image, or on a link around it, carries the image as the
  *  document has it, in every type — the editor's own type, and the text
  *  the chat and other programs get. An address that only the app knows
@@ -522,8 +520,6 @@ function bindImageDrag(
   container: HTMLElement,
   source: () => { sourcePath: string | null; sourceRootId: string | null; sourceTabId: string | null },
 ): void {
-  if (imageDragContainers.has(container)) return;
-  imageDragContainers.add(container);
   container.addEventListener("dragstart", (event) => {
     const dataTransfer = event.dataTransfer;
     if (!dataTransfer) return;
@@ -1836,6 +1832,11 @@ export function Preview(props: PreviewProps) {
     article.addEventListener("click", handleClick);
     article.addEventListener("click", followLabel, true);
     article.addEventListener("auxclick", followLink);
+    bindImageDrag(article, () => ({
+      sourcePath: untrack(() => props.currentFilePath),
+      sourceRootId: untrack(() => props.currentRootId) ?? null,
+      sourceTabId: untrack(() => props.currentTabId) ?? null,
+    }));
   }
 
   function replaceArticle(next: HTMLElement) {
@@ -2173,11 +2174,6 @@ export function Preview(props: PreviewProps) {
     }
     giveImageSizes(container, untrack(() => props.imageSizes?.get(props.currentTabId ?? "")));
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
-    bindImageDrag(container, () => ({
-      sourcePath: untrack(() => props.currentFilePath),
-      sourceRootId: untrack(() => props.currentRootId) ?? null,
-      sourceTabId: untrack(() => props.currentTabId) ?? null,
-    }));
 
     if (isNewDocument) {
       // A detached buffer keeps unhighlighted code out of the first paint.
