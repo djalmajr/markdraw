@@ -9,6 +9,8 @@
 //! decay, project tuples, or wikilink graph).
 
 mod fts_query;
+mod old;
+pub(crate) use old::cleanup_old_indexes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -286,7 +288,17 @@ fn open_db(path: &Path, root_path: &str) -> Result<Connection, String> {
         .map_err(e2s)?;
     init_schema(&conn)?;
     set_meta(&conn, "root_path", root_path)?;
+    // The same `root_path` again writes nothing, and the age of an index is
+    // that of its file (`old.rs`).
+    mark_used(path);
     Ok(conn)
+}
+
+/// Gives the file the time of now. For writing: Windows gives no other the right to.
+fn mark_used(path: &Path) {
+    let now = std::time::SystemTime::now();
+    let file = std::fs::OpenOptions::new().write(true).open(path);
+    let _ = file.and_then(|file| file.set_modified(now));
 }
 
 fn index_dir(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
