@@ -123,6 +123,8 @@ use reply_link::reply_link_destination;
 mod open_default;
 use open_default::open_in_default_app;
 mod crash_recovery;
+mod chats;
+use chats::{chats_delete, chats_list, chats_read, chats_set_aside, chats_write};
 mod folder_watch;
 mod tree_changes;
 use tree_changes::read_dir_changes;
@@ -2965,6 +2967,11 @@ pub fn run() {
             page_print_cancel,
             find_crash_recoveries,
             recover_crashed_save,
+            chats_list,
+            chats_read,
+            chats_write,
+            chats_delete,
+            chats_set_aside,
         ]))
         .build(app_context())
         .expect("error while building tauri application");

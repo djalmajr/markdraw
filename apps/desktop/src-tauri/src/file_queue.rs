@@ -79,9 +79,9 @@ enum Kind {
 impl Kind {
     fn of(command: &str) -> Self {
         match command {
-            "write_file" | "ai_write_config" => Self::Save,
+            "write_file" | "ai_write_config" | "chats_write" => Self::Save,
             "copy_path" | "save_file_copy" => Self::Copy,
-            "rename_file" | "move_path" | "trash_path" => Self::Removal,
+            "rename_file" | "move_path" | "trash_path" | "chats_delete" => Self::Removal,
             "recover_crashed_save" => Self::Creation,
             _ => Self::Creation,
         }
@@ -574,6 +574,11 @@ fn call<R: Runtime>(command: &str, message: &InvokeMessage<R>) -> Option<(Vec<Pa
     if command == "ai_write_config" {
         let path = crate::ai_keychain::config_path(message.webview_ref()).ok()?;
         return Some((vec![path], id(text("contents")?)));
+    }
+    if matches!(command, "chats_write" | "chats_delete" | "chats_set_aside") {
+        let name = text("name")?;
+        let path = crate::chats::place_of(message.webview_ref(), name)?;
+        return Some((vec![plain(&path)], id(name)));
     }
     let arguments = arguments(command)?;
     let paths = arguments
