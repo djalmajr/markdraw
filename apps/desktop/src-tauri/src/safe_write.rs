@@ -158,6 +158,131 @@ pub(crate) fn entry_identity(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
+/// Rename `from` to `to` only when `to` is free. A name that is taken, also
+/// by a link or by a link to nothing, is `AlreadyExists` and both entries
+/// stay as they were. Works for files, folders and links: the link itself is
+/// renamed, never its target. Two hard links of one file are a taken name:
+/// the plain rename would say yes and do nothing, this one refuses.
+/// A system that does not know the exclusive request (`EINVAL`, `ENOSYS`
+/// or `ENOTSUP`) gets the look-then-plain-rename of `rename_unsupported`:
+/// the kernel has no `renameat2` (`ENOSYS`, Linux before 3.15), the flags
+/// are not known (`EINVAL`), or the disk does not take them (`ENOTSUP` /
+/// `EOPNOTSUPP` on macOS, where the two numbers differ).
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (from, to) = (
+            std::ffi::CString::new(from.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(ErrorKind::InvalidFilename))?,
+            std::ffi::CString::new(to.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(ErrorKind::InvalidFilename))?,
+        );
+        // Through the syscall, not the libc wrapper: a C library without
+        // the `renameat2` symbol still builds and starts. `SYS_renameat2`
+        // needs kernel 3.15 (2014); older kernels answer `ENOSYS`.
+        // SAFETY: the two names end in NUL and live for the whole call.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                libc::AT_FDCWD,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::ENOTSUP) => {
+                rename_unsupported(
+                    Path::new(OsStr::from_bytes(from.as_bytes())),
+                    Path::new(OsStr::from_bytes(to.as_bytes())),
+                )
+            }
+            _ => Err(error),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (from, to) = (
+            std::ffi::CString::new(from.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(ErrorKind::InvalidFilename))?,
+            std::ffi::CString::new(to.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(ErrorKind::InvalidFilename))?,
+        );
+        // `renamex_np` is in macOS since 10.12, older than any that the app runs on.
+        // SAFETY: the two names end in NUL and live for the whole call.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP) => {
+                rename_unsupported(
+                    Path::new(OsStr::from_bytes(from.as_bytes())),
+                    Path::new(OsStr::from_bytes(to.as_bytes())),
+                )
+            }
+            _ => Err(error),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |path: &Path| -> io::Result<Vec<u16>> {
+            let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if units.contains(&0) {
+                return Err(io::Error::from(ErrorKind::InvalidFilename));
+            }
+            Ok(units.into_iter().chain([0]).collect())
+        };
+        // No `MOVEFILE_REPLACE_EXISTING`: a taken name is refused.
+        let (from_w, to_w) = (wide(from)?, wide(to)?);
+        // SAFETY: the two names end in NUL and live for the whole call.
+        if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // `std::fs::rename` also takes a path longer than `MAX_PATH`, and this call does
+        // only in the verbatim form. The canonical folder has that form, also for a
+        // share and for a path written with `/`; the entry itself may be a link, so its
+        // own name is not resolved.
+        let verbatim = |path: &Path| Some(fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?));
+        let too_long = matches!(error.raw_os_error(), Some(3) | Some(206));
+        let (Some(from), Some(to), true) = (verbatim(from), verbatim(to), too_long) else {
+            return Err(error);
+        };
+        let (from_w, to_w) = (wide(&from)?, wide(&to)?);
+        // SAFETY: the two names end in NUL and live for the whole call.
+        if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        rename_unsupported(from, to)
+    }
+}
+
+/// The rename of a system without an exclusive one: look, then the plain
+/// rename. A name that is there, also a link to nothing, is
+/// `AlreadyExists` and both entries stay as they were. The moment between
+/// the look and the rename remains: that is what the exclusive request
+/// above takes away, and what this fallback cannot.
+fn rename_unsupported(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::from(ErrorKind::AlreadyExists));
+    }
+    fs::rename(from, to)
+}
+
 /// A name of ours, split: the save's id, and the name of the document it
 /// writes when the temporary carries it. Anonymous names (left by an older
 /// version, or too long to carry a name) have no document.
@@ -1401,6 +1526,159 @@ mod tests {
             }
             assert_eq!(read(&source), "the copy's content", "{kind}");
         }
+    }
+
+    /// `rename_new` takes a free name for a file, a folder and a link
+    /// (the link itself), and leaves the source gone.
+    #[test]
+    fn rename_new_takes_a_free_name_for_a_file_a_folder_and_a_link() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, "content").unwrap();
+        rename_new(&file, &dir.path().join("b.md")).unwrap();
+        assert_eq!(read(&dir.path().join("b.md")), "content");
+        assert!(!file.exists());
+        let folder = dir.path().join("docs");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inner.md"), "inside").unwrap();
+        rename_new(&folder, &dir.path().join("sub")).unwrap();
+        assert_eq!(read(&dir.path().join("sub/inner.md")), "inside");
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.md");
+            fs::write(&target, "through").unwrap();
+            let link = dir.path().join("link.md");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            rename_new(&link, &dir.path().join("moved.md")).unwrap();
+            assert!(fs::symlink_metadata(dir.path().join("moved.md"))
+                .unwrap()
+                .is_symlink());
+            assert_eq!(read(&target), "through");
+            assert_eq!(read(&dir.path().join("moved.md")), "through");
+        }
+    }
+
+    /// A taken name is `AlreadyExists` and both entries stay as they were:
+    /// a file, a link, a link to nothing, a folder and an empty folder
+    /// (the plain rename of Linux replaces an empty folder in silence).
+    #[test]
+    fn rename_new_refuses_a_taken_name_and_both_stay() {
+        for kind in ["file", "link", "broken", "folder", "empty-folder"] {
+            let dir = tempdir().unwrap();
+            let from = dir.path().join("from.md");
+            fs::write(&from, "mine").unwrap();
+            let to = dir.path().join("to.md");
+            let outside = dir.path().join("outside.md");
+            match kind {
+                "file" => fs::write(&to, "theirs").unwrap(),
+                "folder" => {
+                    fs::create_dir(&to).unwrap();
+                    fs::write(to.join("theirs.md"), "theirs").unwrap();
+                }
+                "empty-folder" => fs::create_dir(&to).unwrap(),
+                "link" => {
+                    fs::write(&outside, "theirs").unwrap();
+                    link_file(&outside, &to);
+                }
+                "broken" => link_file(dir.path().join("gone.md"), &to),
+                other => unreachable!("{other}"),
+            }
+            assert_eq!(
+                rename_new(&from, &to).unwrap_err().kind(),
+                ErrorKind::AlreadyExists,
+                "{kind}"
+            );
+            assert_eq!(read(&from), "mine", "{kind}");
+            match kind {
+                "file" => assert_eq!(read(&to), "theirs", "{kind}"),
+                "folder" | "empty-folder" => assert!(to.is_dir(), "{kind}"),
+                "link" => {
+                    assert!(fs::symlink_metadata(&to).unwrap().is_symlink(), "{kind}");
+                    assert_eq!(read(&outside), "theirs", "{kind}");
+                }
+                "broken" => {
+                    assert!(fs::symlink_metadata(&to).unwrap().is_symlink(), "{kind}");
+                    assert!(!dir.path().join("gone.md").exists(), "{kind}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Two hard links of one file: the plain rename says yes and does
+    /// nothing; `rename_new` refuses, and both names stay.
+    #[cfg(unix)]
+    #[test]
+    fn rename_new_refuses_the_second_name_of_the_same_file() {
+        let dir = tempdir().unwrap();
+        let from = dir.path().join("a.md");
+        let to = dir.path().join("b.md");
+        fs::write(&from, "content").unwrap();
+        fs::hard_link(&from, &to).unwrap();
+        assert_eq!(rename_new(&from, &to).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(read(&from), "content");
+        assert_eq!(read(&to), "content");
+        assert_eq!(names(dir.path()), ["a.md", "b.md"]);
+    }
+
+    /// A path longer than the 260 characters of Windows, as `std::fs::rename` takes it.
+    #[test]
+    fn rename_new_takes_a_long_path_and_refuses_a_taken_name_in_it() {
+        let dir = tempdir().unwrap();
+        let folder = (0..6).fold(dir.path().to_path_buf(), |path, _| path.join("n".repeat(60)));
+        fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("a.md"), folder.join("b.md"));
+        fs::write(&from, "mine").unwrap();
+        rename_new(&from, &to).unwrap();
+        assert_eq!(read(&to), "mine");
+        fs::write(&from, "other").unwrap();
+        assert_eq!(rename_new(&from, &to).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!((read(&from), read(&to)), ("other".to_string(), "mine".to_string()));
+    }
+
+    /// A missing source is an error and makes no destination.
+    #[test]
+    fn rename_new_makes_no_destination_for_a_missing_source() {
+        let dir = tempdir().unwrap();
+        let to = dir.path().join("to.md");
+        assert!(rename_new(&dir.path().join("missing.md"), &to).is_err());
+        assert!(!to.exists());
+    }
+
+    /// A name with a NUL is refused before any rename is asked.
+    #[cfg(unix)]
+    #[test]
+    fn rename_new_refuses_a_name_with_a_nul() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir().unwrap();
+        let from = dir.path().join("a.md");
+        fs::write(&from, "content").unwrap();
+        let bad = PathBuf::from(OsStr::from_bytes(b"bad\0.md"));
+        assert_eq!(
+            rename_new(&from, &dir.path().join(bad)).unwrap_err().kind(),
+            ErrorKind::InvalidFilename
+        );
+        assert_eq!(read(&from), "content");
+    }
+
+    /// The fallback of a system without an exclusive rename: a free name
+    /// is renamed, a taken one (also a link to nothing) is refused.
+    #[test]
+    fn rename_unsupported_looks_then_renames() {
+        let dir = tempdir().unwrap();
+        let from = dir.path().join("a.md");
+        fs::write(&from, "content").unwrap();
+        rename_unsupported(&from, &dir.path().join("b.md")).unwrap();
+        assert_eq!(read(&dir.path().join("b.md")), "content");
+        let again = dir.path().join("again.md");
+        fs::write(&again, "content").unwrap();
+        let taken = dir.path().join("b.md");
+        assert_eq!(
+            rename_unsupported(&again, &taken).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(read(&again), "content");
+        assert_eq!(read(&taken), "content");
     }
 
     /// Also the ones that the mask of the process takes from a new file.

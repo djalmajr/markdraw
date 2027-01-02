@@ -40,7 +40,7 @@ import * as m from "@markdraw/i18n";
 import { hasSameShapes, isRecord, isSameScene, joinDrawings } from "./drawing-join.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
-import { NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
+import { entryGoneText, isGoneError, NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
 
 const WRITE_DELAY_MS = 400;
 const RETRY_DELAY_MS = 400;
@@ -1511,6 +1511,7 @@ export function withOpenDrawings(deps: {
   const { folder } = deps;
   const reasonOf = (error: unknown, { name }: FSEntry): string | null => {
     if (error instanceof DrawingBusyError) return error.hasOther ? m.tree_still_busy() : m.save_failed_no_answer();
+    if (isGoneError(error)) return entryGoneText(name);
     // What the app itself refuses, as a folder dropped on itself, is no news. The disk
     // refuses that one when the folder is dropped by another open folder.
     if (typeof error !== "string" || error === "cannot move a folder into itself") return null;

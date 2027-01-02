@@ -1010,4 +1010,24 @@ describe("a refused tree action names the entry and the reason", () => {
     one.close();
     two.close();
   });
+
+  test("a move or a delete whose file is not in its place says so, and not that a save failed", async () => {
+    const gone = "The file was renamed, moved or deleted before it was saved";
+    for (const action of ["move", "delete"] as const) {
+      toasts.length = 0;
+      const tree = withOpenDrawings({
+        folder: {
+          handleRename: async () => {},
+          handleMove: async () => { throw gone; },
+          handleDelete: async () => { throw gone; },
+        },
+      });
+      const entry = { kind: "file", name: "a.md", path: "a.md" } as FSEntry;
+      await expect(action === "move" ? tree.move(entry, "", "/a") : tree.delete(entry, "/a")).rejects.toBe(gone);
+      expect(toasts).toHaveLength(1);
+      const notice = toasts[0] as { title: string; description: string };
+      expect(notice.title).toBe(action === "move" ? m.tree_move_failed({ name: "a.md" }) : m.tree_delete_failed({ name: "a.md" }));
+      expect(notice.description).toBe(m.entry_gone({ name: "a.md" }));
+    }
+  });
 });

@@ -7,7 +7,7 @@ import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createRoot } from "solid-js";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { createSaveFailures, NO_ANSWER, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveFailures } from "./save-failure.ts";
+import { createSaveFailures, entryGoneText, isGoneError, NO_ANSWER, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveFailures } from "./save-failure.ts";
 import { makeScratchEntry, SCRATCH_ROOT_ID } from "./scratch.ts";
 
 installLocalStorageMock();
@@ -75,6 +75,22 @@ describe("saveFailureText", () => {
       return saveFailureReasonText(new Error(NO_ANSWER), "Linux");
     });
     expect(said).toEqual(["The disk did not answer.", "O disco não respondeu.", "El disco no respondió."]);
+  });
+
+  it("a rename, a move or a delete whose file is not in its place says so, in the three languages", () => {
+    const gone = "The file was renamed, moved or deleted before it was saved";
+    expect(isGoneError(gone)).toBe(true);
+    expect(isGoneError(new Error(gone))).toBe(true);
+    expect(isGoneError("Permission denied (os error 13)")).toBe(false);
+    const said = (["en", "pt-BR", "es"] as const).map((locale) => {
+      speak(locale);
+      return entryGoneText("a.md");
+    });
+    expect(said).toEqual([
+      "“a.md” is no longer in its place, or is a different file. Nothing was changed.",
+      "“a.md” já não está no lugar, ou é outro arquivo. Nada foi alterado.",
+      "“a.md” ya no está en su lugar, o es otro archivo. No se cambió nada.",
+    ]);
   });
 });
 
