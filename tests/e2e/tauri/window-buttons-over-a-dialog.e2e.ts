@@ -178,22 +178,26 @@ describe("the window buttons over a dialog (MRK-196, MRK-444)", () => {
         expect(await dialogOpen(tauri)).toBe(true);
       }
 
-      // B1 close, last: the button does what it does with no dialog — the
-      // window leaves the screen (with the close behaviour of the test setup:
-      // to the tray). The dialog does not stop the press.
+      // B1 close: the press over the dialog asks for the close, once. The
+      // request goes no further: a development build always quits on it, and
+      // the files that come after this one would have no app.
+      await tauri.evalJs(`(() => {
+        const send = window.fetch;
+        window.__closes = 0;
+        window.fetch = (input, init) => {
+          const url = decodeURIComponent(String(input && input.url ? input.url : input));
+          if (!url.includes("plugin:window|close")) return send(input, init);
+          window.__closes += 1;
+          return Promise.resolve(new Response("null", {
+            headers: { "content-type": "application/json", "Tauri-Response": "ok" },
+          }));
+        };
+      })()`);
       await controls().getByRole("button", "Close").tap();
       await expect
-        .poll(
-          async () => {
-            try {
-              return String(await tauri.evalJs(`document.hidden ? "hidden" : "shown"`));
-            } catch {
-              return "hidden";
-            }
-          },
-          { timeout: 10_000 },
-        )
-        .toBe("hidden");
+        .poll(async () => Number(await tauri.evalJs("window.__closes")), { timeout: 10_000 })
+        .toBe(1);
+      expect(await dialogOpen(tauri)).toBe(true);
     },
   );
 });
