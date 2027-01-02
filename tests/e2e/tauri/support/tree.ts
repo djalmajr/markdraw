@@ -142,6 +142,9 @@ export async function dragRow(tauri: Tauri, from: string, to: string, options: {
       }
       throw new Error('drag did not ' + what + ': ' + ${JSON.stringify(from)} + ' -> ' + ${JSON.stringify(to)});
     };
+    // For some milliseconds after a drop the tree takes no new drag: the label of the one
+    // before is still there.
+    await waitFor(() => document.querySelector('.workspace-root-overlay') === null, 'start: the one before did not end');
     const [sx, sy] = centre(source);
     fire(source, 'pointerdown', sx, sy, 1);
     // The sensor takes its time before a move counts as a drag: the small
@@ -179,6 +182,8 @@ export async function editorText(tauri: Tauri): Promise<string> {
 /** Types text into the editor the way a person's keys do, through the page's
  *  own insertion: the same path save-replaces-file.e2e.ts uses. */
 export async function typeInEditor(tauri: Tauri, text: string): Promise<void> {
+  // The editor comes a moment after the mode changed.
+  await expect.poll(() => tauri.evalJs("!!document.querySelector('.cm-content')")).toBe(true);
   expect(
     await tauri.evalJs(
       `(() => { document.querySelector('.cm-content').focus(); return document.execCommand('insertText', false, ${JSON.stringify(text)}); })()`,

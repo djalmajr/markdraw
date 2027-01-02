@@ -140,6 +140,10 @@ describe("export-pdf: the document is ready when it is printed (MRK-298)", () =>
       await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
       await screen.getByRole("banner").getByRole("tab", "Edit & Preview", { exact: true }).tap();
       await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
+      // The editor comes a moment after the mode changed.
+      await expect.poll(() => tauri.evalJs(
+        `!!document.querySelector('[data-pane-index="0"] .cm-content')?.textContent.includes('the old text')`,
+      )).toBe(true);
       await takeThePaper(tauri);
       // In one go: a tap of the test takes longer than the preview to follow.
       await tauri.evalJs(

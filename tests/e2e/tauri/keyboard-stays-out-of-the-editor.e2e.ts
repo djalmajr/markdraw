@@ -55,6 +55,10 @@ const test = base.extend<{ wsRoot: string }>({
 
 /** The caret at the end of the first row of the long line, where it wraps: the End key. */
 async function caretWhereTheLineWraps(tauri: TauriFixtures["tauri"]): Promise<void> {
+  // The editor comes a moment after the mode changed.
+  await expect.poll(() => tauri.evalJs(
+    `[...document.querySelectorAll('.cm-content')].some((el) => el.getClientRects().length > 0 && el.textContent.includes('words of a long line'))`,
+  )).toBe(true);
   await tauri.evalJs(`(async () => {
     const editor = [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0 && el.textContent.includes('words of a long line'));
     const line = editor.querySelector('.cm-line');
