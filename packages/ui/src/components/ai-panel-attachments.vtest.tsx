@@ -3261,6 +3261,31 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       ]);
     });
 
+    it("moved into a folder that is open inside another one: the open document goes once (MRK-296)", async () => {
+      const a = app();
+      for (const id of ["q", "q/in"]) act(() => a.state.addRoot({ collapsed: false, entries: [], id, name: id }));
+      a.tree(ALPHA, "old-TEXT");
+      act(() => a.state.noteFileMoved("r/alpha.md", "q/in/alpha.md"));
+      expect(a.state.aiContextItems()).toMatchObject([{ path: "alpha.md", rootId: "q/in" }]);
+      a.open("in/alpha.md", "now-TEXT", "q");
+      expect(chips()).toEqual(["alpha.md"]);
+      send("one");
+      await a.answer();
+      expect(a.sources()).toEqual(["alpha.md at in/alpha.md"]);
+      expect(a.requests()[0]!.files).toEqual(["now-TEXT"]);
+      expect(shownFiles()).toEqual(["in/alpha.md"]);
+    });
+
+    it("the same name in a folder inside another one is another file", async () => {
+      const a = app();
+      for (const id of ["q", "q/in"]) act(() => a.state.addRoot({ collapsed: false, entries: [], id, name: id }));
+      a.tree({ label: "alpha.md", path: "alpha.md", rootId: "q/in" }, "inner-TEXT");
+      a.open("alpha.md", "outer-TEXT", "q");
+      send("one");
+      await a.answer();
+      expect(a.requests()[0]!.files.toSorted()).toEqual(["inner-TEXT", "outer-TEXT"]);
+    });
+
     it("a message that waits, and its × still takes the file out", async () => {
       const a = app();
       send("one");
