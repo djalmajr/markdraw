@@ -686,12 +686,16 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   function renderToolSegment(segment: ToolSegment): JSX.Element {
     if (segment.kind === "cot") {
       const raws = segment.tools.map((tool) => display(toolRawText(tool)));
-      const steps = createMemo(() => segment.tools.map((tool, index): ChainOfThoughtStep => {
+      const steps = segment.tools.map((tool, index): ChainOfThoughtStep => {
         const raw = raws[index]!;
         const rejected = isRejectedTool(tool);
-        const line = toolLine(tool, display);
-        const base: ChainOfThoughtStep = {
-          title: `${line.verb} ${line.target}`,
+        return {
+          // Read on the screen: a change of language changes the text, and the row that
+          // the person opened stays the same one.
+          get title() {
+            const line = toolLine(tool, display);
+            return `${line.verb} ${line.target}`;
+          },
           // `pending` is the trace's muted state: a declined step neither
           // succeeded (check) nor failed (alert, counted in the header).
           status: rejected || tool.status === "interrupted"
@@ -701,13 +705,12 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
               : tool.status === "error"
                 ? "error"
                 : undefined,
+          errorText: !rejected && tool.status === "error" ? raw : undefined,
+          output: !rejected && tool.status === "done" && formatToolValue(tool.result)
+            ? { kind: "text", text: raw }
+            : undefined,
         };
-        if (rejected) return base;
-        if (tool.status === "error") return { ...base, errorText: raw };
-        return tool.status === "done" && formatToolValue(tool.result)
-          ? { ...base, output: { kind: "text", text: raw } }
-          : base;
-      }));
+      });
       // Framed errors also get a parsed StackTrace sibling below the COT,
       // like the Tool/Terminal branches: the step's own slot only shows
       // the raw error text, collapsed.
@@ -719,7 +722,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       return (
         <div>
           <ChainOfThought
-            steps={steps()}
+            steps={steps}
             streaming={!!props.streaming}
             answering={hasContent()}
             labels={cotLabels()}

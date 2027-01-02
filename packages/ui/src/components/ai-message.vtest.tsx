@@ -838,10 +838,18 @@ describe("AiMessage — tool verbs", () => {
     const { container } = render(() => <AiMessage role="assistant" content="done" tools={tools} />);
     try {
       expandAll(container);
+      // The steps are there once the list is open.
+      expandAll(container);
       expect(container.textContent).toContain("Created out.md");
       expect(container.textContent).toContain("Read b.md");
+      const opened = () => [...container.querySelectorAll('[data-slot="trace-collapsible-trigger"][aria-expanded="true"]')];
+      const before = opened();
+      // The list and its three steps, each with its text open, at least.
+      expect(before.length).toBeGreaterThanOrEqual(4);
       switchLocale("pt-BR");
       flush();
+      expect(opened()).toEqual(before);
+      expect(opened().every((row, index) => row === before[index])).toBe(true);
       expect(container.textContent).toContain("Criou out.md");
       expect(container.textContent).toContain("Leu b.md");
       expect(container.textContent).not.toMatch(/Created|Read /);
