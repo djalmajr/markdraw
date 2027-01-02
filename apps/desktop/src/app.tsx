@@ -189,7 +189,7 @@ import { createWorkspaceIndices, supportedFilesOf } from "./lib/workspace-indice
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, readTree, saveFileDialog, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { imagePath } from "./lib/image-address.ts";
+import { imagePath } from "@markdraw/core/image-address.ts";
 import { createBlobAddresses, fetchMediaBytes, fileAddress, routeMediaAsset, routeMediaPlayback } from "./lib/media-asset.ts";
 import { documentMediaFiles, type MediaRoute } from "@markdraw/ui/lib/document-media.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
