@@ -531,6 +531,26 @@ describe("the items belong to their conversation", () => {
     expect(chips()).toEqual([]);
   });
 
+  it.each(["a draft", "an edit"])("a deleted one that is on the screen keeps nothing of %s (MRK-107)", async (what) => {
+    const a = app();
+    const chat = a.chats.activeId()!;
+    const wire = a.chats.draftIdOf(chat)!;
+    a.tree(ALPHA);
+    if (what === "an edit") {
+      send("one");
+      await a.answer();
+      button("Edit and resend");
+    }
+    type("doomed words");
+    act(() => a.state.deleteChat(chat));
+    await settle();
+    expect(a.state.aiDrafts.has(wire)).toBe(false);
+    expect(a.state.aiDrafts.take(wire)).toBeUndefined();
+    expect(a.state.aiDrafts.takeEdit(wire, () => true)).toBeUndefined();
+    expect(a.state.aiDrafts.items(wire)).toEqual([]);
+    expect([field().value, chips()]).toEqual(["", []]);
+  });
+
   it("the next message of the queue goes with its own files while another chat is on the screen", async () => {
     const a = app();
     const first = a.chats.activeId()!;

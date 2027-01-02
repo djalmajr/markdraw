@@ -61,7 +61,7 @@ describe("createAiDraftRegistry", () => {
     expect(registry.take("s1")).toEqual({ text: "", tokens: [token], items: [ITEM] });
     registry.set("s1", draft("written"));
     expect(registry.has("s1")).toBe(true);
-    registry.drop("s1");
+    registry.dropDraft("s1");
     registry.setEdit("s1", { ...draft("edited"), index: 0, original: "q", brought: [] });
     expect(registry.has("s1")).toBe(true);
   });
