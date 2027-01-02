@@ -8177,6 +8177,71 @@ mod tests {
         .map(drop)
     }
 
+    /// A plugin with the name of a real one, that only tells what reaches it.
+    #[cfg(target_os = "linux")]
+    fn telling_plugin(
+        name: &'static str,
+        told: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> tauri::plugin::TauriPlugin<tauri::test::MockRuntime> {
+        let told = told.clone();
+        tauri::plugin::Builder::new(name)
+            .invoke_handler(move |invoke| {
+                let command = invoke.message.command().to_string();
+                told.lock().unwrap().push(command);
+                invoke.resolver.respond(Ok::<_, tauri::ipc::InvokeError>("done"));
+                true
+            })
+            .build()
+    }
+
+    /// The same call sent twice, as a page that loads again does, for each plugin
+    /// that has the guard: the first one reaches the plugin, and the second one is
+    /// answered with no error and does not. Without a number, or with another one,
+    /// it is a new request.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_numbered_call_reaches_its_plugin_once() {
+        use serde_json::{json, Value};
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = tauri::test::mock_builder()
+            .plugin(link_opener::clean_links(telling_plugin("opener", &told), false))
+            .plugin(dialog_once::wrap(telling_plugin("dialog", &told)))
+            .build(tauri_context())
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let call = |command: &str, id: Option<&str>| -> Result<Value, Value> {
+            let mut body = json!({ "url": "https://example.com", "paths": ["/a"], "message": "a" });
+            if let Some(id) = id {
+                body["callId"] = json!(id);
+            }
+            let request = tauri::webview::InvokeRequest {
+                cmd: format!("plugin:{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            let answer = tauri::test::get_ipc_response(&window, request)?;
+            Ok(answer.deserialize().unwrap())
+        };
+        for command in ["opener|open_url", "opener|reveal_item_in_dir", "dialog|message"] {
+            let name = command.split_once('|').unwrap().1;
+            let id = Some(command);
+            assert_eq!(call(command, id), Ok(json!("done")), "{command}, the first");
+            assert_eq!(call(command, id), Ok(Value::Null), "{command}, again");
+            assert_eq!(std::mem::take(&mut *told.lock().unwrap()), [name]);
+            for id in [Some("another"), None, None] {
+                let id = id.map(|id| format!("{id} {command}"));
+                assert_eq!(call(command, id.as_deref()), Ok(json!("done")), "{command}, a new one");
+            }
+            assert_eq!(std::mem::take(&mut *told.lock().unwrap()).len(), 3);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "runs as the app of the tests below"]

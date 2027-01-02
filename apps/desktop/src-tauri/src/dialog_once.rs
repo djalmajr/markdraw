@@ -15,7 +15,7 @@ pub fn dialog_plugin<R: Runtime>() -> Box<dyn tauri::plugin::Plugin<R>> {
     Box::new(wrap(tauri_plugin_dialog::init()))
 }
 
-fn wrap<R: Runtime>(dialog: impl Plugin<R> + 'static) -> TauriPlugin<R, serde_json::Value> {
+pub(crate) fn wrap<R: Runtime>(dialog: impl Plugin<R> + 'static) -> TauriPlugin<R, serde_json::Value> {
     let script = dialog.initialization_script_2().map(|script| script.script);
     let dialog = Arc::new(Mutex::new(dialog));
     let to_start = dialog.clone();
