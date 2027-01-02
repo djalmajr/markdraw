@@ -29,7 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_URL = "https://github.com/djalmajr/frame.git";
-const REPO_COMMIT = "40e6df2bb7c792cda2121a0fea4be2a6f81e5783";
+const REPO_COMMIT = "4148a6e20e956e527e6f502e56532aeb893b1fe8";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(here, "..");
