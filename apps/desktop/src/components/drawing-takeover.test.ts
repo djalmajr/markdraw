@@ -561,18 +561,17 @@ describe("one drawing by two names, moved while two strokes wait", () => {
     expect(idsOf(disk, PATH)).toEqual(["one", "a"]);
     right.change(text("one", "b"));
     await wait(600);
-    expect(queue.isHeld(LINK)).toBe(true);
+    // The second stroke joins with the first on the disk, with no question.
+    expect([idsOf(disk, PATH), queue.isHeld(LINK)]).toEqual([["one", "a", "b"], false]);
     await queue.relocate([{ from: PATH, to: NEW }, { from: LINK, to: NEW }], async () => {
       disk.set(NEW, disk.get(PATH)!);
       disk.delete(PATH);
       left.change(text("one", "a", "c"));
-      right.change(text("one", "b", "d"));
+      right.change(text("one", "a", "b", "d"));
     });
+    // The joined changes were written while the move ended, with no question.
     await wait(100);
-    const waiting = queue.unsavedChanges();
-    expect(waiting.map(({ path, scene }) => [path, [...JSON.parse(scene).elements.map(({ id }: { id: string }) => id)].sort()])).toEqual([[NEW, ["a", "b", "c", "d", "one"]]]);
-    await queue.keep(NEW);
-    await wait(100);
+    expect(queue.unsavedChanges()).toEqual([]);
     expect([[...idsOf(disk, NEW)!.sort()], queue.isUnsaved(NEW), [...disk.keys()]]).toEqual([["a", "b", "c", "d", "one"], false, [NEW]]);
     left.close();
     right.close();
@@ -614,12 +613,13 @@ describe("one drawing by two names, moved while two strokes wait", () => {
     await wait(600);
     right.change(text("one", "b"));
     await wait(600);
-    expect(queue.isHeld(LINK)).toBe(true);
+    // Joined with the first stroke, with no question.
+    expect([idsOf(disk, PATH), queue.isHeld(LINK)]).toEqual([["one", "a", "b"], false]);
     await queue.relocate([{ from: PATH, to: NEW }, { from: LINK, to: NEW }], async () => {
       disk.set(NEW, disk.get(PATH)!);
       disk.delete(PATH);
       left.change(text("a", "c"));
-      right.change(text("one", "b", "d"));
+      right.change(text("one", "a", "b", "d"));
     });
     await queue.keep(NEW);
     await wait(100);
@@ -691,7 +691,7 @@ describe("two files whose names differ only by capitals", () => {
     expect([idsOf(disk, LOWER, true), queue.isHeld(LOWER)]).toEqual([["one"], false]);
     openGate();
     await wait(600);
-    expect([idsOf(disk, UPPER, true), idsOf(disk, LOWER, true), queue.isHeld(UPPER), queue.isHeld(LOWER)]).toEqual([["one", "upper"], ["one", "upper"], false, true]);
+    expect([idsOf(disk, UPPER, true), idsOf(disk, LOWER, true), queue.isHeld(UPPER), queue.isHeld(LOWER)]).toEqual([["one", "upper", "lower"], ["one", "upper", "lower"], false, false]);
     upper.close();
     lower.close();
   });
