@@ -177,6 +177,9 @@ pub enum OpenDefaultResult {
     Network,
     NoProgram,
     Failed,
+    /// A call sent again after a page reload: the first one already opened
+    /// (or refused) the file, and this one does nothing at all.
+    Duplicate,
 }
 
 /// The answer: what happened, and the real path of the file, when the
@@ -283,17 +286,33 @@ fn why_it_did_not_start(error: tauri_plugin_opener::Error) -> io::Error {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDefaultRequest {
+    pub roots: Vec<String>,
+    pub base: Option<usize>,
+    pub link: String,
+    pub approved: Vec<String>,
+}
+
 #[tauri::command]
 pub async fn open_in_default_app<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     webview: tauri::Webview<R>,
-    roots: Vec<String>,
-    base: Option<usize>,
-    link: String,
-    approved: Vec<String>,
+    calls: tauri::State<'_, crate::OnceCalls>,
+    request: OpenDefaultRequest,
+    call_id: Option<String>,
 ) -> Result<OpenDefaultAnswer, String> {
     if webview.label() != "main" {
         return Err("Not allowed".into());
+    }
+    // A re-sent call (same `call_id`, after a page reload) does nothing: the
+    // first one already opened or refused the file. A call with no id (an
+    // older page) still runs.
+    if let Some(id) = &call_id {
+        if !id.is_empty() && !calls.0.claim(id) {
+            return Ok(make_answer(OpenDefaultResult::Duplicate, None));
+        }
     }
     tauri::async_runtime::spawn_blocking(move || {
         // The program does not get the variables of the package: in the
@@ -308,7 +327,13 @@ pub async fn open_in_default_app<R: tauri::Runtime>(
                 .open_path(real.to_string_lossy().into_owned(), None::<&str>)
                 .map_err(why_it_did_not_start)
         };
-        decide_and_open(&roots, base, &link, &approved, &start)
+        decide_and_open(
+            &request.roots,
+            request.base,
+            &request.link,
+            &request.approved,
+            &start,
+        )
     })
     .await
     .map_err(|error| error.to_string())
@@ -320,7 +345,38 @@ mod tests {
     use crate::test_links::link_file;
     use std::path::PathBuf;
     use std::sync::Mutex;
+    use tauri::Manager;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_re_sent_open_answers_duplicate_and_starts_nothing() {
+        let app = tauri::test::mock_builder()
+            .manage(crate::OnceCalls::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let calls = app.state::<crate::OnceCalls>();
+        assert!(calls.0.claim("call-1"), "the first call took the id");
+        let answer = tauri::async_runtime::block_on(open_in_default_app(
+            app.handle().clone(),
+            window.as_ref().clone(),
+            calls,
+            OpenDefaultRequest {
+                roots: vec![],
+                base: None,
+                link: "docs/report.xlsx".into(),
+                approved: vec![],
+            },
+            Some("call-1".into()),
+        ));
+        assert_eq!(
+            answer,
+            Ok(make_answer(OpenDefaultResult::Duplicate, None)),
+            "a re-send opens nothing and answers as nothing happened"
+        );
+    }
 
     #[test]
     fn every_group_of_the_closed_list_opens() {

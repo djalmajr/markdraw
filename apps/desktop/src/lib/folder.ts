@@ -1,6 +1,5 @@
 import { createSignal, flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { fileKind, hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
@@ -16,6 +15,7 @@ import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
 import { keepMovedTabsClosed } from "./safe-opening.ts";
+import { revealItemInDir } from "./outside.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
   fileKey,

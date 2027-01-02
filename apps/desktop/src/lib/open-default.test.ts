@@ -11,13 +11,14 @@ const { createOpenInDefaultApp, openDefaultName } = await import("./open-default
 import type { OpenDefaultAnswer, OpenDefaultRefusal } from "./open-default.ts";
 
 function harness(answers: OpenDefaultAnswer[], confirmAnswers: boolean[] = []) {
-  const calls: { args: Record<string, unknown> }[] = [];
+  type Sent = { request: Record<string, unknown>; callId: string };
+  const calls: { args: Sent }[] = [];
   const told: OpenDefaultRefusal[] = [];
   const asked: Array<{ description: string }> = [];
   const helper = createOpenInDefaultApp({
     invoke: async <T>(_cmd: string, args?: Record<string, unknown>): Promise<T> => {
       // Snapshot: the helper grows the same `approved` array between calls.
-      calls.push({ args: JSON.parse(JSON.stringify(args ?? {})) as Record<string, unknown> });
+      calls.push({ args: JSON.parse(JSON.stringify(args ?? {})) as Sent });
       return (answers.shift() ?? { result: "failed", path: null }) as unknown as T;
     },
     rootPaths: () => new Map([["root-1", "/work/vault"], ["root-2", "/work/other"]]),
@@ -35,9 +36,34 @@ describe("open in default app", () => {
     const { helper, calls, told, asked } = harness([{ result: "opened", path: "/work/vault/docs/report.xlsx" }]);
     await expect(helper.open({ path: "docs/report.xlsx", rootId: "root-1" })).resolves.toBe(true);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.args).toMatchObject({ roots: ["/work/vault", "/work/other"], base: 0, link: "docs/report.xlsx", approved: [] });
+    expect(calls[0]!.args).toMatchObject({ request: { roots: ["/work/vault", "/work/other"], base: 0, link: "docs/report.xlsx", approved: [] } });
     expect(asked).toEqual([]);
     expect(told).toEqual([]);
+  });
+
+  it("each ask carries its own callId, so a re-send is refused and a retry is not", async () => {
+    const { helper, calls } = harness(
+      [
+        { result: "outside", path: "/other/secret.xlsx" },
+        { result: "opened", path: "/other/secret.xlsx" },
+      ],
+      [true],
+    );
+    await expect(helper.open({ path: "../secret.xlsx", rootId: "root-1" })).resolves.toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args.callId).toBeTruthy();
+    expect(calls[1]!.args.callId).toBeTruthy();
+    expect(calls[0]!.args.callId).not.toBe(calls[1]!.args.callId);
+  });
+
+  it("a duplicate answer opens nothing and tells nothing", async () => {
+    const { helper, calls, told, asked } = harness([
+      { result: "duplicate", path: null },
+    ]);
+    await expect(helper.open({ path: "docs/report.xlsx", rootId: "root-1" })).resolves.toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(told).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   it("a click twice in a row is one open", async () => {
@@ -72,7 +98,7 @@ describe("open in default app", () => {
     );
     await expect(helper.open({ path: "../secret.xlsx", rootId: "root-1" })).resolves.toBe(true);
     expect(calls).toHaveLength(2);
-    expect(calls[1]!.args).toMatchObject({ approved: ["/other/secret.xlsx"], link: "../secret.xlsx" });
+    expect(calls[1]!.args).toMatchObject({ request: { approved: ["/other/secret.xlsx"], link: "../secret.xlsx" } });
   });
 
   it("a path that leads elsewhere by then is asked about again", async () => {
@@ -89,8 +115,8 @@ describe("open in default app", () => {
       expect.stringContaining("/other/first.xlsx"),
       expect.stringContaining("/other/second.xlsx"),
     ]);
-    expect(calls[1]!.args).toMatchObject({ approved: ["/other/first.xlsx"] });
-    expect(calls[2]!.args).toMatchObject({ approved: ["/other/first.xlsx", "/other/second.xlsx"] });
+    expect(calls[1]!.args).toMatchObject({ request: { approved: ["/other/first.xlsx"] } });
+    expect(calls[2]!.args).toMatchObject({ request: { approved: ["/other/first.xlsx", "/other/second.xlsx"] } });
   });
 
   it("a network address is told without asking, and with no path to reveal", async () => {
@@ -121,8 +147,8 @@ describe("open in default app", () => {
     ]);
     await helper.open({ path: "a.xlsx", rootId: "root-2" });
     await helper.open({ path: "/elsewhere/a.xlsx" });
-    expect(calls[0]!.args.base).toBe(1);
-    expect(calls[1]!.args.base).toBeNull();
+    expect(calls[0]!.args.request.base).toBe(1);
+    expect(calls[1]!.args.request.base).toBeNull();
   });
 
   it("names the file only, on either separator", () => {

@@ -157,7 +157,7 @@ import { buildWatchRequest, nextWatchRequest, watchOpenedPaths, withoutFocused }
 import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createOpenInDefaultApp, type OpenDefaultRefusal } from "./lib/open-default.ts";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, printPage, revealItemInDir } from "./lib/outside.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
   capturedPaneStillHoldsTab,
@@ -245,7 +245,6 @@ import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
 // restoring this import and its render site below.
 // import { FigmaCaptureButton } from "./components/figma-capture-button.tsx";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 const { convertAdoc, convertMarkdown } = createConverter(() => new ConvertWorker());
 
@@ -442,7 +441,7 @@ export function App() {
     convertAdoc,
     convertMarkdown,
     getStoredTheme,
-    printPage: () => invoke("print_webview"),
+    printPage,
     // Every system prints the page of a frame now: on a Mac, where WKWebView
     // gives `window.print()` to a delegate that wry does not have, the page is
     // opened again in a paper window of its own (`print_page.rs`).
