@@ -508,7 +508,7 @@ function escapeDragAttribute(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
 
-/** One listener on the article, for every image it will hold: a drag that
+/** What a drag of the article carries, for every image in it: a drag that
  *  starts on the image, or on a link around it, carries the image as the
  *  document has it, in every type — the editor's own type, and the text
  *  the chat and other programs get. An address that only the app knows
@@ -516,45 +516,44 @@ function escapeDragAttribute(value: string): string {
  *  A drag that starts on text selected with images in it keeps the other
  *  types as the browser puts them, but its `text/html` gets the addresses
  *  of the document, never the ones of the app. */
-function bindImageDrag(
-  container: HTMLElement,
-  source: () => { sourcePath: string | null; sourceRootId: string | null; sourceTabId: string | null },
+function fillImageDrag(
+  event: DragEvent,
+  source: { sourcePath: string | null; sourceRootId: string | null; sourceTabId: string | null },
 ): void {
-  container.addEventListener("dragstart", (event) => {
-    const dataTransfer = event.dataTransfer;
-    if (!dataTransfer) return;
-    const target = event.target as Element | null;
-    const img = target?.closest?.("img")
-      ?? (target?.tagName === "A" ? target.querySelector("img") : null);
-    if (img && container.contains(img)) {
-      const address = originalImageSrc.get(img as HTMLImageElement) ?? img.getAttribute("src") ?? "";
-      if (!isWebAddress(address) && !isDocumentAddress(address)) {
-        dataTransfer.setData(IMAGE_DRAG_TYPE, "");
-        dataTransfer.setData("text/plain", "");
-        dataTransfer.setData("text/uri-list", "");
-        dataTransfer.setData("text/html", "");
-        return;
-      }
-      const { sourcePath, sourceRootId, sourceTabId } = source();
-      const payload = {
-        address,
-        alt: img.alt ?? "",
-        sourcePath,
-        sourceRootId,
-        sourceTabId,
-        kind: imageDocumentKind(sourcePath),
-      };
-      dataTransfer.setData(IMAGE_DRAG_TYPE, encodePreviewImageDrag(payload));
-      dataTransfer.setData("text/plain", previewImageDragText(payload));
-      dataTransfer.setData("text/uri-list", isWebAddress(address) ? address : "");
-      dataTransfer.setData(
-        "text/html",
-        `<img src="${escapeDragAttribute(address)}" alt="${escapeDragAttribute(payload.alt)}">`,
-      );
+  const dataTransfer = event.dataTransfer;
+  const container = event.currentTarget as HTMLElement;
+  if (!dataTransfer) return;
+  const target = event.target as Element | null;
+  const img = target?.closest?.("img")
+    ?? (target?.tagName === "A" ? target.querySelector("img") : null);
+  if (img && container.contains(img)) {
+    const address = originalImageSrc.get(img as HTMLImageElement) ?? img.getAttribute("src") ?? "";
+    if (!isWebAddress(address) && !isDocumentAddress(address)) {
+      dataTransfer.setData(IMAGE_DRAG_TYPE, "");
+      dataTransfer.setData("text/plain", "");
+      dataTransfer.setData("text/uri-list", "");
+      dataTransfer.setData("text/html", "");
       return;
     }
-    rewriteSelectionHtml(dataTransfer, container);
-  });
+    const { sourcePath, sourceRootId, sourceTabId } = source;
+    const payload = {
+      address,
+      alt: img.alt ?? "",
+      sourcePath,
+      sourceRootId,
+      sourceTabId,
+      kind: imageDocumentKind(sourcePath),
+    };
+    dataTransfer.setData(IMAGE_DRAG_TYPE, encodePreviewImageDrag(payload));
+    dataTransfer.setData("text/plain", previewImageDragText(payload));
+    dataTransfer.setData("text/uri-list", isWebAddress(address) ? address : "");
+    dataTransfer.setData(
+      "text/html",
+      `<img src="${escapeDragAttribute(address)}" alt="${escapeDragAttribute(payload.alt)}">`,
+    );
+    return;
+  }
+  rewriteSelectionHtml(dataTransfer, container);
 }
 
 /** The HTML of a selection, where the images have the addresses of the document. What
@@ -1828,15 +1827,21 @@ export function Preview(props: PreviewProps) {
     },
   );
 
+  function startDrag(event: DragEvent) {
+    fillImageDrag(event, {
+      sourcePath: untrack(() => props.currentFilePath),
+      sourceRootId: untrack(() => props.currentRootId) ?? null,
+      sourceTabId: untrack(() => props.currentTabId) ?? null,
+    });
+  }
+
+  // An article that comes back from another tab is watched again: always the same
+  // functions, which the browser adds once.
   function watchArticle(article: HTMLElement) {
     article.addEventListener("click", handleClick);
     article.addEventListener("click", followLabel, true);
     article.addEventListener("auxclick", followLink);
-    bindImageDrag(article, () => ({
-      sourcePath: untrack(() => props.currentFilePath),
-      sourceRootId: untrack(() => props.currentRootId) ?? null,
-      sourceTabId: untrack(() => props.currentTabId) ?? null,
-    }));
+    article.addEventListener("dragstart", startDrag);
   }
 
   function replaceArticle(next: HTMLElement) {

@@ -93,6 +93,26 @@ describe("dragging an image of the preview", () => {
     }
   });
 
+  it("is put in the drag once, also in an article that came back from another tab", async () => {
+    const pages = { one: await markdown("![one](one.png)\n\nthe end"), two: await markdown("![two](two.png)\n\nthe end") };
+    const [tab, setTab] = createSignal<{ id: "one" | "two"; version: number }>({ id: "one", version: 1 });
+    const { container } = render(() => (
+      <Preview {...previewDefaults} cacheTabs={[{ id: "one" }, { id: "two" }]} currentTabId={tab().id} tabActivationVersion={tab().version}
+        currentFilePath={`docs/${tab().id}.md`} html={pages[tab().id]} resolveImageSrc={resolveImageSrc} />
+    ));
+    const image = (name: string) => container.querySelector(`article img[alt="${name}"]`);
+    await waitFor(() => expect(image("one")).not.toBeNull());
+    const first = image("one");
+    for (const [at, id] of (["two", "one", "two", "one"] as const).entries()) {
+      setTab({ id, version: at + 2 });
+      await waitFor(() => expect(image(id)).not.toBeNull());
+    }
+    expect(image("one")).toBe(first);
+    const put = vi.spyOn(FakeDataTransfer.prototype, "setData");
+    expect(JSON.parse(dragStart(first!).getData(IMAGE_DRAG_TYPE))).toMatchObject({ address: "one.png", sourceTabId: "one" });
+    expect(put.mock.calls.filter(([type]) => type === IMAGE_DRAG_TYPE)).toHaveLength(1);
+  });
+
   it("AsciiDoc carries the block form, and the imagesdir stays in the address", async () => {
     const article = await showPreview(await adoc(":imagesdir: imgs\n\nimage::a.png[um]\n\nthe end"), "docs/doc.adoc");
     const dt = dragStart(article.querySelector("img")!);
