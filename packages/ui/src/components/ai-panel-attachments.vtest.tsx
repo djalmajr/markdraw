@@ -1117,8 +1117,8 @@ describe("a file that is still being read", () => {
       const pane = a.state.paneManager.activePane();
       pane.setSelectedFile({ name: "beta.md", path: "beta.md", kind: "file" });
       pane.setSelectedRootId("r");
+      pane.setEditorContent("beta-TEXT");
     });
-    // Empty, so its file goes for it.
     send("one");
     mention("two ", "alpha");
     mention(field().value, "beta");
@@ -1127,7 +1127,10 @@ describe("a file that is still being read", () => {
     takeOut("beta.md");
     await a.reads[0]!.land();
     await a.answer();
-    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT", "beta.md-TEXT"], words: "two @alpha.md @beta.md" });
+    // Beta goes once, as the open document's text — the mention's read is
+    // dropped while it is on the screen, and taking the chip out changes
+    // nothing for the message that waits.
+    expect(a.requests()[1]).toEqual({ files: ["beta-TEXT", "alpha.md-TEXT"], words: "two @alpha.md @beta.md" });
   });
 });
 
@@ -4316,5 +4319,50 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       expect(a.requests(chat)[0]!.files).toEqual(["alpha-TEXT"]);
       expect(a.asked.map(({ path }) => path)).toEqual(["beta.md"]);
     });
+  });
+});
+
+describe("the chip of the open document follows what is sent (C1)", () => {
+  it("comes with the first text, goes when the document is empty, and keeps the field focus", () => {
+    const a = app();
+    a.open("note.md", "");
+    expect(chips()).toEqual([]);
+    field().focus();
+    a.edit("hello");
+    expect(chips()).toEqual(["note.md"]);
+    expect(document.activeElement).toBe(field());
+    a.edit("");
+    expect(chips()).toEqual([]);
+    expect(document.activeElement).toBe(field());
+  });
+});
+
+describe("the empty chat counts what is sent, open document once (C3)", () => {
+  it("a drawing, the open Markdown twice and an AsciiDoc: two taken out, one singular document left", async () => {
+    const a = app();
+    a.open("note.md", "OPEN-TEXT");
+    const DRAWING: AiMentionEntry = { label: "map.excalidraw", path: "map.excalidraw", rootId: "r" };
+    const GUIDE: AiMentionEntry = { label: "guide.adoc", path: "guide.adoc", rootId: "r" };
+    a.tree({ label: "note.md", path: "note.md", rootId: "r" });
+    a.tree(DRAWING);
+    a.tree(GUIDE);
+    // The open document counts once, though "Add to chat" added it again.
+    expect(a.state.sentContextItems().map((item) => item.path)).toEqual([
+      "note.md",
+      "map.excalidraw",
+      "guide.adoc",
+    ]);
+    expect(field().placeholder).toBe("Ask about these documents…");
+    expect(document.body.textContent).toContain("Ask anything about these documents");
+    takeOut("map.excalidraw");
+    takeOut("guide.adoc");
+    expect(chips()).toEqual(["note.md"]);
+    expect(a.state.sentContextItems().map((item) => item.path)).toEqual(["note.md"]);
+    expect(field().placeholder).toBe("Ask about this document…");
+    expect(document.body.textContent).toContain("Ask anything about this document");
+    expect(document.body.textContent).not.toContain("Ask anything about these documents");
+    send("hi");
+    await a.answer();
+    expect(a.requests()).toEqual([{ files: ["OPEN-TEXT"], words: "hi" }]);
   });
 });

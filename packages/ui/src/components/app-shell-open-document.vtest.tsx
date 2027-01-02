@@ -58,6 +58,7 @@ async function mountShell(roots: string[], documentRoot: string, selected: strin
   pane.tabs.openTab(README, documentRoot);
   pane.setSelectedFile(README);
   pane.setSelectedRootId(selected);
+  pane.setEditorContent("# README");
   await settle();
   const rows = () => [...container.querySelectorAll<HTMLElement>(".tree-item")];
   return {

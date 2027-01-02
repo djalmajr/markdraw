@@ -1003,6 +1003,7 @@ export function createAppState(config: AppStateConfig) {
   const aiContextItems = (): AiContextItem[] => aiDrafts.items(aiSessions.activeStore().sessionId);
   const [activeFileContextDismissed, setActiveFileContextDismissed] = createSignal(false);
 
+  const hasOpenText = createMemo(() => /\S/.test(editorContent()));
   // The active-document chip (Markdown/AsciiDoc, plus Excalidraw — the chip is
   // label-only and the desktop read tool serves a scene outline for diagrams;
   // images/PDFs stay out since there's nothing textual to read). Re-appears
@@ -1012,6 +1013,8 @@ export function createAppState(config: AppStateConfig) {
     const f = selectedFile();
     const k = f ? fileKind(f.name) : null;
     if (!f || (k !== "document" && k !== "excalidraw")) return null;
+    // As in `getSentContextItems`: an empty document does not go with a message.
+    if (k === "document" && !hasOpenText()) return null;
     const rootId = documentRootId(paneManager.activePane());
     return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
@@ -1120,10 +1123,14 @@ export function createAppState(config: AppStateConfig) {
   }
 
   /** The document that a message sent now goes with. A drawing has no text to
-   *  send, so its chip is only shown. */
+   *  send, so its chip is only shown. An empty document is told too: it can have a
+   *  text when a message that waits leaves. */
   function openChatDocument(): AiOpenDocument | null {
-    const active = activeFileContext();
-    return active && fileKind(active.label) === "document" ? { ...active, moves: documentMoves.length } : null;
+    if (activeFileContextDismissed()) return null;
+    const f = selectedFile();
+    if (!f || fileKind(f.name) !== "document") return null;
+    const rootId = documentRootId(paneManager.activePane());
+    return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}), moves: documentMoves.length };
   }
   /** A draft of an earlier run of the app is gone, and another one can have its
    *  name now. */
