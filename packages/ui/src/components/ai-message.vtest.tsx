@@ -830,6 +830,27 @@ describe("AiMessage — tool verbs", () => {
     }
   });
 
+  it("the lines on the screen follow a change of language, alone and in a list", () => {
+    const tools = [
+      verbTool("app__create_file", { path: "out.md" }),
+      ...["a.md", "b.md", "c.md"].map((path) => verbTool("app__read_file", { path })),
+    ].map((tool, index) => ({ ...tool, toolCallId: `t${index}` }));
+    const { container } = render(() => <AiMessage role="assistant" content="done" tools={tools} />);
+    try {
+      expandAll(container);
+      expect(container.textContent).toContain("Created out.md");
+      expect(container.textContent).toContain("Read b.md");
+      switchLocale("pt-BR");
+      flush();
+      expect(container.textContent).toContain("Criou out.md");
+      expect(container.textContent).toContain("Leu b.md");
+      expect(container.textContent).not.toMatch(/Created|Read /);
+    } finally {
+      switchLocale("en");
+      flush();
+    }
+  });
+
   it("uses the Spanish verbs and « » quotes", () => {
     try {
       switchLocale("es");

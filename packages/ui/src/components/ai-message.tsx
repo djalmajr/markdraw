@@ -686,7 +686,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   function renderToolSegment(segment: ToolSegment): JSX.Element {
     if (segment.kind === "cot") {
       const raws = segment.tools.map((tool) => display(toolRawText(tool)));
-      const steps = segment.tools.map((tool, index): ChainOfThoughtStep => {
+      const steps = createMemo(() => segment.tools.map((tool, index): ChainOfThoughtStep => {
         const raw = raws[index]!;
         const rejected = isRejectedTool(tool);
         const line = toolLine(tool, display);
@@ -707,7 +707,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
         return tool.status === "done" && formatToolValue(tool.result)
           ? { ...base, output: { kind: "text", text: raw } }
           : base;
-      });
+      }));
       // Framed errors also get a parsed StackTrace sibling below the COT,
       // like the Tool/Terminal branches: the step's own slot only shows
       // the raw error text, collapsed.
@@ -719,7 +719,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       return (
         <div>
           <ChainOfThought
-            steps={steps}
+            steps={steps()}
             streaming={!!props.streaming}
             answering={hasContent()}
             labels={cotLabels()}
@@ -769,13 +769,13 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
     // Only a server says its id: the app's name in every row would be noise.
     const source = tool.inApp ? undefined : toolSourceLabel(tool);
     const sourceSuffix = source ? ` · ${source}` : "";
-    const line = toolLine(tool, display);
+    const line = createMemo(() => toolLine(tool, display));
     return (
       <div>
         <Tool
           state={state}
-          verb={line.verb}
-          title={`${line.target}${sourceSuffix}`}
+          verb={line().verb}
+          title={`${line().target}${sourceSuffix}`}
           icon={toolActivityIcon(tool)}
           streaming={
             rejected || tool.status === "interrupted"

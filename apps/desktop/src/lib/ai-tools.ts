@@ -111,8 +111,8 @@ export interface InProcessToolDeps {
   getActiveExcalidrawOutline?: () => Promise<string | null>;
   /** Absolute paths of the open workspace roots. */
   getWorkspaceRoots: () => string[];
-  /** Stage an edit proposal for the user to Accept/Reject. Resolves to a short
-   *  status string fed back to the model (applied / rejected / not found). */
+  /** Stage an edit proposal for the user to Accept/Reject. Resolves to what
+   *  the model is told, and whether it was staged; null when no editor is open. */
   proposeEdit: (edit: { find: string; replace: string }) => Promise<{ ok: boolean; message: string } | null>;
   /** Restore scrubbed `[secret-N]` placeholders in strings the model sends
    *  that must match or land in REAL files (file content is scrubbed on the
