@@ -118,8 +118,8 @@ fn read_root_path(dir: &Path) -> Option<String> {
 
 /// Gone only when the system says `NotFound`, and the disk it was on is there:
 /// Windows says the same of a drive or a shared folder that is not connected.
-/// Every other error — no permission, a network folder that does not answer, a
-/// file in the way — is a folder that may exist.
+/// Every other error — no permission, a network folder that does not answer —
+/// is a folder that may exist.
 fn root_is_gone(root_path: &str) -> Option<bool> {
     let root_path = Path::new(root_path);
     match std::fs::metadata(root_path) {
@@ -415,14 +415,23 @@ mod tests {
 
     #[test]
     fn an_error_other_than_not_found_is_not_a_gone_root() {
-        // A file in the way: `metadata` answers NotADirectory, not
-        // NotFound, so the folder may exist and the index stays.
+        // A file in the way. Windows says NotFound of it, and has another error
+        // for a name that it does not accept.
         let tmp = tempfile::tempdir().unwrap();
         let ai_index_dir = tmp.path().join("ai-index");
         let now = SystemTime::now();
         let blocker = tmp.path().join("blocker");
         std::fs::write(&blocker, b"").unwrap();
-        let root = blocker.join("child").to_string_lossy().into_owned();
+        let root = if cfg!(windows) {
+            tmp.path().join("no<name")
+        } else {
+            blocker.join("child")
+        };
+        assert_ne!(
+            std::fs::metadata(&root).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let root = root.to_string_lossy().into_owned();
         let dir = make_index(&ai_index_dir, "0123456789abcdef", &root, aged(now, 91));
         assert_eq!(cleanup_old_indexes(&ai_index_dir, &manager(), now), 0);
         assert!(dir.exists());
@@ -523,8 +532,8 @@ mod tests {
         for root_path in ["", "relative/path", "with\0nul"] {
             assert!(!is_usable_root_path(root_path), "{root_path:?}");
         }
-        assert!(is_usable_root_path("/some/where"));
         let tmp = tempfile::tempdir().unwrap();
+        assert!(is_usable_root_path(tmp.path().to_str().unwrap()));
         let ai_index_dir = tmp.path().join("ai-index");
         let now = SystemTime::now();
         for (key, root_path) in [
