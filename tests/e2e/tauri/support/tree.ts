@@ -179,6 +179,8 @@ export async function editorText(tauri: Tauri): Promise<string> {
 /** Types text into the editor the way a person's keys do, through the page's
  *  own insertion: the same path save-replaces-file.e2e.ts uses. */
 export async function typeInEditor(tauri: Tauri, text: string): Promise<void> {
+  // The editor comes a moment after the mode changed.
+  await expect.poll(() => tauri.evalJs("!!document.querySelector('.cm-content')")).toBe(true);
   expect(
     await tauri.evalJs(
       `(() => { document.querySelector('.cm-content').focus(); return document.execCommand('insertText', false, ${JSON.stringify(text)}); })()`,
