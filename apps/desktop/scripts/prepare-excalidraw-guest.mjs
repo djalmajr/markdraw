@@ -65,9 +65,25 @@ function useOwnFonts() {
   if (!isDone) log("WARNING: the guest does not say where its fonts are, and its texts can have another font");
 }
 
+// The field of "Mermaid to Excalidraw" says "defintion": the word is of the library
+// (MRK-99). Also in an output that is already there, as the fonts.
+function useRightSpelling() {
+  const assets = join(outDir, "assets");
+  let isDone = false;
+  for (const name of existsSync(assets) ? readdirSync(assets) : []) {
+    if (!name.endsWith(".js")) continue;
+    const text = readFileSync(join(assets, name), "utf8");
+    const own = text.replaceAll("Mermaid diagram defintion", "Mermaid diagram definition");
+    if (own !== text) writeFileSync(join(assets, name), own);
+    isDone ||= own.includes("Mermaid diagram definition");
+  }
+  if (!isDone) log("WARNING: the guest has no text of the Mermaid field, and it can have a word with a wrong spelling");
+}
+
 const presentCommit = existsSync(stampFile) ? readFileSync(stampFile, "utf8").trim() : null;
 if (existsSync(join(outDir, "index.html")) && presentCommit === REPO_COMMIT && !force) {
   useOwnFonts();
+  useRightSpelling();
   log(`guest ${REPO_COMMIT.slice(0, 8)} already present in public/excalidraw — skipping (use --force to refresh)`);
   process.exit(0);
 }
@@ -143,6 +159,7 @@ rmSync(outDir, { recursive: true, force: true });
 mkdirSync(dirname(outDir), { recursive: true });
 cpSync(builtDist, outDir, { recursive: true });
 useOwnFonts();
+useRightSpelling();
 // Last: an output that was copied only in part has no commit, and is built again.
 writeFileSync(stampFile, `${localDir ? "local" : REPO_COMMIT}\n`);
 

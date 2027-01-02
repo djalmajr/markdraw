@@ -136,27 +136,29 @@ describe("open-media-and-diagram-files: another program changes an open drawing 
   );
 
   test(
-    "open-media-and-diagram-files: a background that the person chose gets to the file with no stroke, and the grid stays over what another program writes (MRK-302)",
+    "open-media-and-diagram-files: the background and the grid that the person chose get to the file with no stroke, and the ones that another program writes get to the board (MRK-302, MRK-309)",
     { platforms: ["tauri"] },
     async ({ screen, tauri, sketch }) => {
       const onDisk = () => {
         const text = readFileSync(sketch, "utf8");
-        return text === "" ? undefined : (JSON.parse(text) as { appState: Record<string, unknown> }).appState.viewBackgroundColor;
+        if (text === "") return undefined;
+        const { viewBackgroundColor, gridModeEnabled } = (JSON.parse(text) as { appState: Record<string, unknown> }).appState;
+        return [viewBackgroundColor, gridModeEnabled];
       };
       expect(await settings(tauri)).toEqual(["#ffffff", false]);
       await chooseSettings(tauri);
       await expect.poll(async () => (await settings(tauri))[1], { timeout: 10_000 }).toBe(true);
       const [chosen] = await settings(tauri);
       expect(chosen).not.toBe("#ffffff");
-      await expect.poll(onDisk, { timeout: 10_000 }).toBe(chosen);
+      await expect.poll(onDisk, { timeout: 10_000 }).toEqual([chosen, true]);
       // Later than one more write, if there was one.
-      expect(await settled(async () => [onDisk(), elementIds(sketch)], { quietMs: 2_000 })).toEqual([chosen, ["original"]]);
+      expect(await settled(async () => [onDisk(), elementIds(sketch)], { quietMs: 2_000 })).toEqual([[chosen, true], ["original"]]);
 
-      // The background is in the file, so the one of the other program is newer.
+      // The two are in the file, so the ones of the other program are newer.
       const theirs = drawing("theirs", { viewBackgroundColor: "#ffc9c9", gridModeEnabled: false });
       writeFileSync(sketch, theirs);
       await expect.poll(async () => (await board(tauri)).ids, { timeout: 15_000 }).toEqual(["theirs"]);
-      expect(await settled(() => settings(tauri), { quietMs: 2_000 })).toEqual(["#ffc9c9", true]);
+      expect(await settled(() => settings(tauri), { quietMs: 2_000 })).toEqual(["#ffc9c9", false]);
       expect(readFileSync(sketch, "utf8")).toBe(theirs);
       await expect(screen.getByRole("button", "Keep mine")).toHaveCount(0);
     },

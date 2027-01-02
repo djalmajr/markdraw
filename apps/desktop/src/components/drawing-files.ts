@@ -43,7 +43,7 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
-import { hasSameShapes, isRecord, isSameScene, joinDrawings } from "./drawing-join.ts";
+import { hasSameShapes, isRecord, isSameScene, joinDrawings, NEW_CANVAS, settingsOf } from "./drawing-join.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
 import { entryGoneText, isGoneError, NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
@@ -253,7 +253,7 @@ export function createSceneMarks<Board = undefined>() {
   let given: { mark: string; board?: Board }[] = [];
   /** The mark of the last scene, until a report has it. */
   let awaited: string | undefined;
-  let told: { background: unknown; marks: string; shapes: readonly unknown[] } | undefined;
+  let told: { settings: string; marks: string; shapes: readonly unknown[] } | undefined;
   return {
     /** The scene for the page, where it becomes `board`. */
     give(scene: Scene, board?: Board): Scene {
@@ -269,8 +269,8 @@ export function createSceneMarks<Board = undefined>() {
       const found = pictures.filter(([id]) => id.startsWith(MARK)).map(([id]) => id);
       const scene = found.length === 0 ? report : { ...report, files: Object.fromEntries(pictures.filter(([id]) => !found.includes(id))) };
       const before = told;
-      const { viewBackgroundColor: background } = (report.appState ?? {}) as Record<string, unknown>;
-      told = { background, marks: found.join(), shapes: report.elements ?? [] };
+      const settings = JSON.stringify({ ...NEW_CANVAS, ...settingsOf(report.appState) });
+      told = { settings, marks: found.join(), shapes: report.elements ?? [] };
       // A page that had a mark and has none now changed all its pictures by itself: the
       // person opened a file on it, or the assistant drew a whole new diagram.
       const isOwn = found.length === 0 && before?.marks !== "";
@@ -278,7 +278,7 @@ export function createSceneMarks<Board = undefined>() {
         awaited = undefined;
         return { scene, of: "last", board: given.at(-1)?.board };
       }
-      const isRepeat = before?.marks === told.marks && before.background === background && hasSameShapes(before.shapes, told.shapes);
+      const isRepeat = before?.marks === told.marks && before.settings === settings && hasSameShapes(before.shapes, told.shapes);
       const board = (given.findLast(({ mark }) => found.includes(mark)) ?? given.at(-2) ?? given.at(-1))?.board;
       return { scene, of: isRepeat ? "repeat" : "older", board };
     },
