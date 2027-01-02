@@ -273,7 +273,7 @@ describe("the text the drop writes shows the same file", () => {
     expect(await filePathOf(html, docPath)).toBe(`docs/${name}`);
   });
 
-  it.each(["photo, 2026", 'the "old" house', "a=b", "x] y", "a \\ b", "[1] one", "x\\", "a, x\\", "x\\\\", "x]\\", 'x\\" y', "a = \\\\"])("the text of the image is read back whole: %s", async (alt) => {
+  it.each(["photo, 2026", 'the "old" house', "a=b", "x] y", "a \\ b", "[1] one", "x\\", "a, x\\", "x\\\\", "x]\\", 'x\\" y', "a = \\\\", "x&#92;", "&copy; 2026", "a & b"])("the text of the image is read back whole: %s", async (alt) => {
     const shown = (html: string) => new DOMParser().parseFromString(html, "text/html").querySelector("img")!;
     const one = { fileContent: `${formatImageText("markdown", "a.png", alt)}\n`, filePath: "a.md", ...read };
     expect(shown((await convertMarkdown(one)).html).alt).toBe(alt);
@@ -283,21 +283,44 @@ describe("the text the drop writes shows the same file", () => {
     }
   });
 
-  // The `src` that the converter gives is what the drag has.
-  it.each(["imgs", "imgs/", "./imgs", ".", "./", "/imgs", "/imgs/", "{docdir}", "{docdir}/imgs", "{docdir}/imgs/", "imgs//"])(
-    "AsciiDoc with the imagesdir %s: the drop in the same document shows the same file", async (dir) => {
-      const docPath = "docs/doc.adoc";
-      const show = async (line: string) =>
-        (await convertAdoc({ filePath: docPath, fileContent: `:imagesdir: ${dir}\n\n${line}\n`, ...read })).html;
-      const before = await show("image::foto%20a.png[]");
-      const address = /<img[^>]*src="([^"]*)"/.exec(before)![1]!;
-      const written = imageAddressForDrop(
-        { address, alt: "", sourcePath: docPath, sourceRootId: "one", sourceTabId: "tab-1", kind: "asciidoc" },
-        { kind: "asciidoc", fileName: "doc.adoc", documentKey: "tab-1", docText: `:imagesdir: ${dir}\n` },
-      );
-      expect(await filePathOf(await show(formatImageText("asciidoc", written!, "")), docPath)).toBe(await filePathOf(before, docPath));
-    },
-  );
+  // The `src` that the converter gives is what the drag has. Null: nothing is written.
+  const DIRS = [
+    "imgs", "imgs/", "./imgs", ".", "./", "{docdir}", "{docdir}/", "{docdir}/imgs", "{docdir}/imgs/", "imgs//",
+    "{docdir}/./imgs", "imgs/../pics", "../imgs", "{docdir}/../imgs", "imgs/sub",
+  ];
+  const IMAGES = ["foto%20a.png", "sub/foto.png", "../foto.png", "../../top.png"];
+  const show = async (docPath: string, dir: string, line: string) =>
+    (await convertAdoc({ filePath: docPath, fileContent: `:imagesdir: ${dir}\n\n${line}\n`, ...read })).html;
+  const drop = async (from: string, to: string, dir: string, image: string) => {
+    const before = await show(from, dir, `image::${image}[]`);
+    const address = /<img[^>]*src="([^"]*)"/.exec(before)![1]!;
+    const written = imageAddressForDrop(
+      { address, alt: "", sourcePath: from, sourceRootId: "one", sourceTabId: from, kind: "asciidoc" },
+      { kind: "asciidoc", fileName: "doc.adoc", documentKey: to, documentPath: to, documentRootId: "one", docText: `:imagesdir: ${dir}\n` },
+    );
+    return { written, wanted: await filePathOf(before, from), shown: written === null ? null : await filePathOf(await show(to, dir, formatImageText("asciidoc", written, "")), to) };
+  };
+  it.each([...DIRS, "/imgs", "/imgs/", "a:b"])("AsciiDoc with the imagesdir %s: the drop in the same document shows the same file", async (dir) => {
+    const none: string[] = [];
+    for (const image of IMAGES) {
+      const { written, wanted, shown } = await drop("a/b/c/doc.adoc", "a/b/c/doc.adoc", dir, image);
+      if (written === null) none.push(`${dir} ${image}`);
+      else expect([image, shown]).toEqual([image, wanted]);
+    }
+    // The preview takes `{docdir}/../imgs` for `imgs`: from there the folder is not known.
+    expect(none).toEqual(dir === "{docdir}/../imgs" ? IMAGES.slice(0, 3).map((image) => `${dir} ${image}`) : []);
+  });
+  it.each(DIRS)("AsciiDoc with the imagesdir %s: the drop in another document shows the same file", async (dir) => {
+    for (const image of IMAGES) {
+      for (const to of ["a/b/c/other.adoc", "a/b/d/other.adoc", "x/y/z/other.adoc", "a/other.adoc"]) {
+        const { wanted, shown } = await drop("a/b/c/doc.adoc", to, dir, image);
+        expect([image, to, shown]).toEqual([image, to, wanted]);
+      }
+    }
+  });
+  it.each(["/imgs", "a:b", "{assets}"])("the imagesdir %s writes nothing in another document", async (dir) => {
+    expect((await drop("a/b/c/doc.adoc", "a/b/d/other.adoc", dir, "foto.png")).written).toBeNull();
+  });
 
   it("an imagesdir made of another attribute writes nothing, but an address from the root stays", () => {
     const drop = (address: string) => imageAddressForDrop(

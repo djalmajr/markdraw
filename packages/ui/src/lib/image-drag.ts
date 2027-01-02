@@ -68,31 +68,56 @@ export function resolveImageFilePath(address: string, sourcePath: string | null)
   return sourcePath === null ? null : imagePath(address, sourcePath);
 }
 
+/** The folders and the name of a path, with no `.` and no `..` that has a folder to leave. */
 function segmentsOf(path: string): string[] {
-  return path.split("/").filter((part) => part !== "" && part !== ".");
+  const out: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === ".." && out.length > 0 && out.at(-1) !== "..") out.pop();
+    else if (part !== "" && part !== ".") out.push(part);
+  }
+  return out;
 }
 
 /** The address that leads from the folder `fromDir` (a path from the open
  *  folder) to the file at `filePath`, in the same folder. */
 export function relativeImageAddress(fromDir: string, filePath: string): string {
+  const { up, down } = wayBetween(fromDir, filePath);
+  return "../".repeat(up) + down;
+}
+
+/** How many folders to leave, and what comes after. `isKnown`: none of them is a `..`. */
+function wayBetween(fromDir: string, filePath: string): { up: number; down: string; isKnown: boolean } {
   const from = segmentsOf(fromDir);
   const to = segmentsOf(filePath);
   let common = 0;
   while (common < from.length && common < to.length && from[common] === to[common]) common += 1;
-  const up = "../".repeat(from.length - common);
-  return up + to.slice(common).join("/");
+  return { up: from.length - common, down: to.slice(common).join("/"), isKnown: from[common] !== ".." };
 }
 
+const DOCDIR = /^\{docdir\}(?=\/|$)/;
+
 /** The `:imagesdir:` that holds where an image is dropped: the last one,
- *  as Asciidoctor takes the last. From the folder of the document, with no `/`
- *  at the end; the folder itself is `.`. */
+ *  as Asciidoctor takes the last. */
 export function parseImagesdir(text: string): string | undefined {
   let imagesdir: string | undefined;
   for (const line of text.split(/\r?\n/)) {
     const match = /^:imagesdir:\s*(.+?)\s*$/.exec(line);
-    if (match) imagesdir = match[1]!.replace(/^\{docdir\}(?=\/|$)/, ".").replace(/(?<=.)\/+$/, "");
+    if (match) imagesdir = match[1];
   }
   return imagesdir;
+}
+
+/** The address of `filePath` as a document in the folder `docDir` writes it under its
+ *  `imagesdir`; both paths are from the same place. Null when the folder of the images is
+ *  not known here: it has the name of another attribute, or leaves that place. */
+function addressUnder(imagesdir: string, docDir: string, filePath: string): string | null {
+  const dir = imagesdir.replace(DOCDIR, "");
+  if (dir.includes("{")) return null;
+  const { up, down, isKnown } = wayBetween(`${docDir}/${dir}`, filePath);
+  if (!isKnown) return null;
+  // To Asciidoctor `{docdir}` is a folder more, and the first `..` after the others leaves it.
+  const way = "../".repeat(up) + down;
+  return DOCDIR.test(imagesdir) && way.startsWith("../") ? `../${way}` : way;
 }
 
 /** In AsciiDoc a comma, a quote or an `=` makes more attributes of the text (the size of
@@ -100,7 +125,7 @@ export function parseImagesdir(text: string): string | undefined {
  *  and shows a `\` before one; the one in a text ends at the first `]` without it. A `\`
  *  that would take the `]` or the quote after it is written by its number. */
 function asciidocAlt(alt: string, placement: "block" | "inline"): string {
-  const text = alt.replace(/\s*\r?\n\s*/g, " ");
+  const text = alt.replace(/\s*\r?\n\s*/g, " ").replace(/&(?=#?\w+;)/g, "&amp;");
   const isQuoted = /[,"=]/.test(text);
   let line = placement === "inline" ? text.replace(/\]/g, "\\]") : text;
   if (isQuoted || placement === "inline") line = line.replace(/\\+(?="|$)/g, (marks) => "&#92;".repeat(marks.length));
@@ -113,7 +138,8 @@ function escapeAlt(alt: string): string {
     .replace(/\s*\r?\n\s*/g, " ")
     .replace(/\\/g, "\\\\")
     .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]");
+    .replace(/\]/g, "\\]")
+    .replace(/&(?=#?\w+;)/g, "\\&");
 }
 
 /** A Markdown destination: bare when it can stand bare, in `< >` when it
@@ -223,16 +249,10 @@ export function imageAddressForDrop(
   if (sameDocument) {
     // The address the converter gave already has the `imagesdir`: writing
     // it again would put it twice. Take one prefix off for AsciiDoc.
-    if (target.kind === "asciidoc") {
-      const imagesdir = parseImagesdir(target.docText);
-      const isFromRoot = payload.address.startsWith("/") && !imagesdir?.startsWith("/");
-      if (imagesdir === undefined || isFromRoot) return payload.address;
-      // The name of another attribute: where the folder is, only the converter knows.
-      if (imagesdir.includes("{")) return null;
-      // The converter writes no `./` for the folder of the document by its attribute.
-      for (const dir of [imagesdir, imagesdir.replace(/^\.\//, "")]) {
-        if (payload.address.startsWith(`${dir}/`)) return payload.address.slice(dir.length + 1);
-      }
+    const imagesdir = target.kind === "asciidoc" ? parseImagesdir(target.docText) : undefined;
+    // An address from the root has no `imagesdir`, but for one from the root too.
+    if (imagesdir !== undefined && payload.address.startsWith("/") === imagesdir.startsWith("/")) {
+      return addressUnder(imagesdir, "", payload.address);
     }
     return payload.address;
   }
@@ -251,9 +271,10 @@ export function imageAddressForDrop(
   if (target.kind === "asciidoc") {
     const imagesdir = parseImagesdir(target.docText);
     if (imagesdir !== undefined) {
-      if (isUrl(imagesdir) || imagesdir.startsWith("/") || imagesdir.includes("{")) return null;
-      const base = imagesdir === "." ? fromDir : `${fromDir}/${imagesdir}`.replace(/^\/+/, "");
-      return encodeFileAddress(relativeImageAddress(base, filePath));
+      // With a `:` in its name, Asciidoctor takes the folder for an address of the internet.
+      if (/^[a-z][a-z0-9+.-]*:/i.test(imagesdir) || imagesdir.startsWith("/")) return null;
+      const address = addressUnder(imagesdir, fromDir, filePath);
+      return address === null ? null : encodeFileAddress(address);
     }
   }
   return encodeFileAddress(relativeImageAddress(fromDir, filePath));
