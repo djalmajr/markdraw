@@ -1,4 +1,4 @@
-// Inline action prompts (DJA-13). Pure data + prompt builders — no IO, no i18n,
+// Inline action prompts (MRK-3; nothing of the app uses them yet). Pure data + prompt builders — no IO, no i18n,
 // runtime-agnostic — so they're shared by the inline overlay and the sidebar
 // and unit-tested in isolation. Each action transforms the editor selection.
 

@@ -20,6 +20,12 @@ export function formatChatTranscript(title: string, turns: ChatTurn[]): string {
       // A quote, each line of the reason in it.
       lines.push(...["Response failed.", ...(reason ? reason.split(/\r?\n/) : [])].map((line) => `> ${line}`), "");
     }
+    // The same ends that the message on the screen tells.
+    if (turn.incomplete === "length") {
+      lines.push("> Response cut: the model reached its limit.", "");
+    } else if (turn.incomplete || (turn.interrupted && !turn.error)) {
+      lines.push("> Response stopped.", "");
+    }
     if (turn.tools?.length) {
       for (const t of turn.tools) {
         const source = toolSourceLabel(t);

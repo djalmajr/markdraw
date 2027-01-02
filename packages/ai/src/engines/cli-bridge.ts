@@ -86,8 +86,11 @@ function extractUsage(
   return null;
 }
 
-/** Why Claude Code says that a message, or the whole reply, stopped. */
+/** Why Claude Code says that a message, or the whole reply, stopped. A
+ *  message of a helper agent (it has a `parent_tool_use_id`) says how the helper ended,
+ *  not the reply. */
 function extractStopReason(obj: Record<string, unknown>): string | null {
+  if (obj.parent_tool_use_id) return null;
   const from = obj.type === "assistant" ? (obj.message as Record<string, unknown> | undefined) : obj.type === "result" ? obj : undefined;
   return typeof from?.stop_reason === "string" ? from.stop_reason : null;
 }

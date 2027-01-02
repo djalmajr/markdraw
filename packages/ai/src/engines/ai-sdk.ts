@@ -616,7 +616,8 @@ export async function* mapFullStream(
         break;
       case "finish":
         usage = (part.usage ?? part.totalUsage) as typeof usage;
-        if (part.finishReason === "length") cutByLength = true;
+        // The last end counts.
+        cutByLength = part.finishReason === "length";
         break;
       default:
         // Non-mapped parts (text-start/-end, reasoning-start/-end, tool-input-*,

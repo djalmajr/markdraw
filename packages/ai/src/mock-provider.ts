@@ -1,5 +1,5 @@
 // A canned AIProvider used throughout M1 so every AI surface (sidebar chat,
-// inline overlay, diagram-from-text) can be built and tested before any real
+// diagram-from-text) can be built and tested before any real
 // engine, API key, or network exists. It emits the EXACT stream shape the real
 // adapters will (`text-delta`* then a terminal `done`, or `error` on abort), so
 // UI built against it doesn't break when a real engine is swapped in (DJA-11F).

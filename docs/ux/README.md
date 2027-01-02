@@ -87,7 +87,7 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `ai-error-and-retry` | yes | `packages/ui/src/components/ai-panel.vtest.tsx`, `packages/ui/src/components/ai-message.vtest.tsx:202` |
 | `ai-tool-activity-and-approval` | yes | `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:42`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:53`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:70`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:79` |
 | `ai-attachments-and-context` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:398`, `packages/ui/src/components/ai-panel.vtest.tsx:422`, `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291` |
-| `ai-inline-selection-actions` | partial | `apps/desktop/src/lib/selection-shortcut.test.ts`, `packages/ui/src/composables/create-ai-inline-store.vtest.ts` |
+| `ai-inline-selection-actions` | partial | `apps/desktop/src/lib/selection-shortcut.test.ts` |
 | `ai-model-and-mode-selection` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:349`, `packages/ui/src/components/ai-panel.vtest.tsx:365`, `packages/ui/src/components/ai-elements/model-selector.vtest.tsx` |
 | `ai-history-threads` | partial | `packages/ui/src/components/chat-history-menu.vtest.tsx`, `packages/core/src/ai-chat-sessions.test.ts` |
 | `ai-empty-states` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:148` |
