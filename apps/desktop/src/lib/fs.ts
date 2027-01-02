@@ -1,5 +1,6 @@
 import { invoke } from "./chaos-invoke.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
+import type { TreeChangesAnswer } from "./tree-changes.ts";
 
 export type { FSEntry };
 
@@ -30,6 +31,27 @@ export async function readTree(
     respectGitignore,
     path: rootPath,
     opened: [...opened],
+  });
+}
+
+export type { TreeChangesAnswer } from "./tree-changes.ts";
+
+/** The partial re-read of `read_dir_changes`: only the folders that hold
+ *  one of `changed` (relative to the root, `/`-joined), with the options
+ *  and the opened folders of `readTree`. */
+export async function readTreeChanges(
+  rootPath: string,
+  includeHiddenEntries = false,
+  respectGitignore = false,
+  opened: readonly string[] = [],
+  changed: readonly string[] = [],
+): Promise<TreeChangesAnswer> {
+  return await invoke<TreeChangesAnswer>("read_dir_changes", {
+    changed: [...changed],
+    includeHiddenEntries,
+    opened: [...opened],
+    path: rootPath,
+    respectGitignore,
   });
 }
 
